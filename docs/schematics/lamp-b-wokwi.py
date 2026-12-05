@@ -185,7 +185,7 @@ for i, name in enumerate(["+", "−", "+", "−", "+", "−"]):
     rows[i] = (TBX + 40, y)
 s.text(TBX + 20, TBY + 156, "клеммы БП", size=10, color="#495057", anchor="middle")
 
-# pair 1 → board; C2 lies between the two wires
+# pair 1 → board; C2 and C3 lie between the two wires
 b5v, bgnd = P["b.5V"], P["b.GND"]
 CH1, CH2 = 560, 630
 s.wire([rows[0], (CH1, rows[0][1]), (CH1, b5v[1]), b5v], RED)
@@ -193,16 +193,17 @@ s.wire([rows[1], (CH2, rows[1][1]), (CH2, bgnd[1]), bgnd], BLK)
 s.cap_electrolytic_h(CH1, CH2, 720, "C2 470 µF")
 s.dot(CH1, 720, RED)
 s.dot(CH2, 720, BLK)
+C3Y = 650
+s.cap_ceramic((CH1 + CH2) / 2, C3Y, "C3 100 nF", lead_to=(CH1, CH2), label_at=((CH1 + CH2) / 2 - 30, C3Y - 18))
+s.dot(CH1, C3Y, RED)
+s.dot(CH2, C3Y, BLK)
 # pair 2 → pixel: + to the diode's anode, − up the GND wire
 s.wire([rows[2], (DX, rows[2][1]), (DX, vdd[1] + 190)], RED)
 s.wire([rows[3], (GX, rows[3][1]), (GX, gnd[1])], BLK)
-# pair 3 → matrix centre; C1 lies between the two wires
+# pair 3 → matrix centre. No bulk cap here in the built lamp (C1 in hardware.md).
 m5v, mgnd = P["m.5V"], P["m.GND"]
 s.wire([rows[4], (m5v[0], rows[4][1]), m5v], RED)
 s.wire([rows[5], (mgnd[0], rows[5][1]), mgnd], BLK)
-s.cap_electrolytic_h(m5v[0], mgnd[0], 720, "C1 1000 µF", label_dy=30)
-s.dot(m5v[0], 720, RED)
-s.dot(mgnd[0], 720, BLK)
 
 # --- touch pad wires ----------------------------------------------------------
 tv, ti, tg = P["t.VCC"], P["t.I/O"], P["t.GND"]

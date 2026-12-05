@@ -114,15 +114,7 @@ with schemdraw.Drawing(show=False) as d:
         .at((pix.DO.x + 2.5, pix.DO.y))
     )
     d.add(elm.Line().at(pix.DO).to(mtx.DIN).color(GRN))
-    c1 = d.add(
-        elm.Capacitor2()
-        .at((mtx.V1.x, mtx.V1.y - 1.1))
-        .right()
-        .tox(mtx.G1)
-        .label("C1\n1000 µF", loc="bottom")
-    )
-    d.add(elm.Dot().at(c1.start).color(RED))
-    d.add(elm.Dot().at(c1.end).color(BLK))
+    # No bulk cap at the matrix in the built lamp (C1 in hardware.md).
 
     # --- power rails --------------------------------------------------------
     rail_v = d1.end.y - 1.4
@@ -163,16 +155,25 @@ with schemdraw.Drawing(show=False) as d:
     d.add(elm.Line().at(pix.GND).down().toy(rail_g).color(BLK))
     d.add(elm.Line().at(mtx.G1).down().toy(rail_g).color(BLK))
 
-    # C2 at the board's 5 V, C3 at 3V3 (shown as a note, sits on the module)
+    # C3 and C2 both across the board's 5 V and GND pins
+    c3 = d.add(
+        elm.Capacitor()
+        .at((mcu["5V"].x, mcu["5V"].y - 0.7))
+        .right()
+        .length(1.5)
+        .label("C3\n100 nF", loc="top")
+    )
+    d.add(elm.Line().at(c3.end).down().toy(rail_g).color(BLK))
+    d.add(elm.Dot().at((c3.end.x, rail_g)).color(BLK))
+    d.add(elm.Dot().at(c3.start).color(RED))
     c2 = d.add(
         elm.Capacitor2()
-        .at((mcu["5V"].x, mcu["5V"].y - 0.9))
+        .at((mcu["5V"].x, mcu["5V"].y - 1.6))
         .right()
         .length(1.5)
         .label("C2\n470 µF", loc="bottom")
     )
-    d.add(elm.Line().at(c2.end).down().toy(rail_g).color(BLK))
-    d.add(elm.Dot().at((c2.end.x, rail_g)).color(BLK))
+    d.add(elm.Dot().at(c2.end).color(BLK))
     d.add(elm.Dot().at(c2.start).color(RED))
 
     d.add(
