@@ -26,6 +26,7 @@
 #include "Wifi.h"
 #include "app/Keys.h"
 #include "app/Lamp.h"
+#include "core/Env.h"
 #include "core/Registry.h"
 #include "hal/Database.h"
 #include "hal/Storage.h"
@@ -57,7 +58,8 @@ namespace net::web
             None,
             WifiReconnect,
             MqttReconnect,
-            Restart
+            Restart,
+            TimeZone // setenv() allocates; not from the sys context
         };
         Pending g_pending = Pending::None;
 
@@ -82,9 +84,24 @@ namespace net::web
             return hal::database().GyverDB::update(key, hal::dbString(key));
         }
 
-        // One widget per Param::Kind. Returns true when the panel changed the value.
-        bool paramWidget(sets::Builder& b, size_t id, const core::Param& p)
+        // The panel's -255..255 joystick as the Param's -100..100.
+        int8_t stickAxis(int16_t v) { return int8_t(constrain(int32_t(v) * 100 / 255, -100, 100)); }
+
+        // One widget per Param::Kind; a change goes straight to the lamp. Runs
+        // in the sys context: everything here is a store into RAM - a press is a
+        // counter step, the text only raises a flag for tick().
+        //
+        // The scalar kinds bind to the parameter's database key, so a change
+        // from MQTT reaches an open panel through Settings' own update channel.
+        // The composite kinds cannot: the database holds the packed word, and
+        // Settings would hand that to a colour picker or a handle as it is. They
+        // get ids next to the key instead (key + 1, + 2: a collision with another
+        // hash is a 1 in 2^32 chance) and their values by pointer, so the panel
+        // shows them as of the last page build.
+        void paramWidget(sets::Builder& b, size_t id, core::Param& p)
         {
+            app::Lamp& lamp = app::lamp();
+            const auto stored = [&] { return int16_t(hal::database().get(id).toInt()); };
             switch (p.kind())
             {
             case core::Param::Kind::Hue:
@@ -94,13 +111,54 @@ namespace net::web
                     // live, so the tint follows only on the next panel build.
                     const CRGB c = CHSV(uint8_t(p.get()), 255, 255);
                     const uint32_t rgb = (uint32_t(c.r) << 16) | (uint32_t(c.g) << 8) | c.b;
-                    return b.Slider(id, fs(p.label()), 0, 255, 1, "", nullptr, rgb);
+                    if (b.Slider(id, fs(p.label()), 0, 255, 1, "", nullptr, rgb)) lamp.setParam(p, stored());
+                    return;
                 }
-            case core::Param::Kind::Switch: return b.Switch(id, fs(p.label()));
-            case core::Param::Kind::Select: return b.Select(id, fs(p.label()), fs(p.options()));
+            // A Switch lands in the database as a bool; toInt() reads it as 0/1.
+            case core::Param::Kind::Switch:
+                if (b.Switch(id, fs(p.label()))) lamp.setParam(p, stored());
+                return;
+            case core::Param::Kind::Select:
+                if (b.Select(id, fs(p.label()), fs(p.options()))) lamp.setParam(p, stored());
+                return;
+            case core::Param::Kind::Color:
+                {
+                    uint32_t rgb = core::fromRgb565(uint16_t(p.get()));
+                    if (b.Color(id + 1, fs(p.label()), &rgb)) lamp.setParam(p, int16_t(core::toRgb565(rgb)));
+                    return;
+                }
+            case core::Param::Kind::Range:
+                {
+                    // Each handle reports on its own id; the other keeps its value.
+                    uint8_t lo = p.lo();
+                    uint8_t hi = p.hi();
+                    if (b.Slider2(id + 1, id + 2, fs(p.label()), p.min(), p.max(), 1, "", &lo, &hi))
+                        lamp.setParam(p, core::packRange(lo, hi));
+                    return;
+                }
+            case core::Param::Kind::Button:
+                if (b.Button(id, fs(p.label()))) lamp.setParam(p, 1);
+                return;
+            case core::Param::Kind::Joystick:
+                {
+                    // Settings' joystick has no label and no id of its own (it
+                    // takes the next automatic one, stable as long as the
+                    // widgets before it are), and always draws centred: a held
+                    // position is not shown after a reload.
+                    b.Label(fs(p.label()));
+                    sets::Pos pos{};
+                    if (b.Joystick(pos, p.spring()))
+                        lamp.setParam(p, core::packStick(stickAxis(pos.x), stickAxis(pos.y)));
+                    return;
+                }
+            case core::Param::Kind::Text:
+                // The lamp's one text slot, not a per-effect value: whichever
+                // text effect is active edits the same string.
+                if (b.Input(app::keys::kText, fs(p.label()))) lamp.textEdited();
+                return;
             case core::Param::Kind::Slider: break;
             }
-            return b.Slider(id, fs(p.label()), p.min(), p.max(), 1);
+            if (b.Slider(id, fs(p.label()), p.min(), p.max(), 1)) lamp.setParam(p, stored());
         }
 
         // Categories that have effects; an empty one is never offered.
@@ -188,12 +246,7 @@ namespace net::web
             {
                 sets::Group group(b, "Параметры");
                 const uint32_t effect = lamp.effect()->id();
-                lamp.forEachParam([&](core::Param& p)
-                {
-                    const size_t id = hal::paramKey(effect, p.key());
-                    // A Switch lands in the database as a bool; toInt() reads it as 0/1.
-                    if (paramWidget(b, id, p)) lamp.setParam(p, int16_t(db.get(id).toInt()));
-                });
+                lamp.forEachParam([&](core::Param& p) { paramWidget(b, hal::paramKey(effect, p.key()), p); });
                 memlog::sampleStack();
             }
         }
@@ -208,7 +261,7 @@ namespace net::web
             // status with an IP, RSSI and a reason does not fit it.
             b.Paragraph(kIdWifiState, "Состояние", wifi::status());
             b.Log(kIdWifiLog, wifiLog());
-            if (b.Button("Переподключить")) g_pending = Pending::WifiReconnect;
+            if (b.Button(kIdWifiReconnect, "Переподключить")) g_pending = Pending::WifiReconnect;
         }
 
         void buildMqttMenu(sets::Builder& b)
@@ -221,7 +274,7 @@ namespace net::web
             b.LED(kIdMqttLed, "Подключено", mqtt::connected());
             b.Paragraph(kIdMqttState, "Состояние", mqtt::status());
             b.Log(kIdMqttLog, mqttLog());
-            if (b.Button("Переподключить")) g_pending = Pending::MqttReconnect;
+            if (b.Button(kIdMqttReconnect, "Переподключить")) g_pending = Pending::MqttReconnect;
         }
 
         void buildSystemMenu(sets::Builder& b)
@@ -238,8 +291,25 @@ namespace net::web
             info += WiFi.RSSI();
             info += F(" · ");
             info += app::lamp().fps();
-            info += F(" к/с");
+            info += F(" к/с · ");
+            const core::Clock& clock = core::env().clock;
+            if (clock.valid)
+            {
+                char hhmm[8];
+                snprintf_P(hhmm, sizeof(hhmm), PSTR("%02u:%02u"), clock.hour, clock.minute);
+                info += hhmm;
+            }
+            else
+            {
+                info += F("время не синхронизировано");
+            }
             b.Paragraph(kIdInfo, "Состояние", info);
+
+            // Russia has had no daylight saving since 2014: the offset from
+            // Moscow is the whole rule. Index = offset + 1 (hal/Clock.h).
+            if (b.Select(app::keys::kTimeZone, F("Часовой пояс"),
+                         F("МСК-1;МСК;МСК+1;МСК+2;МСК+3;МСК+4;МСК+5;МСК+6;МСК+7;МСК+8;МСК+9")))
+                g_pending = Pending::TimeZone;
 
             String mem;
             mem += F("свободно ");
@@ -256,7 +326,7 @@ namespace net::web
 #endif
             b.Paragraph(kIdMem, "Память, байт", mem);
 
-            if (b.Button("Применить имя и перезагрузить")) g_pending = Pending::Restart;
+            if (b.Button(kIdRestart, "Применить имя и перезагрузить")) g_pending = Pending::Restart;
             // The full journal lives here only; the WiFi and MQTT pages get
             // their own short ones - every Log widget is its buffer's size in
             // the page and in each pushLog() packet, see docs/memory.md.
@@ -312,6 +382,9 @@ namespace net::web
             case Pending::WifiReconnect: wifi::reconnect(); break;
             case Pending::MqttReconnect: mqtt::reconnect(); break;
             case Pending::Restart: ESP.restart(); break;
+            case Pending::TimeZone:
+                app::lamp().setTimeZone(uint8_t(hal::database().get(app::keys::kTimeZone).toInt()));
+                break;
             case Pending::None: break;
         }
     }

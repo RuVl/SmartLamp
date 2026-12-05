@@ -14,4 +14,9 @@ namespace app::keys
     // The effect's id (core::EffectInfo::id), not a panel widget: the panel
     // shows the effect as a position within a category, built per page.
     constexpr uint32_t kEffect = 0x65666378; // 'efcx'
+    // The lamp's text slot (core/Env.h), a string; the panel's Input binds to
+    // it while a text effect is active. One per lamp, not per effect.
+    constexpr uint32_t kText = 0x74657874; // 'text'
+    // Time zone as an index into hal/Clock.h's list (МСК-1..МСК+9).
+    constexpr uint32_t kTimeZone = 0x747a6f6e; // 'tzon'
 }
