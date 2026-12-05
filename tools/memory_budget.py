@@ -43,6 +43,13 @@ AJ_POOL_SLOTS = 128
 PAGE_FIXED = 1_470       # header + WiFi/MQTT/System menus without the log (calibrated: page 4790 B
                          # with 3 x 1024 log and the Тест effect on 2026-09-19)
 PAGE_SELECT = 48         # one Select widget without its label and options (same as a Param widget)
+# On top of a Param widget's 48 B + label (source: sets::Builder in Settings 1.4.3):
+# Slider2 adds id2 and a two-value array; a Joystick is a Label plus the stick
+# widget; a Text is an Input whose value is the whole text slot (added below).
+PAGE_KIND_EXTRA = {"Range": 16, "Joystick": 24, "Text": 8}
+# Heap that is not in the 2026-09-19 measurement (estimate): the text slot as a
+# GyverDB string entry (core::kTextMax + entry header) and SNTP's UDP pcb.
+IDLE_ADDED = 64 + 16 + 48
 # The lamp name is the owner's; discovery is checked with a name this long
 # (the default is "lamp-" + 4 hex digits = 9).
 LAMP_NAME_CHECK = 16
@@ -111,8 +118,14 @@ def categories(root):
     return [(c, names[c]) for c in order]
 
 
+def param_kind(args):
+    """The declaration tag of a PARAM (core/Param.h); a bare min, max, def is a Slider."""
+    m = re.search(r"\b(Hue|Switch|Select|Color|Range|Button|Joystick|Text)\s*\{", args)
+    return m.group(1) if m else "Slider"
+
+
 def effects(root):
-    """[(name, category, [(label, select options or '')])] from src/effects, as the panel builds them."""
+    """[(name, category, [(label, select options or '', kind)])] from src/effects, as the panel builds them."""
     found = []
     for path in sorted(glob.glob(os.path.join(root, "src", "effects", "*.cpp"))):
         src = re.sub(r"//[^\n]*", "", open(path, encoding="utf-8").read())
@@ -124,8 +137,9 @@ def effects(root):
             for m in re.finditer(r"\bPARAM\(", src[start:reg.start()]):
                 args = call_args(src, start + m.end() - 1)
                 strs = literals(args)
-                opts = strs[1] if "Select" in args else ""
-                params.append((strs[0], opts))
+                kind = param_kind(args)
+                opts = strs[1] if kind == "Select" else ""
+                params.append((strs[0], opts, kind))
             found.append((reg.group(1), reg.group(2), params))
             start = reg.end()
     return found
@@ -189,10 +203,17 @@ def page_model(root):
     cat_options = B(";".join(names[c] for c in shown)) + PAGE_SELECT + B("Категория")
     # The effect Select carries the names of the shown effect's category only.
     fx_options = {c: B(";".join(n for n, fc, _ in fx if fc == c)) for c in shown}
+    # The text effect's Input carries the whole slot (core/Env.h).
+    env_h = open(os.path.join(root, "src", "core", "Env.h"), encoding="utf-8").read()
+    text_max = int(re.search(r"kTextMax\s*=\s*(\d+)", env_h).group(1))
+    extra = {**PAGE_KIND_EXTRA, "Text": PAGE_KIND_EXTRA["Text"] + text_max}
+    # The time zone Select in "Система" and the time in its status line.
+    zone = re.search(r'b\.Select\(app::keys::kTimeZone,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui)
+    system = PAGE_SELECT + B(zone.group(1)) + B(zone.group(2)) + B(" · время не синхронизировано")
     per_effect = {}
     for name, cat, params in fx:
-        widgets = sum(48 + B(label) + B(opts) for label, opts in params)
-        per_effect[name] = (PAGE_FIXED + cat_options + fx_options[cat] + 120 + widgets
+        widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
+        per_effect[name] = (PAGE_FIXED + system + cat_options + fx_options[cat] + 120 + widgets
                             + log_total + log_widgets * 16)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # pushLog: journal + 2 status strings + 2 LEDs, then a copy in the WS queue
@@ -239,7 +260,7 @@ def check(source, target, env):
     # not overlap a build; a build can overlap a queued pushLog and, from loop(),
     # the MQTT JSON that a slider change triggers.
     transient = TRANSIENT_PEAK_MEASURED or (max(HTTP_BURST, build_peak + push_peak) + mqtt_json)
-    free_idle = heap0 - IDLE_TAKEN
+    free_idle = heap0 - IDLE_TAKEN - IDLE_ADDED
     free_worst = free_idle - transient
 
     kind = "measured" if TRANSIENT_PEAK_MEASURED else "model"
@@ -249,6 +270,7 @@ def check(source, target, env):
         n_effects, n_categories, largest_name, largest_count))
     print("  heap at boot            %6d  exact   DRAM_END - _heap_start" % heap0)
     print("  idle, everything up    -%6d  measured 2026-09-19 (includes NeoPixelBus %d B, %d-step)" % (IDLE_TAKEN, neo, steps))
+    print("  text slot, SNTP        -%6d  estimate (not in the measurement above)" % IDLE_ADDED)
     print("  = free at idle          %6d" % free_idle)
     print("  page build peak        -%6d  model   page %d B (%s, %d Log x %d) = %d chunks of %d" % (
         build_peak, page, worst_name, log_widgets, log_bytes, chunks, PACKET_SIZE))
