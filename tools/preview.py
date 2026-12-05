@@ -12,6 +12,16 @@ would look and measures them. See docs/writing-effects.md, "Предпросмо
   python3 tools/preview.py sweep "Огонь" --out out/preview      # every param
   python3 tools/preview.py all --out out/preview
 
+Values of the composite kinds go as MQTT takes them; a button is pressed at a
+moment of simulated time (repeat --set for more presses); text and clock are
+the lamp's, not a param's:
+
+  --set color=#ff8000   --set glow=20..80   --set wind=30,-50
+  --set splash=press@1.5 --set splash=press@3
+  --text "Привет"   --time 12:34:56   --time "2026-12-31 23:59:50"
+
+Without --time the clock is not valid, as on a lamp before its first NTP sync.
+
 How to read the metrics. They are computed on the frames as rendered (raw
 effect colours, or after PostFX with --brightness), before the display
 transform, frame to frame at --fps. Keep --fps at 60 when comparing numbers:
@@ -121,8 +131,22 @@ def options_of(p):
     return p.get("options", "").split(";") if p["kind"] == "select" else []
 
 
+# Kinds whose value the renderer takes as text and checks itself
+# (core::Param::parse): "#ff8000", "20..80", "30,-50".
+TEXT_KINDS = ("color", "range", "joystick")
+
+
 def parse_value(p, text):
-    """A number, or for a Select the option's label."""
+    """A number, or for a Select the option's label; the packed kinds as text;
+    a Button as a list of press times ("press@1.5")."""
+    if p["kind"] in TEXT_KINDS:
+        return text
+    if p["kind"] == "button":
+        if not text.startswith("press@"):
+            sys.exit(f"preview: {p['key']} is a button: --set {p['key']}=press@SECONDS (repeatable)")
+        return [text]
+    if p["kind"] == "text":
+        sys.exit(f"preview: {p['key']} shows the lamp's text; use --text \"...\"")
     try:
         return int(float(text))
     except ValueError:
@@ -140,7 +164,10 @@ def parse_sets(effect, sets):
         key, sep, value = kv.partition("=")
         if not sep or key not in params:
             sys.exit(f"preview: bad --set \"{kv}\"; {effect['name']} has: {', '.join(params) or 'no params'}")
-        result[key] = parse_value(params[key], value)
+        v = parse_value(params[key], value)
+        if isinstance(v, list):  # presses add up
+            v = result.get(key, []) + v
+        result[key] = v
     return result
 
 
@@ -167,7 +194,12 @@ def render(args, name, values, tmp, tag):
     cmd = [BINARY, "--effect", name, "--out", path, "--seconds", str(args.seconds),
            "--warmup", str(args.warmup), "--fps", str(args.fps), "--seed", str(args.seed)]
     for k, v in values.items():
-        cmd += ["--set", f"{k}={v}"]
+        for one in (v if isinstance(v, list) else [v]):  # a Button: one --set per press
+            cmd += ["--set", f"{k}={one}"]
+    if args.text is not None:
+        cmd += ["--text", args.text]
+    if args.time is not None:
+        cmd += ["--time", args.time]
     if args.jitter:
         cmd.append("--jitter")
     if args.brightness is not None:
@@ -397,9 +429,11 @@ def pick_frames(run, spread, burst):
 def describe_params(effect, values):
     parts = []
     for p in effect["params"]:
+        if p["kind"] in ("button", "text"):  # no value; presses and text are in the header
+            continue
         v = values[p["key"]]
         opts = options_of(p)
-        shown = f"{v} «{opts[v]}»" if opts and 0 <= v < len(opts) else str(v)
+        shown = f"{v} «{opts[v]}»" if opts and isinstance(v, int) and 0 <= v < len(opts) else str(v)
         mark = "" if v == p["def"] else " *"
         parts.append(f"{p['key']}={shown}{mark}")
     return ", ".join(parts) if parts else "без параметров"
@@ -409,8 +443,19 @@ def header_lines(args, effect, run):
     mode = "raw colours" if args.brightness is None else f"PostFX {args.brightness}%"
     extra = f", warmup {args.warmup:g}s" if args.warmup else ""
     jitter = ", jittered dt" if args.jitter else ""
-    return [f"{effect['name']}   [{effect['tag']}]",
-            f"{run.frames} frames @ {run.fps:g} fps{extra}{jitter}, seed {args.seed}, {mode}, display {args.display}"]
+    lines = [f"{effect['name']}   [{effect['tag']}]",
+             f"{run.frames} frames @ {run.fps:g} fps{extra}{jitter}, seed {args.seed}, {mode}, display {args.display}"]
+    # What the lamp would supply (core/Env.h), when the effect can see it.
+    world = []
+    if any(p["kind"] == "text" for p in effect["params"]):
+        world.append(f"text «{run.meta.get('text', '')}»")
+    if run.meta.get("time"):
+        world.append(f"clock from {run.meta['time']}")
+    if run.meta.get("presses"):
+        world.append(f"{run.meta['presses']} press(es)")
+    if world:
+        lines.append(", ".join(world))
+    return lines
 
 
 def contact_sheet(args, effect, run, m):
@@ -502,7 +547,8 @@ def run_suffix(args):
 
 
 def defaults_of(effect):
-    return {p["key"]: p["def"] for p in effect["params"]}
+    """A Button (no presses) and a Text (the lamp's slot, --text) have no default to pass."""
+    return {p["key"]: p["def"] for p in effect["params"] if p["def"] is not None}
 
 
 def cmd_list(args, effects):
@@ -511,13 +557,25 @@ def cmd_list(args, effects):
         for p in e["params"]:
             rng = f"{p['min']}..{p['max']}"
             opts = f"  options: {p['options']}" if p["kind"] == "select" else ""
-            print(f"    {p['key']:<12} {p['kind']:<7} {rng:<9} def {p['def']:<4} «{p['label']}»{opts}")
+            if p["kind"] == "joystick":
+                rng = "x,y -100..100 " + ("spring" if p.get("spring") else "hold")
+            elif p["kind"] == "range":
+                rng = f"lo..hi in {p['min']}..{p['max']}"
+            elif p["kind"] in ("color", "button", "text"):
+                rng = ""
+            default = "" if p["def"] is None else f"def {p['def']}"
+            print(f"    {p['key']:<12} {p['kind']:<8} {rng:<9} {default:<8} «{p['label']}»{opts}")
 
 
 def cmd_sheet(args, effects):
     effect = find_effect(effects, args.effect)
     values = {**defaults_of(effect), **parse_sets(effect, args.set)}
-    changed = [f"{k}-{v}" for k, v in values.items() if v != defaults_of(effect)[k]]
+    changed = [slug(f"{k}-{'+'.join(v) if isinstance(v, list) else v}") for k, v in values.items()
+               if v != defaults_of(effect).get(k)]
+    if args.text is not None:
+        changed.append("text")
+    if args.time is not None:
+        changed.append(slug("t" + args.time))
     base = os.path.join(args.out, "__".join([slug(effect["name"])] + changed + run_suffix(args)))
     with tempfile.TemporaryDirectory() as tmp:
         run = render(args, effect["name"], values, tmp, "sheet")
@@ -536,6 +594,16 @@ def cmd_sheet(args, effects):
 
 
 def sweep_values(p):
+    """What a sweep shows by default: the extremes and the default, per kind."""
+    if p["kind"] == "color":
+        return list(dict.fromkeys([p["def"], "#ff0000", "#00ff00", "#0000ff", "#ffffff"]))
+    if p["kind"] == "range":
+        lo, hi = p["min"], p["max"]
+        return list(dict.fromkeys([f"{lo}..{lo}", p["def"], f"{lo}..{hi}", f"{hi}..{hi}"]))
+    if p["kind"] == "joystick":
+        return list(dict.fromkeys([p["def"], "-100,0", "100,0", "0,100", "0,-100"]))
+    if p["kind"] == "button":
+        return [[], ["press@1"], ["press@1", "press@1.2", "press@1.4"]]
     if p["kind"] in ("switch", "select"):
         return list(range(p["min"], p["max"] + 1))
     lo, hi = p["min"], p["max"]
@@ -544,8 +612,10 @@ def sweep_values(p):
 
 
 def value_label(p, v):
+    if isinstance(v, list):
+        return f"{p['key']}: " + (", ".join(v) if v else "no press")
     opts = options_of(p)
-    if opts and 0 <= v < len(opts):
+    if opts and isinstance(v, int) and 0 <= v < len(opts):
         return f"{p['key']} = {v} «{opts[v]}»"
     notes = [n for n, x in (("min", p["min"]), ("def", p["def"]), ("max", p["max"])) if x == v]
     return f"{p['key']} = {v}" + (f" ({', '.join(notes)})" if notes else "")
@@ -564,8 +634,10 @@ def sweep_sheet(args, effect, param, rows):
     rest = {**run0.meta["params"]}
     rest.pop(param["key"])
     others = describe_params({"params": [p for p in effect["params"] if p["key"] in rest]}, rest)
+    # min..max means nothing for a colour, a press or a stick.
+    bounds = "" if param["kind"] in ("color", "button", "joystick") else f" {param['min']}..{param['max']}"
     head = header_lines(args, effect, run0) + wrap(
-        f"sweep {param['key']} «{param['label']}» {param['min']}..{param['max']}"
+        f"sweep {param['key']} «{param['label']}»{bounds}"
         + (f"; others: {others}" if rest else ""),
         width - 2 * gap, 13)
     head_h = gap + len(head) * 17 + 20
@@ -602,7 +674,8 @@ def cmd_sweep(args, effects):
     by_key = {p["key"]: p for p in effect["params"]}
     if not effect["params"]:
         sys.exit(f"preview: {effect['name']} has no params to sweep")
-    keys = args.params or [p["key"] for p in effect["params"]]
+    # The text marker has no value to sweep; --text sets the lamp's text instead.
+    keys = args.params or [p["key"] for p in effect["params"] if p["kind"] != "text"]
     for k in keys:
         if k not in by_key:
             sys.exit(f"preview: {effect['name']} has no param {k}; it has: {', '.join(by_key)}")
@@ -613,15 +686,16 @@ def cmd_sweep(args, effects):
         values = [parse_value(p, v) for v in args.values.split(",")] if args.values else sweep_values(p)
         with tempfile.TemporaryDirectory() as tmp:
             with ThreadPoolExecutor() as pool:
-                runs = list(pool.map(lambda v: render(args, effect["name"], {**fixed, key: v}, tmp, f"v{v}"),
-                                     values))
+                runs = list(pool.map(lambda iv: render(args, effect["name"], {**fixed, key: iv[1]}, tmp, f"v{iv[0]}"),
+                                     enumerate(values)))
         rows = [(v, run, metrics(run)) for v, run in zip(values, runs)]
         base = os.path.join(args.out, "__".join([slug(effect["name"]), f"sweep-{key}"] + run_suffix(args)))
         sweep_sheet(args, effect, p, rows).save(base + ".png", optimize=True)
         report[key] = [{"value": v, "metrics": m} for v, _, m in rows]
         print(f"{effect['name']} / {key}:")
         for v, _, m in rows:
-            print(f"  {key}={v:<5} {metrics_text(m)}")
+            shown = ("+".join(v) or "-") if isinstance(v, list) else v
+            print(f"  {key}={shown:<5} {metrics_text(m)}")
         print("wrote", os.path.relpath(base + ".png"))
     name = "__".join([slug(effect["name"]), "sweep"] + run_suffix(args)) + ".json"
     with open(os.path.join(args.out, name), "w") as f:
@@ -681,6 +755,11 @@ def main():
                              "default off: raw effect colours")
     common.add_argument("--display", choices=["srgb", "linear"], default="srgb",
                         help="srgb (default) shows linear LED light on a monitor; linear = raw bytes")
+    common.add_argument("--text", default=None,
+                        help="the lamp's text slot for text effects, UTF-8 (default «Привет!»)")
+    common.add_argument("--time", default=None, metavar="[YYYY-MM-DD ]HH:MM[:SS]",
+                        help="wall clock at the start of the run; without it the clock is not "
+                             "valid, as on a lamp before NTP")
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
