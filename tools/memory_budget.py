@@ -68,8 +68,30 @@ def symbol(env, elf, name):
     return int(m.group(1), 16)
 
 
+def shared_options(root):
+    """Option strings shared by many effects, e.g. core::kPaletteOptions: name -> text."""
+    found = {}
+    for path in glob.glob(os.path.join(root, "src", "core", "*.cpp")):
+        src = open(path, encoding="utf-8").read()
+        for m in re.finditer(r'const char (\w+)\[\]\s*=\s*((?:\s*"[^"]*")+)\s*;', src):
+            found[m.group(1)] = "".join(re.findall(r'"([^"]*)"', m.group(2)))
+    return found
+
+
+def select_options(rest, shared):
+    """The options of a Select declaration: a literal, or a shared core:: constant."""
+    lit = re.search(r'"([^"]+)"', rest)
+    if lit:
+        return lit.group(1)
+    ref = re.search(r"core::(\w+)", rest.split("Select", 1)[1])
+    if ref and ref.group(1) in shared:
+        return shared[ref.group(1)]
+    raise RuntimeError("cannot resolve Select options in: %s" % rest.strip())
+
+
 def effects(root):
     """name -> [(label, select options or '')] from src/effects, the same way the panel builds them."""
+    shared = shared_options(root)
     found = {}
     for path in sorted(glob.glob(os.path.join(root, "src", "effects", "*.cpp"))):
         src = open(path, encoding="utf-8").read()
@@ -79,7 +101,7 @@ def effects(root):
         params = []
         for m in re.finditer(r'core::Param\s+\w+\{\*this,\s*"[^"]+",\s*"([^"]+)",(.*?)\};', src, re.S):
             label, rest = m.group(1), m.group(2)
-            opts = re.search(r'"([^"]+)"', rest).group(1) if "Select" in rest else ""
+            opts = select_options(rest, shared) if "Select" in rest else ""
             params.append((label, opts))
         found[name.group(1)] = params
     return found
