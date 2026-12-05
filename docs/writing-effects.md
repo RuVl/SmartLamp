@@ -365,7 +365,7 @@ f.at(x, y) = CHSV(uint8_t(a * 2 + r - t), 255, 255);   // спираль
 ```cpp
 PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
 
-const core::PaletteRef p = core::palette(uint8_t(pal));   // раз за кадр
+const core::PaletteRef p = core::palette(uint8_t(palette)); // раз за кадр
 f.at(x, y) = p(index, bri);                                // index 0..255 — от начала до конца
 ```
 
