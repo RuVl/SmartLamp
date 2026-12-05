@@ -92,47 +92,171 @@ namespace net::mqtt
         }
 
         // ---------------------------------------------------------------- outbound --
+        //
+        // AsyncMqttClient does not queue: a publish that does not fit the free
+        // TCP send buffer (1072 B in all with lwip2-536) is refused on the spot,
+        // and the bytes in flight only come back with the broker's ACK. The
+        // connect burst (two discovery configs and the state) is larger than
+        // that, so every outgoing message is a "due" flag, sent from tick() in
+        // order and retried until it fits.
+        constexpr uint8_t kDueLight = 1;     // HA light config: one category's effects
+        constexpr uint8_t kDueCategory = 2;  // HA select config: the categories
+        constexpr uint8_t kDueState = 4;
+        constexpr uint32_t kDueRetryMs = 100;
+        constexpr uint8_t kDueMaxTries = 30; // ~3 s; then the message is dropped, loudly
+        constexpr uint8_t kNoCategory = 0xFF;
 
-        void publish(const String& topic, const char* payload, bool retain)
+        uint8_t g_due = 0;
+        uint8_t g_dueTries = 0;
+        uint32_t g_dueLastMs = 0;
+        // The category whose effects the published light config lists.
+        uint8_t g_lightCategory = kNoCategory;
+
+        bool publish(const String& topic, const String& payload, bool retain)
         {
-            if (!client.connected()) return;
-            client.publish(topic.c_str(), 1, retain, payload);
+            if (!client.connected()) return false;
+            return client.publish(topic.c_str(), 1, retain, payload.c_str(), payload.length()) != 0;
         }
 
-        void publishDiscovery()
+        // Serialised in one allocation of the exact size: no doubling growth.
+        String serialize(const JsonDocument& doc)
         {
-            // Home Assistant "default" light schema: separate command topics, one
-            // JSON state topic read through templates. Matches docs/mqtt.md exactly.
+            String out;
+            out.reserve(measureJson(doc));
+            serializeJson(doc, out);
+            return out;
+        }
+
+        void addDevice(JsonDocument& doc, const String& name)
+        {
+            doc["~"] = String(F("lamp/")) + name;
+            doc["avty_t"] = F("~/avail");
+            JsonObject dev = doc["dev"].to<JsonObject>();
+            dev["ids"].to<JsonArray>().add(name);
+            dev["name"] = String(F("SmartLamp ")) + name;
+            dev["mdl"] = F("SmartLamp v2");
+            dev["mf"] = F("RuVl");
+        }
+
+        // Home Assistant "default" light schema: separate command topics, one
+        // JSON state topic read through templates. Matches docs/mqtt.md exactly.
+        //
+        // The effect list is that of the current category only. The whole
+        // catalogue would not fit the TCP send buffer past ~30 effects, and
+        // AsyncMqttClient would drop the config silently; a category is what
+        // the web panel shows at a time too. The category select below switches
+        // categories, and the config is republished when the category changes.
+        bool publishLight(core::Category category)
+        {
             JsonDocument doc;
             const String& name = lampName();
             doc["name"] = name;
             doc["uniq_id"] = name;
-            doc["~"] = String(F("lamp/")) + name;
-            doc["avty_t"] = "~/avail";
-            doc["cmd_t"] = "~/cmd/on";
+            addDevice(doc, name);
+            doc["cmd_t"] = F("~/cmd/on");
             doc["pl_on"] = "1";
             doc["pl_off"] = "0";
-            doc["stat_t"] = "~/state";
-            doc["stat_val_tpl"] = "{{ '1' if value_json.on else '0' }}";
-            doc["bri_cmd_t"] = "~/cmd/brightness";
+            doc["stat_t"] = F("~/state");
+            doc["stat_val_tpl"] = F("{{ '1' if value_json.on else '0' }}");
+            doc["bri_cmd_t"] = F("~/cmd/brightness");
             doc["bri_scl"] = 100;
-            doc["bri_stat_t"] = "~/state";
-            doc["bri_val_tpl"] = "{{ value_json.brightness }}";
-            doc["fx_cmd_t"] = "~/cmd/effect";
-            doc["fx_stat_t"] = "~/state";
-            doc["fx_val_tpl"] = "{{ value_json.effect }}";
+            doc["bri_stat_t"] = F("~/state");
+            doc["bri_val_tpl"] = F("{{ value_json.brightness }}");
+            doc["fx_cmd_t"] = F("~/cmd/effect");
+            doc["fx_stat_t"] = F("~/state");
+            doc["fx_val_tpl"] = F("{{ value_json.effect }}");
             JsonArray list = doc["fx_list"].to<JsonArray>();
-            for (const core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next())
+            for (const core::EffectInfo* e = core::Registry::first(category);
+                 e != nullptr && e->category() == category; e = e->next())
                 list.add(fs(e->name()));
-            JsonObject dev = doc["dev"].to<JsonObject>();
-            dev["ids"].to<JsonArray>().add(name);
-            dev["name"] = String(F("SmartLamp ")) + name;
-            dev["mdl"] = "SmartLamp v2";
-            dev["mf"] = "RuVl";
 
-            String out;
-            serializeJson(doc, out);
-            publish(String(F("homeassistant/light/")) + name + F("/config"), out.c_str(), true);
+            return publish(String(F("homeassistant/light/")) + name + F("/config"), serialize(doc), true);
+        }
+
+        bool publishCategorySelect()
+        {
+            JsonDocument doc;
+            const String& name = lampName();
+            doc["name"] = F("Категория");
+            doc["uniq_id"] = name + F("-category");
+            addDevice(doc, name);
+            doc["cmd_t"] = F("~/cmd/category");
+            doc["stat_t"] = F("~/state");
+            doc["val_tpl"] = F("{{ value_json.category }}");
+            JsonArray list = doc["ops"].to<JsonArray>();
+            for (uint8_t i = 0; i < core::kCategoryCount; ++i)
+                if (core::Registry::count(core::Category(i)) != 0)
+                    list.add(fs(core::categoryName(core::Category(i))));
+
+            return publish(String(F("homeassistant/select/")) + name + F("/category/config"), serialize(doc), true);
+        }
+
+        bool publishStateNow()
+        {
+            app::Lamp& lamp = app::lamp();
+            const core::EffectInfo* fx = lamp.effect();
+
+            JsonDocument doc;
+            doc["on"] = lamp.isOn();
+            doc["brightness"] = lamp.brightness();
+            if (fx != nullptr)
+            {
+                doc["effect"] = fs(fx->name());
+                doc["category"] = fs(core::categoryName(fx->category()));
+            }
+            JsonObject params = doc["params"].to<JsonObject>();
+            lamp.forEachParam([&](core::Param& p) { params[fs(p.key())] = p.get(); });
+            doc["fps"] = lamp.fps();
+            doc["rssi"] = WiFi.RSSI();
+
+            return publish(topic("state"), serialize(doc), true);
+        }
+
+        // Sends what is due, in order; stops at the first message that does not
+        // fit yet. The light config goes before a state naming an effect from a
+        // new category, so Home Assistant never sees an effect it cannot list.
+        void sendDue(uint32_t nowMs)
+        {
+            const core::EffectInfo* fx = app::lamp().effect();
+            if (fx != nullptr && uint8_t(fx->category()) != g_lightCategory) g_due |= kDueLight;
+            if (g_due == 0 || !client.connected() || nowMs - g_dueLastMs < kDueRetryMs) return;
+            g_dueLastMs = nowMs;
+
+            bool sent = true;
+            if (g_due & kDueLight)
+            {
+                sent = fx != nullptr && publishLight(fx->category());
+                if (sent)
+                {
+                    g_lightCategory = uint8_t(fx->category());
+                    g_due &= uint8_t(~kDueLight);
+                }
+            }
+            if (sent && (g_due & kDueCategory))
+            {
+                sent = publishCategorySelect();
+                if (sent) g_due &= uint8_t(~kDueCategory);
+            }
+            if (sent && (g_due & kDueState))
+            {
+                sent = publishStateNow();
+                if (sent) g_due &= uint8_t(~kDueState);
+            }
+            if (sent || ++g_dueTries < kDueMaxTries)
+            {
+                if (sent) g_dueTries = 0;
+                return;
+            }
+
+            // Still refused after seconds: either the broker stopped acking or
+            // the message can never fit (tools/memory_budget.py checks the
+            // light config at build time). Drop it rather than retry forever;
+            // the light config is marked as sent so it is not retried until
+            // the category changes.
+            logWarn(String(F("MQTT: сообщение не помещается в буфер TCP, пропущено (")) + g_due + ')');
+            if (fx != nullptr) g_lightCategory = uint8_t(fx->category());
+            g_due = 0;
+            g_dueTries = 0;
         }
 
         // ----------------------------------------------------------------- inbound --
@@ -153,6 +277,11 @@ namespace net::mqtt
             {
                 if (!lamp.selectEffect(value.c_str()))
                     logWarn(String(F("MQTT: неизвестный эффект ")) + value);
+            }
+            else if (strcmp(cmd, "category") == 0)
+            {
+                if (!lamp.selectCategory(value.c_str()))
+                    logWarn(String(F("MQTT: неизвестная категория ")) + value);
             }
             else if (strncmp(cmd, "param/", 6) == 0)
             {
@@ -304,12 +433,14 @@ namespace net::mqtt
         {
             logInfo(F("MQTT: подключено"));
             client.subscribe((g_cmdPrefix + '#').c_str(), 1);
-            publish(topic("avail"), "online", true);
-            publishDiscovery();
-            publishState();
+            publish(topic("avail"), F("online"), true);
+            g_lightCategory = kNoCategory;
+            g_due = kDueLight | kDueCategory | kDueState;
+            g_dueTries = 0;
         }
 
         drainCommands();
+        sendDue(nowMs);
         if (!client.connected() && configured() && WiFi.status() == WL_CONNECTED &&
             nowMs - g_lastAttempt >= kRetryMs)
         {
@@ -330,20 +461,6 @@ namespace net::mqtt
 
     void publishState()
     {
-        if (!client.connected()) return;
-        app::Lamp& lamp = app::lamp();
-
-        JsonDocument doc;
-        doc["on"] = lamp.isOn();
-        doc["brightness"] = lamp.brightness();
-        if (const core::EffectInfo* fx = lamp.effect()) doc["effect"] = fs(fx->name());
-        JsonObject params = doc["params"].to<JsonObject>();
-        lamp.forEachParam([&](core::Param& p) { params[fs(p.key())] = p.get(); });
-        doc["fps"] = lamp.fps();
-        doc["rssi"] = WiFi.RSSI();
-
-        String out;
-        serializeJson(doc, out);
-        publish(topic("state"), out.c_str(), true);
+        if (client.connected()) g_due |= kDueState;
     }
 }
