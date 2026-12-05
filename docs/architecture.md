@@ -15,6 +15,7 @@ src/
   net/         WiFi, Mqtt, WebUi, Ota
   sim/         симулятор: та же Lamp на хосте, кадр в браузер по SSE, 2D и 3D-вид
     hal/       реализации HAL для симулятора
+  preview/     рендерер эффекта в файл для tools/preview.py, только core/ и effects/
 test/test_*/   тесты ядра на хосте
 ```
 
