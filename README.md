@@ -20,6 +20,7 @@
 pio run                       # прошивка (env d1_mini)
 pio test -e native            # тесты ядра на компьютере
 pio run -e sim && .pio/build/sim/program   # симулятор → http://localhost:8266
+python3 tools/preview.py sheet "Огонь"     # эффект картинкой и метриками → out/preview/
 
 pio run -t upload
 pio device monitor -b 74880
@@ -32,7 +33,7 @@ pio device monitor -b 74880
 
 |                                                |                                                                      |
 | ---------------------------------------------- | -------------------------------------------------------------------- |
-| [Как написать эффект](docs/writing-effects.md) | разбор эталонного `Fire.cpp`, симулятор                              |
+| [Как написать эффект](docs/writing-effects.md) | разбор эталонного `Fire.cpp`, симулятор, `tools/preview.py`          |
 | [Архитектура](docs/architecture.md)            | слои, конвейер кадра, что где выполняется                            |
 | [Железо](docs/hardware.md)                     | состав, питание, согласование уровня DIN, распиновка, sys-контекст   |
 | [Память](docs/memory.md)                       | бюджет кучи, стенд, `tools/memory_budget.py`                         |
