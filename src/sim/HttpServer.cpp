@@ -77,13 +77,27 @@ void HttpServer::reply(int fd, const char* status, const char* type, const std::
 
 std::string HttpServer::stateJson() const
 {
+    // On the host a core::Flash is a plain pointer, so ptr() is readable here
+    // as it is; the lamp's own code goes through net::fs() instead.
     JsonDocument doc;
-    JsonArray effects = doc["effects"].to<JsonArray>();
-    for (core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next)
-        effects.add(e->name);
+    JsonArray categories = doc["categories"].to<JsonArray>();
+    for (uint8_t i = 0; i < core::kCategoryCount; ++i)
+    {
+        const core::Category c = core::Category(i);
+        if (core::Registry::count(c) == 0) continue; // the panel never offers an empty one
+        JsonObject o = categories.add<JsonObject>();
+        o["name"] = core::categoryName(c).ptr();
+        JsonArray effects = o["effects"].to<JsonArray>();
+        for (const core::EffectInfo* e = core::Registry::first(c); e != nullptr && e->category() == c; e = e->next())
+            effects.add(e->name().ptr());
+    }
 
     app::Lamp& lamp = app::lamp();
-    doc["effect"] = lamp.effectName();
+    if (const core::EffectInfo* fx = lamp.effect())
+    {
+        doc["effect"] = fx->name().ptr();
+        doc["category"] = core::categoryName(fx->category()).ptr();
+    }
     doc["on"] = lamp.isOn();
     doc["brightness"] = lamp.brightness();
     doc["limit"] = lamp.currentLimit();
@@ -92,15 +106,15 @@ std::string HttpServer::stateJson() const
     lamp.forEachParam([&](core::Param& p)
     {
         JsonObject o = params.add<JsonObject>();
-        o["key"] = p.key();
-        o["id"] = p.key(); // the page addresses inputs by id
-        o["label"] = p.label();
+        o["key"] = p.key().ptr();
+        o["id"] = p.key().ptr(); // the page addresses inputs by id
+        o["label"] = p.label().ptr();
         o["min"] = p.min();
         o["max"] = p.max();
         o["value"] = p.get();
         static const char* const kinds[] = {"slider", "hue", "switch", "select"};
         o["kind"] = kinds[uint8_t(p.kind())];
-        if (p.options() != nullptr) o["options"] = p.options();
+        if (!p.options().empty()) o["options"] = p.options().ptr();
     });
 
     std::string out;
@@ -144,6 +158,12 @@ void HttpServer::handleRequest(int fd, const std::string& request)
     else if (post && path == "/api/effect")
     {
         if (!body.empty()) lamp.selectEffect(body.c_str());
+        noContent(fd);
+    }
+    else if (post && path == "/api/category")
+    {
+        // By name, like the effect; the lamp picks the effect within it.
+        if (!body.empty()) lamp.selectCategory(body.c_str());
         noContent(fd);
     }
     else if (post && path == "/api/power")

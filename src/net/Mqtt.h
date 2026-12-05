@@ -17,6 +17,7 @@ namespace net::mqtt
     // One line for the panel: host when connected, otherwise the last reason.
     String status();
 
-    // Publishes the retained JSON state. Called whenever the lamp changed.
+    // Schedules the retained JSON state; tick() sends it as soon as the TCP
+    // send buffer takes it. Called whenever the lamp changed.
     void publishState();
 }

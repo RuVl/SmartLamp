@@ -42,7 +42,11 @@ namespace net::web
         constexpr uint32_t kPushGapMs = 250;
 
         SettingsAsyncWS settings("SmartLamp", &hal::database());
-        String g_effectOptions; // "Огонь;Радуга;…", built once from the registry
+
+        // The category and effect Selects are bound to these, not to the
+        // database: their value is a position in a list built for one page.
+        uint8_t g_uiCategory = 0;
+        uint8_t g_uiEffect = 0;
 
         // The build callbacks run inside the WebSocket receive callback, i.e. in
         // the SDK's sys context. A flash write, a WiFi mode change or a reset
@@ -90,13 +94,78 @@ namespace net::web
                     // live, so the tint follows only on the next panel build.
                     const CRGB c = CHSV(uint8_t(p.get()), 255, 255);
                     const uint32_t rgb = (uint32_t(c.r) << 16) | (uint32_t(c.g) << 8) | c.b;
-                    return b.Slider(id, p.label(), 0, 255, 1, "", nullptr, rgb);
+                    return b.Slider(id, fs(p.label()), 0, 255, 1, "", nullptr, rgb);
                 }
-            case core::Param::Kind::Switch: return b.Switch(id, p.label());
-            case core::Param::Kind::Select: return b.Select(id, p.label(), p.options());
+            case core::Param::Kind::Switch: return b.Switch(id, fs(p.label()));
+            case core::Param::Kind::Select: return b.Select(id, fs(p.label()), fs(p.options()));
             case core::Param::Kind::Slider: break;
             }
-            return b.Slider(id, p.label(), p.min(), p.max(), 1);
+            return b.Slider(id, fs(p.label()), p.min(), p.max(), 1);
+        }
+
+        // Categories that have effects; an empty one is never offered.
+        template <typename F>
+        void forEachCategory(F&& f)
+        {
+            uint8_t pos = 0;
+            for (uint8_t i = 0; i < core::kCategoryCount; ++i)
+            {
+                const core::Category c = core::Category(i);
+                if (core::Registry::count(c) != 0) f(c, pos++);
+            }
+        }
+
+        // The page carries the names of one category only, so its size does
+        // not grow with the catalogue. The option strings are built for a page
+        // build and dropped with it; a "set" needs only the positions.
+        void buildEffectSelects(sets::Builder& b)
+        {
+            app::Lamp& lamp = app::lamp();
+            // The owner's choice, not what is on the matrix yet: a category
+            // change followed by an effect pick within the 300 ms fade must
+            // index into the new category.
+            const core::EffectInfo* current = lamp.selectedEffect();
+            if (current == nullptr) return;
+            const core::Category category = current->category();
+            const bool building = b.build.isBuild();
+
+            String options;
+            forEachCategory([&](core::Category c, uint8_t pos)
+            {
+                if (c == category) g_uiCategory = pos;
+                if (!building) return;
+                if (pos != 0) options += ';';
+                options += fs(core::categoryName(c));
+            });
+            if (b.Select(kIdCategory, F("Категория"), options, &g_uiCategory))
+            {
+                forEachCategory([&](core::Category c, uint8_t pos)
+                {
+                    if (pos == g_uiCategory) lamp.selectCategory(c);
+                });
+            }
+
+            options = String();
+            if (building)
+            {
+                // The registry is sorted by category: one run from its first entry.
+                const core::EffectInfo* first = core::Registry::first(category);
+                size_t length = 0;
+                for (const core::EffectInfo* e = first; e != nullptr && e->category() == category; e = e->next())
+                    length += e->name().length() + 1;
+                options.reserve(length); // one allocation, not one per name
+                for (const core::EffectInfo* e = first; e != nullptr && e->category() == category; e = e->next())
+                {
+                    if (e != first) options += ';';
+                    options += fs(e->name());
+                }
+            }
+            g_uiEffect = uint8_t(core::Registry::indexInCategory(current));
+            // No b.reload() here: the new effect is built only after the 300 ms
+            // fade-out, and a rebuild now would still list the old parameters.
+            // tick() reloads the panel once Lamp reports the activation.
+            if (b.Select(kIdEffect, F("Эффект"), options, &g_uiEffect))
+                lamp.selectEffect(core::Registry::at(category, g_uiEffect));
         }
 
         void buildLampMenu(sets::Builder& b)
@@ -111,23 +180,19 @@ namespace net::web
             if (b.Slider(app::keys::kBrightness, "Яркость", 0, 100, 1, "%"))
                 lamp.setBrightness(uint8_t(db.get(app::keys::kBrightness).toInt()));
 
-            // No b.reload() here: the new effect is built only after the 300 ms
-            // fade-out, and a rebuild now would still list the old parameters.
-            // tick() reloads the panel once Lamp reports the activation.
-            if (b.Select(app::keys::kEffect, "Эффект", g_effectOptions))
-                lamp.selectEffect(uint16_t(db.get(app::keys::kEffect).toInt()));
+            buildEffectSelects(b);
 
             // Everything below comes from the effect's Param declarations. The keys
             // are the same ones Lamp reads the parameters back from at boot.
             if (lamp.hasParams())
             {
                 sets::Group group(b, "Параметры");
-                const char* effect = lamp.effectName();
+                const uint32_t effect = lamp.effect()->id();
                 lamp.forEachParam([&](core::Param& p)
                 {
                     const size_t id = hal::paramKey(effect, p.key());
                     // A Switch lands in the database as a bool; toInt() reads it as 0/1.
-                    if (paramWidget(b, id, p)) lamp.setParam(p.key(), int16_t(db.get(id).toInt()));
+                    if (paramWidget(b, id, p)) lamp.setParam(p, int16_t(db.get(id).toInt()));
                 });
                 memlog::sampleStack();
             }
@@ -210,12 +275,6 @@ namespace net::web
 
     void begin()
     {
-        for (core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next)
-        {
-            if (!g_effectOptions.isEmpty()) g_effectOptions += ';';
-            g_effectOptions += e->name;
-        }
-
         // init() writes only into a fresh database; afterwards the panel's own field wins.
         GyverDBFile& db = hal::database();
         db.init(kPanelPass, LAMP_PANEL_PASS);

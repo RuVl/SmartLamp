@@ -8,8 +8,8 @@ namespace
 {
     struct Cube final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 40};
-        core::Param size{*this, "size", "Размер", 1, 5, 2};
+        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(size, "Размер", 1, 5, 2);
 
         void begin(core::Frame& f) override
         {
@@ -56,4 +56,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Cube, "Блуждающий кубик", ::core::Tag::Dynamic)
+REGISTER_EFFECT(Cube, "Блуждающий кубик", Patterns)

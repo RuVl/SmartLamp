@@ -8,9 +8,9 @@ namespace
 {
     struct Sparkles final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 60};
-        core::Param density{*this, "density", "Плотность", 1, 30, 8};
-        core::Param fade{*this, "fade", "Затухание", 5, 100, 40};
+        PARAM(speed, "Скорость", 1, 100, 60);
+        PARAM(density, "Плотность", 1, 30, 8);
+        PARAM(fade, "Затухание", 5, 100, 40);
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -35,4 +35,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Sparkles, "Конфетти", ::core::Tag::Dynamic)
+REGISTER_EFFECT(Sparkles, "Конфетти", Particles)

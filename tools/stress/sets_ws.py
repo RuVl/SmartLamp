@@ -6,11 +6,12 @@
 Commands:
     load                       request the full page build (what a browser does on open)
     ping N                     keep the panel "focused" for N seconds (ping every 2 s)
-    set KEY VALUE              KEY: app key (lamp|brgt|efcx), db key (wifi_ssid, mqtt_host, ...),
+    set KEY VALUE              KEY: app key (lamp|brgt), widget id or db key by name (ui_category,
+                               ui_effect, wifi_ssid, mqtt_host, ...),
                                or effect param as "Effect.param" (paramKey FNV-1a)
     click LABEL                press a button ("Переподключить" etc. - hash of label text)
     spam Effect.param MIN MAX N DELAY_MS    slider spam
-    effects N DELAY_MS         cycle efcx 0..11 N times
+    effects N DELAY_MS         walk the catalogue N steps through the category + effect Selects
     twin                       open a second client that only pings (run in a second process)
 
 Frame = <H pid><I auth><I action><I id> + payload text. Hashes = su::hash (h = h*33 + c, 32-bit),
@@ -20,7 +21,7 @@ import asyncio, os, struct, sys, time
 import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lampkeys import su, key_id, APP, EFF
+from lampkeys import su, key_id, APP, EFF, effect_sets
 
 def frame(action: str, ident: int, value: str, auth: int, pid: int = 1) -> bytes:
     return struct.pack("<HIII", pid, auth, su(action), ident) + value.encode("utf-8")
@@ -81,7 +82,8 @@ async def main():
         elif cmd == "effects":
             n, d = int(args[0]), int(args[1]) / 1000
             for i in range(n):
-                await ws.send(frame("set", APP["efcx"], str(i % len(EFF)), auth)); await drain(d)
+                for widget, pos in effect_sets(i):
+                    await ws.send(frame("set", key_id(widget), str(pos), auth)); await drain(d)
         elif cmd == "twin":
             while True:
                 await ws.send(frame("ping", 0, "", auth)); await drain(2.0)

@@ -9,8 +9,8 @@ namespace
 {
     struct Paintball final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 50};
-        core::Param blur{*this, "blur", "Размытие", 1, 100, 60};
+        PARAM(speed, "Скорость", 1, 100, 50);
+        PARAM(blur, "Размытие", 1, 100, 60);
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -85,4 +85,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Paintball, "Пейнтбол", ::core::Tag::Dynamic)
+REGISTER_EFFECT(Paintball, "Пейнтбол", Particles)

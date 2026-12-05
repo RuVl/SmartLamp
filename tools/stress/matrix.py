@@ -9,7 +9,7 @@ import websockets
 import paho.mqtt.client as mqtt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lampkeys import su, fnv, key_id, APP, EFF, PARAMS, STATIC
+from lampkeys import su, fnv, key_id, APP, EFF, PARAMS, STATIC, effect_sets
 
 LAMP = os.environ.get("LAMP", "192.168.31.220")
 NAME = os.environ.get("NAME", "Lamp8266")
@@ -56,6 +56,12 @@ class Panel:
         await self.ws.send(self.frame(action, ident, value)); return await self.drain(timeout)
     async def set(self, key, value, timeout=0.3):
         return await self.send("set", key_id(key), str(value), timeout)
+    async def effect(self, index, timeout=0.3):
+        """EFF[index] through the panel: category Select, then effect Select."""
+        got = b""
+        for widget, pos in effect_sets(index):
+            got = await self.set(widget, pos, timeout)
+        return got
     async def load(self, timeout=1.5):
         return await self.send("load", 0, f"{int(time.time()):x}", timeout)
     async def mem(self, case, step):
@@ -79,7 +85,7 @@ async def c_load(p, n=10):
 async def c_sliders(p, delay=0.25, steps=40, effects=EFF):
     for idx, e in enumerate(EFF):
         if e not in effects: continue
-        await p.set("efcx", idx); await asyncio.sleep(0.6); await p.load()
+        await p.effect(idx); await asyncio.sleep(0.6); await p.load()
         for k, (lo, hi) in PARAMS[e].items():
             for i in range(steps):
                 v = lo + (i * 7) % (hi - lo + 1)
@@ -88,14 +94,14 @@ async def c_sliders(p, delay=0.25, steps=40, effects=EFF):
 
 async def c_fastfx(p):
     for d in (0.15, 0.06, 0.02):
-        for i in range(24): await p.set("efcx", i % len(EFF), timeout=d)
+        for i in range(24): await p.effect(i % len(EFF), timeout=d)
         await asyncio.sleep(1.0)
         await p.mem("fastfx", f"{int(d*1000)}ms")
         log("  state:", state["last"])
 
 async def c_power(p):
     for r in range(10):
-        await p.set("lamp", 0, 0.15); await p.set("efcx", r % 12, 0.1); await p.set("lamp", 1, 0.4)
+        await p.set("lamp", 0, 0.15); await p.effect(r % len(EFF), 0.1); await p.set("lamp", 1, 0.4)
     await asyncio.sleep(1); await p.mem("power", "after"); log("  state:", state["last"])
 
 async def twin_task(stop):
@@ -110,7 +116,7 @@ async def c_twin(p):
 async def c_mqttburst(p):
     for r in range(5):
         before = state["count"]
-        pub("on", 1); pub("brightness", 30 + r); pub("effect", EFF[(r + 3) % 12])
+        pub("on", 1); pub("brightness", 30 + r); pub("effect", EFF[(r + 3) % len(EFF)])
         for i in range(9): pub(f"param/speed", 10 + i)
         await asyncio.sleep(2.5)
         log(f"burst {r}: state msgs +{state['count'] - before}; last {state['last']}")
@@ -135,14 +141,14 @@ async def c_logspam(p):
 
 async def c_pair(p):
     # Тест pattern spam -> switch to Конфетти -> load -> speed spam: the sequence that crashed twice.
-    a, b = os.environ.get("PAIR", "0,1").split(",")
+    a, b = os.environ.get("PAIR", f"{EFF.index('Тест')},{EFF.index('Конфетти')}").split(",")
     a, b = int(a), int(b)
     for r in range(int(os.environ.get("REPS", "4"))):
-        await p.set("efcx", a); await asyncio.sleep(0.6); await p.load()
+        await p.effect(a); await asyncio.sleep(0.6); await p.load()
         ea, eb = EFF[a], EFF[b]
         k, (lo, hi) = next(iter(PARAMS[ea].items()))
         for i in range(12): await p.set(f"{ea}.{k}", lo + (i * 7) % (hi - lo + 1), timeout=0.25)
-        await p.set("efcx", b); await asyncio.sleep(0.6); await p.load()
+        await p.effect(b); await asyncio.sleep(0.6); await p.load()
         k, (lo, hi) = next(iter(PARAMS[eb].items()))
         for i in range(12): await p.set(f"{eb}.{k}", lo + (i * 7) % (hi - lo + 1), timeout=0.25)
         await p.mem("pair", f"{a}->{b} r{r}")
@@ -224,7 +230,7 @@ async def c_browser(p, rounds=3):
 async def c_brightness(p):
     """The owner dragging the brightness slider: full sweeps at the browser's
     rate, then fast, then hard jumps between the ends - on a lit effect."""
-    await p.set("efcx", EFF.index("Огонь")); await asyncio.sleep(0.6); await p.load()
+    await p.effect(EFF.index("Огонь")); await asyncio.sleep(0.6); await p.load()
     for delay, steps, name in ((0.25, 5, "sweep@250ms"), (0.05, 5, "sweep@50ms"), (0.02, 3, "sweep@20ms")):
         for _ in range(steps):
             for v in list(range(1, 101, 3)) + list(range(100, 0, -3)):

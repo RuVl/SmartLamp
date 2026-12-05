@@ -10,9 +10,9 @@ namespace
 {
     struct Lighters final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 40};
-        core::Param count{*this, "count", "Количество", 1, 12, 6};
-        core::Param trace{*this, "trace", "Со шлейфом", core::Switch{false}};
+        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(count, "Количество", 1, 12, 6);
+        PARAM(trace, "Со шлейфом", core::Switch{false});
 
         void begin(core::Frame& f) override
         {
@@ -76,4 +76,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Lighters, "Светлячки", ::core::Tag::Dynamic)
+REGISTER_EFFECT(Lighters, "Светлячки", Particles)

@@ -8,8 +8,8 @@ namespace
 {
     struct Colors final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 20};
-        core::Param saturation{*this, "saturation", "Насыщенность", 0, 100, 100};
+        PARAM(speed, "Скорость", 1, 100, 20);
+        PARAM(saturation, "Насыщенность", 0, 100, 100);
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -24,4 +24,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Colors, "Смена цвета", ::core::Tag::Ambient)
+REGISTER_EFFECT(Colors, "Смена цвета", Light)

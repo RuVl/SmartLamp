@@ -9,10 +9,10 @@ namespace
 {
     struct Noise final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 30};
-        core::Param scale{*this, "scale", "Масштаб", 1, 100, 25};
-        core::Param palette{*this, "palette", "Палитра", core::Select{
-            "Плазма;Лава;Облака;Океан;Лес;Радуга;Павлин;Зебра;Безумие", 0}};
+        PARAM(speed, "Скорость", 1, 100, 30);
+        PARAM(scale, "Масштаб", 1, 100, 25);
+        PARAM(palette, "Палитра", core::Select{
+            FSTR("Плазма;Лава;Облака;Океан;Лес;Радуга;Павлин;Зебра;Безумие"), 0});
 
         void begin(core::Frame&) override
         {
@@ -120,4 +120,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Noise, "Шум 3D", ::core::Tag::Ambient)
+REGISTER_EFFECT(Noise, "Шум 3D", Patterns)

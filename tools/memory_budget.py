@@ -37,9 +37,15 @@ PACKET_SIZE = 1024       # sets::SettingsBase::_packet_size - page chunk before 
 WS_MAX_QUEUED = 8        # ESPAsyncWebServer-esphome WS_MAX_QUEUED_MESSAGES on ESP8266
 TCP_SND_BUF = 2 * 536    # lwip2-536-feat: TCP_MSS 536, one pbuf copy per send
 HTTP_BURST = 6 * 1024    # 3-4 parallel HTTP connections while the browser loads the page
-MQTT_JSON = 2_400        # ArduinoJson pool + String for discovery + state, back to back
+MQTT_JSON = 2_400        # floor for one MQTT JSON message (state); the light config is modelled below
+AJ_POOL_PAGE = 1024      # ArduinoJson 7 on 32-bit: pools of 128 slots x 8 B, one malloc each
+AJ_POOL_SLOTS = 128
 PAGE_FIXED = 1_470       # header + WiFi/MQTT/System menus without the log (calibrated: page 4790 B
                          # with 3 x 1024 log and the Тест effect on 2026-09-19)
+PAGE_SELECT = 48         # one Select widget without its label and options (same as a Param widget)
+# The lamp name is the owner's; discovery is checked with a name this long
+# (the default is "lamp-" + 4 hex digits = 9).
+LAMP_NAME_CHECK = 16
 
 FAIL_FREE = 4 * 1024     # below this lwIP has no pbufs and WiFi falls over
 WARN_FREE = 8 * 1024     # margin for fragmentation: pushLog needs one contiguous block
@@ -68,21 +74,100 @@ def symbol(env, elf, name):
     return int(m.group(1), 16)
 
 
+def call_args(src, start):
+    """Text between the parentheses opening at src[start], string literals and nesting respected."""
+    depth, i, in_str = 0, start, False
+    while i < len(src):
+        c = src[i]
+        if in_str:
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return src[start + 1:i]
+        i += 1
+    raise RuntimeError("unbalanced parentheses at %d" % start)
+
+
+def literals(text):
+    return [bytes(m.group(1), "utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")
+            for m in re.finditer(r'"((?:[^"\\]|\\.)*)"', text)]
+
+
+def categories(root):
+    """[(enumerator, display name)] in display order, from core/Registry.{h,cpp}."""
+    header = open(os.path.join(root, "src", "core", "Registry.h"), encoding="utf-8").read()
+    body = re.search(r"enum class Category\s*:\s*\w+\s*\{(.*?)\};", header, re.S).group(1)
+    order = re.findall(r"^\s*(\w+)\s*,", re.sub(r"//[^\n]*", "", body), re.M)
+    cpp = open(os.path.join(root, "src", "core", "Registry.cpp"), encoding="utf-8").read()
+    names = dict(re.findall(r'case Category::(\w+):\s*return FSTR\("([^"]+)"\)', cpp))
+    return [(c, names[c]) for c in order]
+
+
 def effects(root):
-    """name -> [(label, select options or '')] from src/effects, the same way the panel builds them."""
-    found = {}
+    """[(name, category, [(label, select options or '')])] from src/effects, as the panel builds them."""
+    found = []
     for path in sorted(glob.glob(os.path.join(root, "src", "effects", "*.cpp"))):
-        src = open(path, encoding="utf-8").read()
-        name = re.search(r'REGISTER_EFFECT\(\w+,\s*"([^"]+)"', src)
-        if not name:
-            continue
-        params = []
-        for m in re.finditer(r'core::Param\s+\w+\{\*this,\s*"[^"]+",\s*"([^"]+)",(.*?)\};', src, re.S):
-            label, rest = m.group(1), m.group(2)
-            opts = re.search(r'"([^"]+)"', rest).group(1) if "Select" in rest else ""
-            params.append((label, opts))
-        found[name.group(1)] = params
+        src = re.sub(r"//[^\n]*", "", open(path, encoding="utf-8").read())
+        # An effect's PARAMs are the ones above its REGISTER_EFFECT (and below
+        # the previous one, should a file ever hold more than one).
+        start = 0
+        for reg in re.finditer(r'REGISTER_EFFECT\(\w+,\s*"([^"]+)",\s*(\w+)\s*\)', src):
+            params = []
+            for m in re.finditer(r"\bPARAM\(", src[start:reg.start()]):
+                args = call_args(src, start + m.end() - 1)
+                strs = literals(args)
+                opts = strs[1] if "Select" in args else ""
+                params.append((strs[0], opts))
+            found.append((reg.group(1), reg.group(2), params))
+            start = reg.end()
     return found
+
+
+def light_config(name, fx_names):
+    """Mirror of publishLight() in src/net/Mqtt.cpp: (payload bytes, ArduinoJson slots, copied strings)."""
+    import json
+    doc = {
+        "name": name, "uniq_id": name, "~": "lamp/" + name, "avty_t": "~/avail",
+        "dev": {"ids": [name], "name": "SmartLamp " + name, "mdl": "SmartLamp v2", "mf": "RuVl"},
+        "cmd_t": "~/cmd/on", "pl_on": "1", "pl_off": "0", "stat_t": "~/state",
+        "stat_val_tpl": "{{ '1' if value_json.on else '0' }}",
+        "bri_cmd_t": "~/cmd/brightness", "bri_scl": 100, "bri_stat_t": "~/state",
+        "bri_val_tpl": "{{ value_json.brightness }}",
+        "fx_cmd_t": "~/cmd/effect", "fx_stat_t": "~/state", "fx_val_tpl": "{{ value_json.effect }}",
+        "fx_list": fx_names,
+    }
+    payload = B(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+    # Every member is a key slot and a value slot; every array element one slot.
+    slots = 2 * (len(doc) + 4) + 2 + len(fx_names) + 1
+    # Values that are not literals are copied into the pool: String and F().
+    copied = [v for v in doc.values() if isinstance(v, str)] + list(doc["dev"].values())[1:] + [name] + fx_names
+    strings = sum(-(-(B(s) + 1 + 6) // 4) * 4 for s in copied)  # StringNode: next, length, data
+    return payload, slots, strings
+
+
+def mqtt_model(fx, cats):
+    """Largest light config over the categories: (category, MQTT packet bytes, heap peak)."""
+    name = "x" * LAMP_NAME_CHECK
+    topic = "homeassistant/light/%s/config" % name
+    worst = None
+    for cat, display in cats:
+        names = [n for n, c, _ in fx if c == cat]
+        if not names:
+            continue
+        payload, slots, strings = light_config(name, names)
+        packet = 1 + 2 + 2 + B(topic) + 2 + payload  # header, remaining length, topic length, topic, packet id
+        heap = -(-slots // AJ_POOL_SLOTS) * AJ_POOL_PAGE + strings + (payload + 1) + 2 * B(topic)
+        if worst is None or packet > worst[1]:
+            worst = (display, packet, heap)
+    return worst
 
 
 def page_model(root):
@@ -98,15 +183,23 @@ def page_model(root):
     push_log_total = (len(re.findall(r"\.update\(\w+,\s*log\(\)\)", webui)) * log_bytes
                       + len(re.findall(r"\.update\(\w+,\s*(?:wifi|mqtt)Log\(\)\)", webui)) * topic_bytes)
     fx = effects(root)
-    options = B(";".join(fx))  # the effect Select
+    cats = categories(root)
+    names = dict(cats)
+    shown = [c for c, _ in cats if any(fc == c for _, fc, _ in fx)]  # empty categories are not offered
+    cat_options = B(";".join(names[c] for c in shown)) + PAGE_SELECT + B("Категория")
+    # The effect Select carries the names of the shown effect's category only.
+    fx_options = {c: B(";".join(n for n, fc, _ in fx if fc == c)) for c in shown}
     per_effect = {}
-    for name, params in fx.items():
+    for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) for label, opts in params)
-        per_effect[name] = PAGE_FIXED + options + 120 + widgets + log_total + log_widgets * 16
+        per_effect[name] = (PAGE_FIXED + cat_options + fx_options[cat] + 120 + widgets
+                            + log_total + log_widgets * 16)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # pushLog: journal + 2 status strings + 2 LEDs, then a copy in the WS queue
     push_packet = 24 + push_log_total + 3 * 16 + 2 * 80 + 2 * 12
-    return log_bytes, log_widgets, per_effect, worst, push_packet
+    largest = max(shown, key=lambda c: sum(1 for _, fc, _ in fx if fc == c))
+    catalogue = (len(fx), len(shown), names[largest], sum(1 for _, fc, _ in fx if fc == largest))
+    return log_bytes, log_widgets, per_effect, worst, push_packet, catalogue, mqtt_model(fx, cats)
 
 
 def neopixel_bytes(defs):
@@ -129,7 +222,9 @@ def check(source, target, env):
 
     heap0 = DRAM_END - symbol(env, elf, "_heap_start")
     neo, steps = neopixel_bytes(defs)
-    log_bytes, log_widgets, per_effect, (worst_name, page), push_packet = page_model(root)
+    (log_bytes, log_widgets, per_effect, (worst_name, page), push_packet,
+     (n_effects, n_categories, largest_name, largest_count),
+     (mqtt_cat, mqtt_packet, mqtt_heap)) = page_model(root)
     chunks = -(-page // PACKET_SIZE)
 
     # A page build inside the WebSocket callback: the packet buffer (grows past
@@ -137,16 +232,21 @@ def check(source, target, env):
     # the client's queue and one pbuf copy of the first chunk in flight.
     build_peak = (PACKET_SIZE + 128 + log_bytes) + page + TCP_SND_BUF + 300
     push_peak = push_packet * 2 + TCP_SND_BUF
+    # One MQTT message is built at a time (tick() sends them in turn); the
+    # largest is the Home Assistant light config of the largest category.
+    mqtt_json = max(MQTT_JSON, mqtt_heap)
     # The HTTP burst (browser fetching the page) precedes the WebSocket and does
     # not overlap a build; a build can overlap a queued pushLog and, from loop(),
-    # the MQTT state JSON that a slider change triggers.
-    transient = TRANSIENT_PEAK_MEASURED or (max(HTTP_BURST, build_peak + push_peak) + MQTT_JSON)
+    # the MQTT JSON that a slider change triggers.
+    transient = TRANSIENT_PEAK_MEASURED or (max(HTTP_BURST, build_peak + push_peak) + mqtt_json)
     free_idle = heap0 - IDLE_TAKEN
     free_worst = free_idle - transient
 
     kind = "measured" if TRANSIENT_PEAK_MEASURED else "model"
     print("")
     print("ESP8266 heap budget (docs/memory.md)")
+    print("  catalogue               %6d  effects in %d categories; largest %s (%d)" % (
+        n_effects, n_categories, largest_name, largest_count))
     print("  heap at boot            %6d  exact   DRAM_END - _heap_start" % heap0)
     print("  idle, everything up    -%6d  measured 2026-09-19 (includes NeoPixelBus %d B, %d-step)" % (IDLE_TAKEN, neo, steps))
     print("  = free at idle          %6d" % free_idle)
@@ -154,12 +254,18 @@ def check(source, target, env):
         build_peak, page, worst_name, log_widgets, log_bytes, chunks, PACKET_SIZE))
     print("  pushLog peak           -%6d  model   packet %d B + WS copy + pbuf" % (push_peak, push_packet))
     print("  HTTP burst              %6d  model   (does not overlap a build; the larger of the two counts)" % HTTP_BURST)
-    print("  MQTT JSON              -%6d  model" % MQTT_JSON)
+    print("  MQTT JSON              -%6d  model   HA light config %d B (%s, name of %d)" % (
+        mqtt_json, mqtt_packet, mqtt_cat, LAMP_NAME_CHECK))
     print("  = worst-case free       %6d  %s   (fail < %d, warn < %d)" % (free_worst, kind, FAIL_FREE, WARN_FREE))
 
     failed = False
     if chunks > WS_MAX_QUEUED:
         print("  !! the page needs %d WebSocket chunks, ESPAsyncWebServer queues %d: the rest is dropped and the panel comes up broken" % (chunks, WS_MAX_QUEUED))
+        failed = True
+    if mqtt_packet > TCP_SND_BUF:
+        print("  !! the Home Assistant light config for %s is %d B; AsyncMqttClient refuses a publish larger than "
+              "the TCP send buffer (%d B) and the lamp drops out of Home Assistant - split the category" % (
+                  mqtt_cat, mqtt_packet, TCP_SND_BUF))
         failed = True
     if free_worst < FAIL_FREE:
         print("  !! predicted worst-case free heap %d B < %d B" % (free_worst, FAIL_FREE))

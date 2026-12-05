@@ -13,8 +13,8 @@ namespace
         // "White 1/255" is the near-all-zero frame: the hardest case for the
         // WS2812B zero-pulse timing, the one that lights random pixels when the
         // level shifter is marginal.
-        core::Param pattern{*this, "pattern", "Узор", core::Select{
-            "Чёрный;Один красный;Бегущий белый;Белый 1/255;Белый 16/255;Красный;Оттенок по индексу;Белый", 1}};
+        PARAM(pattern, "Узор", core::Select{
+            FSTR("Чёрный;Один красный;Бегущий белый;Белый 1/255;Белый 16/255;Красный;Оттенок по индексу;Белый"), 1});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -49,4 +49,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Test, "Тест", ::core::Tag::System)
+REGISTER_EFFECT(Test, "Тест", System)
