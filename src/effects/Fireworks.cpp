@@ -1,0 +1,370 @@
+// Fireworks: rockets climb from the bottom and burst into peonies, rings,
+// golden willows and crackling glitter; the sparks fall under gravity and
+// drag. "Город" puts a skyline with lit windows on the horizon and a river
+// below it that mirrors the sky with a wobble.
+//
+// Ideas: jasoncoon's fireworks gist, WLED's particle-system fireworks. Own
+// implementation.
+
+#include <FastLED.h>
+
+#include "core/Curve.h"
+#include "core/Draw.h"
+#include "core/Flash.h"
+#include "core/FrameOps.h"
+#include "core/Osc.h"
+#include "core/Registry.h"
+
+namespace
+{
+    // Rockets and sparks share one pool; 10 bytes each.
+    constexpr uint8_t kPool = 48;
+
+    enum Kind : uint8_t
+    {
+        kRocket = 0,
+        kSpark = 1,  // peony and ring sparks, rocket exhaust
+        kWillow = 2, // gold, heavy drag, long drooping trails
+        kCrackle = 3, // goes out in white glitter
+    };
+
+    enum Burst : uint8_t
+    {
+        kMix = 0,
+        kPeony,
+        kRing,
+        kWillowBurst,
+        kCrackleBurst,
+    };
+
+    // Skyline for "Город": building height above the horizon per column, and
+    // which floors have a lit window (bit 0 = the lowest floor).
+    const uint8_t kSkyline[16] CORE_PROGMEM = {2, 3, 3, 1, 2, 4, 4, 2, 1, 3, 3, 3, 2, 1, 2, 3};
+    const uint8_t kWindows[16] CORE_PROGMEM = {0b00, 0b100, 0b000, 0b0, 0b10, 0b1000, 0b0010, 0b00,
+                                               0b0, 0b000, 0b010, 0b100, 0b00, 0b0, 0b01, 0b000};
+
+    constexpr int8_t kHorizon = 4; // first sky row in "Город"; rows below are the river
+
+    struct Particle
+    {
+        int16_t x, y;   // Q8.8 px
+        int16_t vx, vy; // Q8.8 px/s
+        uint8_t life;   // 0 = free slot; brightness follows it down
+        uint8_t meta;   // hue in the top six bits, Kind in the low two
+    };
+
+    // v (Q8.8 px/s) over dt ms -> Q8.8 px, rounded: 1049 / 2^20 is 1/1000.
+    inline int16_t travel(int16_t v, uint16_t dtMs)
+    {
+        return int16_t((int32_t(v) * dtMs * 1049 + (int32_t(1) << 19)) >> 20);
+    }
+
+    inline uint8_t clampX(int32_t x, uint8_t w) { return uint8_t(x < 0 ? 0 : (x >= w ? w - 1 : x)); }
+
+    struct Fireworks final : core::Effect
+    {
+        PARAM(rate, "Запуски", 1, 100, 40);
+        PARAM(size, "Размер", 1, 100, 50);
+        PARAM(type, "Тип", core::Select{FSTR("Микс;Пион;Кольцо;Ива;Треск"), 0});
+        PARAM(gravity, "Гравитация", 1, 100, 50);
+        PARAM(city, "Город", core::Switch{false});
+
+        void begin(core::Frame& f) override
+        {
+            f.clear();
+            for (Particle& p : pool_) p.life = 0;
+            nextMs_ = 300; // the first rocket goes up almost at once
+            glow_ = 0;
+        }
+
+        // One rocket now. The auto timer calls it; a "Залп" button can too.
+        void launch()
+        {
+            Particle* r = take(false);
+            if (r == nullptr) return;
+            const bool town = city.on();
+            const int16_t floor = town ? kHorizon : 0;
+            const uint8_t apex = town ? uint8_t(random8(11, 15)) : uint8_t(random8(9, 13));
+            r->x = int16_t((3 + random8(10)) * 256 + random8());
+            r->y = int16_t(floor * 256 - 128);
+            r->vx = int16_t(random8(160)) - 80;
+            // Climb to the apex: v0 = sqrt(2 g h), in Q8.8 px/s.
+            const uint32_t h = uint32_t(apex - floor) * 256;
+            r->vy = int16_t(core::isqrt32(2 * uint32_t(g_) * h));
+            r->life = 255;
+            r->meta = uint8_t((random8() & 0xFC) | kRocket);
+        }
+
+        // A volley of three rockets, for a "Залп" button.
+        void volley()
+        {
+            for (uint8_t i = 0; i < 3; ++i) launch();
+        }
+
+        void render(core::Frame& f, uint16_t dtMs) override
+        {
+            configure();
+
+            // Rockets go up at random intervals around the mean rate, so
+            // bursts do not tick like a metronome.
+            if (nextMs_ <= dtMs)
+            {
+                launch();
+                nextMs_ = uint16_t((uint32_t(periodMs_) * random8(96, 255)) >> 7) + 1;
+            }
+            else
+            {
+                nextMs_ = uint16_t(nextMs_ - dtMs);
+            }
+
+            // Willows want long golden trails; everything else short ones.
+            f.fade(core::dtFade(dtMs, willows_ ? 14 : 34));
+            willows_ = false;
+            const bool town = city.on();
+            if (town) sky(f);
+
+            for (uint8_t i = 0; i < kPool; ++i)
+            {
+                Particle& p = pool_[i];
+                if (p.life == 0) continue;
+                step(f, p, i, dtMs);
+            }
+
+            glow_ = scale8(glow_, core::dtFade(dtMs, 6) ^ 0xFF);
+            if (town)
+            {
+                skyline(f);
+                river(f, dtMs);
+            }
+        }
+
+    private:
+        void configure()
+        {
+            if (rate != rateSeen_)
+            {
+                rateSeen_ = rate;
+                periodMs_ = uint16_t(1000.0f / core::sliderMapF(rateSeen_, 0.3f, 4.0f));
+            }
+            if (gravity != gravitySeen_)
+            {
+                gravitySeen_ = gravity;
+                // ~8 px/s^2 at the middle: a rocket climbs for about 1.5 s.
+                g_ = uint16_t(core::sliderMapF(gravitySeen_, 4.0f, 18.0f) * 256.0f);
+            }
+            if (size != sizeSeen_)
+            {
+                sizeSeen_ = size;
+                burstV_ = uint16_t(core::sliderMapF(sizeSeen_, 5.0f, 16.0f) * 256.0f);
+            }
+        }
+
+        // A free slot, or - for a spark - the dimmest spark when the pool is
+        // full: a dying spark vanishing is invisible, a burst cut short is not.
+        Particle* take(bool steal)
+        {
+            Particle* dimmest = nullptr;
+            for (Particle& p : pool_)
+            {
+                if (p.life == 0) return &p;
+                if (steal && (p.meta & 3) != kRocket && (dimmest == nullptr || p.life < dimmest->life)) dimmest = &p;
+            }
+            return dimmest;
+        }
+
+        void spark(int16_t x, int16_t y, int16_t vx, int16_t vy, uint8_t life, uint8_t hue, Kind kind)
+        {
+            Particle* s = take(true);
+            if (s == nullptr) return;
+            *s = Particle{x, y, vx, vy, life, uint8_t((hue & 0xFC) | kind)};
+        }
+
+        void burst(const Particle& r)
+        {
+            auto kind = Burst(uint8_t(type));
+            if (kind == kMix) kind = Burst(random8(kPeony, kCrackleBurst + 1));
+            const uint8_t hue = r.meta & 0xFC;
+            const uint8_t n = kind == kRing ? 16 : 20;
+            const uint8_t turn = random8();
+            for (uint8_t i = 0; i < n; ++i)
+            {
+                const uint8_t a = uint8_t(turn + i * 256 / n + random8(8));
+                uint16_t v = burstV_;
+                Kind k = kSpark;
+                uint8_t h = hue;
+                switch (kind)
+                {
+                case kPeony: // a filled sphere; some get the second colour
+                    v = uint16_t((uint32_t(v) * random8(150, 255)) >> 8);
+                    if (i & 1) h = uint8_t(hue + 32);
+                    break;
+                case kRing: // one speed: a clean ring
+                    break;
+                case kWillowBurst:
+                    v = uint16_t((uint32_t(v) * random8(150, 255)) / 160);
+                    k = kWillow;
+                    h = 28;
+                    break;
+                default: // crackle
+                    v = uint16_t((uint32_t(v) * random8(130, 255)) >> 8);
+                    k = kCrackle;
+                    break;
+                }
+                const int16_t vx = int16_t((int32_t(cos8(a)) - 128) * v / 128);
+                const int16_t vy = int16_t((int32_t(sin8(a)) - 128) * v / 128);
+                spark(r.x, r.y, int16_t(vx + r.vx), int16_t(vy + r.vy), 255, h, k);
+            }
+            glow_ = 255;
+            glowHue_ = hue;
+        }
+
+        void step(core::Frame& f, Particle& p, uint8_t i, uint16_t dtMs)
+        {
+            const auto kind = Kind(p.meta & 3);
+            const uint8_t hue = p.meta & 0xFC;
+            const int16_t ox = p.x;
+            const int16_t oy = p.y;
+
+            // Drag per second: willows hang in the air, sparks slow quickly so
+            // the burst opens fast and then droops.
+            const uint8_t drag = kind == kRocket ? 0 : (kind == kWillow ? 3 : 2);
+            const auto gv = int16_t((uint32_t(g_) * dtMs) / 1000);
+            p.vy = int16_t(p.vy - gv);
+            if (drag != 0)
+            {
+                p.vx = int16_t(p.vx - travel(int16_t(p.vx * drag), dtMs));
+                p.vy = int16_t(p.vy - travel(int16_t(p.vy * drag), dtMs));
+            }
+            p.x = int16_t(p.x + travel(p.vx, dtMs));
+            p.y = int16_t(p.y + travel(p.vy, dtMs));
+
+            if (kind == kRocket)
+            {
+                // Exhaust: a few dim sparks left behind.
+                if (random8() < dtMs * 6) spark(ox, oy, int16_t(random8(128)) - 64, -128, 110, 24, kSpark);
+                core::lineWu(f, ox, oy, p.x, p.y, CRGB(255, 160, 60));
+                core::pointWu(f, p.x, p.y, CRGB(255, 220, 150));
+                if (p.vy <= 0)
+                {
+                    // Copy first: the burst may reuse this very slot.
+                    const Particle r = p;
+                    p.life = 0;
+                    burst(r);
+                }
+                return;
+            }
+
+            // Life runs down at a per-spark rate (the index spreads them) so a
+            // burst does not go out all at once; the remainder is dithered.
+            if (kind == kWillow) willows_ = true;
+            const uint16_t perSec = kind == kWillow ? 70 : uint16_t(150 + (i * 37 & 63));
+            const uint32_t dec = uint32_t(perSec) * dtMs;
+            uint16_t drop = uint16_t(dec / 1000);
+            if (random16(1000) < dec % 1000) ++drop;
+            if (drop >= p.life || p.y < -256 || p.x < -512 || p.x > 16 * 256 + 512)
+            {
+                p.life = 0;
+                return;
+            }
+            p.life = uint8_t(p.life - drop);
+
+            // White-hot first, then the colour; the last third fades out.
+            const uint8_t l = p.life;
+            const uint8_t sat = l > 220 ? uint8_t((255 - l) * 7) : 255;
+            const uint8_t val = l > 170 ? 255 : uint8_t(l * 3 / 2);
+            CRGB c = CHSV(hue, kind == kWillow ? 210 : sat, val);
+            if (kind == kCrackle && l < 120)
+            {
+                // Crackle: the spark is gone, a glitter of white flashes remains.
+                c = random8() < 70 ? CRGB(CHSV(0, 0, random8(l, uint8_t(l * 2)))) : CRGB::Black;
+            }
+            if (kind == kWillow)
+            {
+                // A long streak behind each willow spark, drawn along its
+                // velocity, droops with it.
+                const int16_t tx = int16_t(p.x - (p.vx >> 2));
+                const int16_t ty = int16_t(p.y - (p.vy >> 2));
+                CRGB tail = c;
+                core::lineWu(f, tx, ty, p.x, p.y, tail.nscale8_video(120));
+            }
+            if (ox != p.x || oy != p.y) core::lineWu(f, ox, oy, p.x, p.y, c);
+            core::pointWu(f, p.x, p.y, c);
+        }
+
+        // A faint night sky, so the skyline has something to stand against.
+        static void sky(core::Frame& f)
+        {
+            for (uint8_t y = kHorizon; y < f.height(); ++y)
+            {
+                const CRGB c(0, 1, uint8_t(3 + (f.height() - y) / 3));
+                for (uint8_t x = 0; x < f.width(); ++x)
+                {
+                    CRGB& px = f.at(x, y);
+                    if (px.g < c.g) px.g = c.g;
+                    if (px.b < c.b) px.b = c.b;
+                }
+            }
+        }
+
+        void skyline(core::Frame& f) const
+        {
+            // Bursts light up the walls in their own colour.
+            const CRGB flash = CHSV(glowHue_, 180, scale8(glow_, 70));
+            for (uint8_t x = 0; x < f.width() && x < 16; ++x)
+            {
+                const uint8_t h = CORE_READ_BYTE(&kSkyline[x]);
+                const uint8_t win = CORE_READ_BYTE(&kWindows[x]);
+                for (uint8_t k = 0; k < h; ++k)
+                {
+                    CRGB c = (win >> k) & 1 ? CRGB(36, 20, 3) : CRGB(2, 2, 5);
+                    c += flash;
+                    f.at(x, uint8_t(kHorizon + k)) = c;
+                }
+            }
+        }
+
+        // The river mirrors the rows above the horizon, dimmer and bluer, each
+        // row swayed sideways by its own ripple.
+        void river(core::Frame& f, uint16_t dtMs)
+        {
+            const uint16_t t = ripple_.advance(dtMs, 700);
+            const uint8_t w = f.width();
+            CRGB row[16];
+            for (int8_t y = kHorizon - 1; y >= 0; --y)
+            {
+                const auto src = uint8_t(2 * kHorizon - 1 - y);
+                // Rows nearer the viewer ripple more.
+                const int32_t amp = 60 + (kHorizon - 1 - y) * 40;
+                const int32_t dx = (int32_t(core::wave8(uint16_t(t + y * 19000))) - 128) * amp / 128;
+                const int32_t whole = dx >> 8;
+                const auto frac = uint8_t(dx & 0xFF);
+                for (uint8_t x = 0; x < w && x < 16; ++x)
+                {
+                    const int32_t sx = x + whole;
+                    const CRGB a = f.at(clampX(sx, w), src);
+                    const CRGB b = f.at(clampX(sx + 1, w), src);
+                    CRGB c = blend(a, b, frac);
+                    c.nscale8(uint8_t(150 - (kHorizon - 1 - y) * 25));
+                    c += CRGB(0, 1, 4);
+                    row[x] = c;
+                }
+                for (uint8_t x = 0; x < w && x < 16; ++x) f.at(x, uint8_t(y)) = row[x];
+            }
+        }
+
+        Particle pool_[kPool] = {};
+        core::Phase ripple_;
+        uint16_t nextMs_ = 0;
+        uint16_t periodMs_ = 1000;
+        uint16_t g_ = 0;
+        uint16_t burstV_ = 0;
+        int16_t rateSeen_ = -1;
+        int16_t gravitySeen_ = -1;
+        int16_t sizeSeen_ = -1;
+        uint8_t glow_ = 0;
+        uint8_t glowHue_ = 0;
+        bool willows_ = false;
+    };
+}
+
+REGISTER_EFFECT(Fireworks, "Фейерверк", Particles)
