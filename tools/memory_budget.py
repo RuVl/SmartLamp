@@ -74,6 +74,30 @@ def symbol(env, elf, name):
     return int(m.group(1), 16)
 
 
+def shared_options(root):
+    """Option strings shared by many effects, e.g. core::kPaletteOptions: name -> text."""
+    found = {}
+    for path in glob.glob(os.path.join(root, "src", "core", "*.cpp")):
+        src = open(path, encoding="utf-8").read()
+        for m in re.finditer(r'const char (\w+)\[\]\s*(?:CORE_PROGMEM\s*)?=\s*((?:\s*"[^"]*")+)\s*;', src):
+            found[m.group(1)] = "".join(literals(m.group(2)))
+    return found
+
+
+def select_options(args, strs, shared):
+    """A Select's options: its own FSTR literal, or a shared core:: constant
+    (core::paletteOptions() resolves to kPaletteOptions)."""
+    if len(strs) > 1:
+        return strs[1]
+    ref = re.search(r"core::(\w+)", args.split("Select", 1)[1])
+    name = ref.group(1) if ref else ""
+    if name == "paletteOptions":
+        name = "kPaletteOptions"
+    if name in shared:
+        return shared[name]
+    raise RuntimeError("cannot resolve Select options in: %s" % args.strip())
+
+
 def call_args(src, start):
     """Text between the parentheses opening at src[start], string literals and nesting respected."""
     depth, i, in_str = 0, start, False
@@ -113,6 +137,7 @@ def categories(root):
 
 def effects(root):
     """[(name, category, [(label, select options or '')])] from src/effects, as the panel builds them."""
+    shared = shared_options(root)
     found = []
     for path in sorted(glob.glob(os.path.join(root, "src", "effects", "*.cpp"))):
         src = re.sub(r"//[^\n]*", "", open(path, encoding="utf-8").read())
@@ -124,7 +149,7 @@ def effects(root):
             for m in re.finditer(r"\bPARAM\(", src[start:reg.start()]):
                 args = call_args(src, start + m.end() - 1)
                 strs = literals(args)
-                opts = strs[1] if "Select" in args else ""
+                opts = select_options(args, strs, shared) if "Select" in args else ""
                 params.append((strs[0], opts))
             found.append((reg.group(1), reg.group(2), params))
             start = reg.end()

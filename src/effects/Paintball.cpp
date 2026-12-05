@@ -3,6 +3,7 @@
 
 #include <FastLED.h>
 
+#include "core/FrameOps.h"
 #include "core/Registry.h"
 
 namespace
@@ -19,7 +20,7 @@ namespace
             t_ += uint32_t(dtMs) * uint32_t(speed) / 50;
 
             // The demo dims its 64..100 through dim8_raw, i.e. it really blurs by 16..40.
-            blur2d(f, uint8_t(8 + int(blur) / 2));
+            core::blur2d(f, uint8_t(8 + int(blur) / 2));
 
             const uint8_t w = f.width();
             const uint8_t h = f.height();
@@ -41,44 +42,6 @@ namespace
         {
             const uint8_t phase = uint8_t((t_ * bpm * 256UL / 60000UL) & 0xFF);
             return uint8_t(lo + scale8(sin8(phase), uint8_t(hi - lo)));
-        }
-
-        // FastLED's blur1d over every row, then every column, through Frame::at
-        // so the matrix geometry stays out of the effect.
-        static void blur2d(core::Frame& f, fract8 amount)
-        {
-            const uint8_t keep = uint8_t(255 - amount);
-            const uint8_t seep = uint8_t(amount >> 1);
-            for (uint8_t y = 0; y < f.height(); ++y)
-            {
-                CRGB carry = CRGB::Black;
-                for (uint8_t x = 0; x < f.width(); ++x)
-                {
-                    CRGB cur = f.at(x, y);
-                    CRGB part = cur;
-                    part.nscale8(seep);
-                    cur.nscale8(keep);
-                    cur += carry;
-                    if (x > 0) f.at(uint8_t(x - 1), y) += part;
-                    f.at(x, y) = cur;
-                    carry = part;
-                }
-            }
-            for (uint8_t x = 0; x < f.width(); ++x)
-            {
-                CRGB carry = CRGB::Black;
-                for (uint8_t y = 0; y < f.height(); ++y)
-                {
-                    CRGB cur = f.at(x, y);
-                    CRGB part = cur;
-                    part.nscale8(seep);
-                    cur.nscale8(keep);
-                    cur += carry;
-                    if (y > 0) f.at(x, uint8_t(y - 1)) += part;
-                    f.at(x, y) = cur;
-                    carry = part;
-                }
-            }
         }
 
         uint32_t t_ = 0;
