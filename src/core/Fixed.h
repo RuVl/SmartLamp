@@ -95,10 +95,13 @@ namespace core
         const bool swap = ay > ax;
         const uint32_t lo = swap ? ax : ay;
         const uint32_t hi = swap ? ay : ax;
-        // t = lo / hi in Q16 (0..65536).
-        const uint32_t t = uint32_t((uint64_t(lo) << 16) / hi);
-        // 8192 is pi/4 in 16-bit angle units; 0.273 rad is 2847 units.
-        const uint32_t a = uint32_t((uint64_t(t) * (8192 + ((2847 * (65536 - t)) >> 16))) >> 16);
+        // t = lo / hi in Q16 (0..65536). The LX106 has no divider: keep it a
+        // 32-bit division whenever the operands allow, which is always for
+        // pixel offsets.
+        const uint32_t t = lo < 65536 ? (lo << 16) / hi : uint32_t((uint64_t(lo) << 16) / hi);
+        // 8192 is pi/4 in 16-bit angle units; 0.273 rad is 2847 units. The
+        // product stays under 2^30, so 32 bits suffice.
+        const uint32_t a = (t * (8192 + ((2847 * (65536 - t)) >> 16))) >> 16;
         uint32_t r = swap ? 16384 - a : a; // first quadrant, 0..16384
         if (dx < 0) r = 32768 - r;
         if (dy < 0) r = 65536 - r;

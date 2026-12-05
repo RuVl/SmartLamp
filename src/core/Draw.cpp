@@ -116,7 +116,11 @@ namespace core
         }
         if (dx == 0) return;
 
-        const int64_t grad = (int64_t(dy) << 16) / dx; // Q16, |grad| <= 1
+        // Q16, |grad| <= 1. The LX106 has no divider and 64-bit division is a
+        // slow library call: lines shorter than 128 px - all real ones - stay
+        // in 32 bits, the 64-bit path only keeps absurd coordinates correct.
+        const bool shortLine = dx < 32768;
+        const int32_t grad = shortLine ? int32_t(dy * 65536) / dx : int32_t((int64_t(dy) << 16) / dx);
         const uint8_t limit = steep ? f.height() : f.width();
 
         int32_t first = q8Floor(x0 + 128);
@@ -137,7 +141,7 @@ namespace core
             if (cover <= 0) continue;
 
             const Q8 mid = lo + (cover >> 1);
-            const Q8 y = y0 + Q8((int64_t(mid - x0) * grad) >> 16);
+            const Q8 y = y0 + (shortLine ? ((mid - x0) * grad) >> 16 : Q8((int64_t(mid - x0) * grad) >> 16));
             const int32_t iy = q8Floor(y);
             const uint32_t fy = q8Frac(y);
             const auto a = uint16_t(((256 - fy) * uint32_t(cover)) >> 8);
