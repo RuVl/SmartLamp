@@ -8,8 +8,8 @@ namespace
 {
     struct Matrix final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 50};
-        core::Param density{*this, "density", "Плотность", 1, 100, 20};
+        PARAM(speed, "Скорость", 1, 100, 50);
+        PARAM(density, "Плотность", 1, 100, 20);
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -52,4 +52,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Matrix, "Матрица", ::core::Tag::Dynamic)
+REGISTER_EFFECT(Matrix, "Матрица", Patterns)

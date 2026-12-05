@@ -8,9 +8,9 @@ namespace
 {
     struct Blizzard final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 40};
-        core::Param density{*this, "density", "Плотность", 1, 100, 50};
-        core::Param tail{*this, "tail", "Шлейф", 0, 100, 50};
+        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(density, "Плотность", 1, 100, 50);
+        PARAM(tail, "Шлейф", 0, 100, 50);
 
         void begin(core::Frame& f) override
         {
@@ -75,4 +75,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Blizzard, "Метель", ::core::Tag::Dynamic)
+REGISTER_EFFECT(Blizzard, "Метель", Nature)

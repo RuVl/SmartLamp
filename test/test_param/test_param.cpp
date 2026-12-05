@@ -9,11 +9,11 @@ using namespace core;
 
 namespace {
     struct Probe final : Effect {
-        Param slider{*this, "s", "S", 1, 100, 40};
-        Param hue{*this, "h", "H", Hue{300}};   // out-of-range default is clamped
-        Param sw{*this, "w", "W", Switch{true}};
-        Param sel{*this, "e", "E", Select{"A;B;C", 1}};
-        Param one{*this, "o", "O", Select{"Only"}};
+        Param slider{*this, FSTR("s"), FSTR("S"), 1, 100, 40};
+        Param hue{*this, FSTR("h"), FSTR("H"), Hue{300}};   // out-of-range default is clamped
+        Param sw{*this, FSTR("w"), FSTR("W"), Switch{true}};
+        Param sel{*this, FSTR("e"), FSTR("E"), Select{FSTR("A;B;C"), 1}};
+        PARAM(o, "O", Select{FSTR("Only")}); // the macro: the member name is the key
 
         void render(Frame&, uint16_t) override {}
     };
@@ -37,8 +37,8 @@ namespace {
         TEST_ASSERT_EQUAL(int(Param::Kind::Select), int(probe.sel.kind()));
         TEST_ASSERT_EQUAL_INT16(2, probe.sel.max());
         TEST_ASSERT_EQUAL_INT16(1, probe.sel.def());
-        TEST_ASSERT_EQUAL_STRING("A;B;C", probe.sel.options());
-        TEST_ASSERT_EQUAL_INT16(0, probe.one.max());
+        TEST_ASSERT_EQUAL_STRING("A;B;C", probe.sel.options().ptr());
+        TEST_ASSERT_EQUAL_INT16(0, probe.o.max());
     }
 
     void test_set_clamps_per_kind() {
@@ -58,11 +58,11 @@ namespace {
     // Declaration order is what the panel and the JSON state rely on.
     void test_declaration_order() {
         Param* p = probe.params();
-        TEST_ASSERT_EQUAL_STRING("s", p->key());
+        TEST_ASSERT_EQUAL_STRING("s", p->key().ptr());
         p = p->next();
-        TEST_ASSERT_EQUAL_STRING("h", p->key());
+        TEST_ASSERT_EQUAL_STRING("h", p->key().ptr());
         p = p->next()->next()->next();
-        TEST_ASSERT_EQUAL_STRING("o", p->key());
+        TEST_ASSERT_EQUAL_STRING("o", p->key().ptr());
         TEST_ASSERT_NULL(p->next());
     }
 }

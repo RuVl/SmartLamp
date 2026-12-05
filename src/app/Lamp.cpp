@@ -1,7 +1,5 @@
 #include "Lamp.h"
 
-#include <string.h>
-
 #include <algorithm>
 
 #include "Keys.h"
@@ -30,15 +28,18 @@ namespace app
 
         hal::storage().initInt(app::keys::kPower, 1);
         hal::storage().initInt(app::keys::kBrightness, 50);
-        hal::storage().initInt(app::keys::kEffect, 0);
         wantOn_ = hal::storage().getInt(app::keys::kPower, 1) != 0;
         // Not through setBrightness(): it skips a value equal to the current
         // one, and the scaled value must be computed regardless.
         brightnessPercent_ = uint8_t(hal::storage().getInt(app::keys::kBrightness, 50));
         brightnessScaled_.store(core::gammaCorrect(brightnessPercent_), std::memory_order_relaxed);
 
+        // The key holds the effect's id. An effect removed from the firmware
+        // (or the catalogue position older firmware stored) matches nothing,
+        // and the lamp comes up on the fallback instead of a random neighbour.
         const int32_t saved = hal::storage().getInt(app::keys::kEffect, 0);
-        selectEffect(uint16_t(saved < 0 ? 0 : saved));
+        const core::EffectInfo* info = core::Registry::byId(uint32_t(saved));
+        selectEffect(info != nullptr ? info : core::Registry::fallback());
 
         // No render task exists yet, so the render side is set up directly: the
         // lamp comes back exactly as it was left and fades in without waiting
@@ -167,7 +168,7 @@ namespace app
             }
         }
 
-        core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
+        const core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
         if (wantEffect == nullptr) return;
         if (wantEffect == info_)
         {
@@ -221,7 +222,7 @@ namespace app
         }
     }
 
-    void Lamp::activate(core::EffectInfo* info)
+    void Lamp::activate(const core::EffectInfo* info)
     {
         if (info == nullptr) return;
 
@@ -230,9 +231,10 @@ namespace app
 
         info_ = info;
         core::Effect* fresh = info->construct(arena_);
+        const uint32_t id = info->id();
         for (core::Param* p = fresh->params(); p != nullptr; p = p->next())
         {
-            const uint32_t key = hal::paramKey(info->name, p->key());
+            const uint32_t key = hal::paramKey(id, p->key());
             hal::storage().initInt(key, p->def());
             p->set(int16_t(hal::storage().getInt(key, p->def())));
         }
@@ -242,6 +244,9 @@ namespace app
         fresh->begin(f);
         effect_ = fresh;
         activated_ = true;
+        // The state published at selectEffect() still named the old effect and
+        // its parameters - the swap happens only now, at the bottom of the fade.
+        markChanged();
     }
 
     bool Lamp::setParam(const char* key, int16_t value)
@@ -249,44 +254,57 @@ namespace app
         if (effect_ == nullptr || info_ == nullptr) return false;
         for (core::Param* p = effect_->params(); p != nullptr; p = p->next())
         {
-            if (strcmp(p->key(), key) != 0) continue;
-            if (p->set(value))
-            {
-                hal::storage().setInt(hal::paramKey(info_->name, key), p->get());
-                markChanged();
-            }
+            if (!p->key().equals(key)) continue;
+            setParam(*p, value);
             return true;
         }
         return false;
     }
 
-    void Lamp::selectEffect(uint16_t index)
+    void Lamp::setParam(core::Param& p, int16_t value)
     {
-        const uint16_t total = core::Registry::count();
-        if (total == 0) return;
-
-        effectIndex_ = uint16_t(index % total);
-        hal::storage().setInt(app::keys::kEffect, effectIndex_);
+        if (info_ == nullptr || !p.set(value)) return;
+        hal::storage().setInt(hal::paramKey(info_->id(), p.key()), p.get());
         markChanged();
-        wantEffect_.store(core::Registry::at(effectIndex_), std::memory_order_relaxed);
+    }
+
+    void Lamp::selectEffect(const core::EffectInfo* info)
+    {
+        if (info == nullptr) return;
+
+        // The id is a hash and may not fit a positive int32; the database
+        // keeps the bits, and the cast back in begin() restores them.
+        hal::storage().setInt(app::keys::kEffect, int32_t(info->id()));
+        lastInCategory_[uint8_t(info->category())].store(info, std::memory_order_relaxed);
+        markChanged();
+        wantEffect_.store(info, std::memory_order_relaxed);
     }
 
     bool Lamp::selectEffect(const char* name)
     {
-        core::EffectInfo* info = core::Registry::find(name);
+        const core::EffectInfo* info = core::Registry::find(name);
         if (info == nullptr) return false;
-        selectEffect(core::Registry::indexOf(info));
+        selectEffect(info);
         return true;
     }
 
-    void Lamp::nextEffect() { selectEffect(uint16_t(effectIndex_ + 1)); }
-
-    void Lamp::prevEffect()
+    void Lamp::selectCategory(core::Category c)
     {
-        const uint16_t total = core::Registry::count();
-        if (total == 0) return;
-        selectEffect(uint16_t(effectIndex_ + total - 1));
+        const core::EffectInfo* info = lastInCategory_[uint8_t(c)].load(std::memory_order_relaxed);
+        selectEffect(info != nullptr ? info : core::Registry::first(c));
     }
+
+    bool Lamp::selectCategory(const char* name)
+    {
+        core::Category c{};
+        if (!core::Registry::categoryByName(name, c) || core::Registry::count(c) == 0) return false;
+        selectCategory(c);
+        return true;
+    }
+
+    void Lamp::nextEffect() { selectEffect(core::Registry::next(selectedEffect())); }
+
+    void Lamp::prevEffect() { selectEffect(core::Registry::prev(selectedEffect())); }
 
     void Lamp::setPower(bool on)
     {

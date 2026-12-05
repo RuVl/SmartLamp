@@ -6,10 +6,10 @@ namespace
 {
     struct Fire final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 40};
-        core::Param cooling{*this, "cooling", "Остывание", 10, 100, 55};
-        core::Param spark{*this, "spark", "Искры", 10, 200, 120};
-        core::Param hue{*this, "hue", "Оттенок пламени", 0, 60, 10};
+        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(cooling, "Остывание", 10, 100, 55);
+        PARAM(spark, "Искры", 10, 200, 120);
+        PARAM(hue, "Оттенок пламени", 0, 60, 10);
 
         void begin(core::Frame& f) override
         {
@@ -81,4 +81,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Fire, "Огонь", ::core::Tag::Ambient)
+REGISTER_EFFECT(Fire, "Огонь", Nature)

@@ -50,17 +50,33 @@ namespace app
 
         [[nodiscard]] uint8_t brightness() const { return brightnessPercent_; }
 
-        void selectEffect(uint16_t index);
+        // Persisted by the effect's id, not its catalogue position: the
+        // position moves whenever an effect is added.
+        void selectEffect(const core::EffectInfo* info);
 
+        // By display name, as MQTT and the simulator send it.
         bool selectEffect(const char* name);
 
+        // Switches to the effect last chosen in that category since boot, or
+        // its first one. Nothing happens for an empty category.
+        void selectCategory(core::Category c);
+
+        bool selectCategory(const char* name);
+
+        // Neighbours in catalogue order (core/Registry.h), wrapping.
         void nextEffect();
 
         void prevEffect();
 
-        [[nodiscard]] uint16_t effectIndex() const { return effectIndex_; }
+        // What the owner chose last. The matrix catches up after the fade.
+        [[nodiscard]] const core::EffectInfo* selectedEffect() const
+        {
+            return wantEffect_.load(std::memory_order_relaxed);
+        }
 
-        [[nodiscard]] const char* effectName() const { return info_ ? info_->name : ""; }
+        // What is on the matrix; its Params are what forEachParam() walks.
+        // nullptr only before begin().
+        [[nodiscard]] const core::EffectInfo* effect() const { return info_; }
 
         // The active effect's parameters; f may call setParam(). Nothing
         // outside this class holds a Param pointer.
@@ -74,6 +90,9 @@ namespace app
 
         // Sets a parameter of the active effect by key. False if there is none.
         bool setParam(const char* key, int16_t value);
+
+        // The same for a Param handed out by forEachParam().
+        void setParam(core::Param& p, int16_t value);
 
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
@@ -102,7 +121,7 @@ namespace app
 
         core::Frame frameOf();
 
-        void activate(core::EffectInfo* info);
+        void activate(const core::EffectInfo* info);
 
         // Render side: picks up a changed wantOn_/wantEffect_ and starts the fade.
         void syncRequests();
@@ -138,11 +157,12 @@ namespace app
         // --- written by the setters, read by render() ---
         // load/store only - see Mailbox.h
         std::atomic<bool> wantOn_{true};
-        std::atomic<core::EffectInfo*> wantEffect_{nullptr};
+        std::atomic<const core::EffectInfo*> wantEffect_{nullptr};
+        // Per category, for selectCategory(); RAM only, starts empty at boot.
+        std::atomic<const core::EffectInfo*> lastInCategory_[core::kCategoryCount] = {};
         std::atomic<uint8_t> brightnessScaled_{0}; // both set by begin(), together
         std::atomic<Status> status_{Status::Ok};
         uint8_t brightnessPercent_ = 0;
-        uint16_t effectIndex_ = 0;
         uint16_t currentLimitMa_ = LED_CURRENT_LIMIT_MA;
         bool changed_ = false;
         int8_t holdDirection_ = 1;
@@ -153,8 +173,8 @@ namespace app
         // by activate(); every walk of the list from the network side goes
         // through forEachParam()/setParam().
         core::Effect* effect_ = nullptr;
-        core::EffectInfo* info_ = nullptr;
-        core::EffectInfo* pending_ = nullptr; // activated once the fade-out ends
+        const core::EffectInfo* info_ = nullptr;
+        const core::EffectInfo* pending_ = nullptr; // activated once the fade-out ends
         bool litOn_ = true; // what the matrix shows; follows wantOn_ through a fade
         Transition transition_ = Transition::None;
         uint16_t transitionMs_ = 0;

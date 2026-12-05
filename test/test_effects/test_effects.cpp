@@ -43,7 +43,7 @@ namespace {
 
     alignas(8) uint8_t arena[EFFECT_ARENA_SIZE];
 
-    void runEffect(EffectInfo* info) {
+    void runEffect(const EffectInfo* info) {
         Canvas canvas;
         Frame f = canvas.frame();
         f.clear();
@@ -65,12 +65,12 @@ namespace {
         }
         e->~Effect();
 
-        TEST_ASSERT_TRUE_MESSAGE(canvas.guardsIntact(), info->name);
+        TEST_ASSERT_TRUE_MESSAGE(canvas.guardsIntact(), info->name().ptr());
     }
 
     void test_every_effect_stays_in_bounds() {
         uint16_t n = 0;
-        for (EffectInfo* e = Registry::head(); e != nullptr; e = e->next, ++n) runEffect(e);
+        for (const EffectInfo* e = Registry::head(); e != nullptr; e = e->next(), ++n) runEffect(e);
         TEST_ASSERT_GREATER_THAN_UINT16(1, n);
     }
 
@@ -80,11 +80,81 @@ namespace {
         TEST_ASSERT_NOT_NULL(Registry::find("Тест"));
         TEST_ASSERT_NULL(Registry::find("Нет такого"));
     }
+
+    // The lamp persists an effect by id: two effects with one id would make a
+    // saved choice come back as the wrong one.
+    void test_ids_are_name_hashes_and_unique() {
+        for (const EffectInfo* a = Registry::head(); a != nullptr; a = a->next()) {
+            TEST_ASSERT_EQUAL_HEX32(fnv1a(a->name().ptr()), a->id());
+            TEST_ASSERT_EQUAL_PTR(a, Registry::byId(a->id()));
+            for (const EffectInfo* b = a->next(); b != nullptr; b = b->next())
+                TEST_ASSERT_NOT_EQUAL_MESSAGE(a->id(), b->id(), b->name().ptr());
+        }
+        TEST_ASSERT_NULL(Registry::byId(0));
+    }
+
+    // Link order must not leak into the UI: the list is by category, then name.
+    void test_catalogue_is_sorted_by_category_then_name() {
+        const EffectInfo* prev = nullptr;
+        for (const EffectInfo* e = Registry::head(); e != nullptr; prev = e, e = e->next()) {
+            TEST_ASSERT_LESS_THAN(kCategoryCount, uint8_t(e->category()));
+            if (prev == nullptr) continue;
+            TEST_ASSERT_TRUE(prev->category() <= e->category());
+            if (prev->category() == e->category())
+                TEST_ASSERT_TRUE_MESSAGE(prev->name().compare(e->name()) < 0, e->name().ptr());
+        }
+    }
+
+    void test_category_navigation() {
+        uint16_t total = 0;
+        for (uint8_t i = 0; i < kCategoryCount; ++i) {
+            const Category c = Category(i);
+            const uint16_t n = Registry::count(c);
+            total = uint16_t(total + n);
+            for (uint16_t k = 0; k < n; ++k) {
+                const EffectInfo* e = Registry::at(c, k);
+                TEST_ASSERT_NOT_NULL(e);
+                TEST_ASSERT_EQUAL(int(c), int(e->category()));
+                TEST_ASSERT_EQUAL_UINT16(k, Registry::indexInCategory(e));
+            }
+            TEST_ASSERT_NULL(Registry::at(c, n));
+            if (n != 0) TEST_ASSERT_EQUAL_PTR(Registry::at(c, 0), Registry::first(c));
+
+            Category back{};
+            TEST_ASSERT_TRUE(Registry::categoryByName(categoryName(c).ptr(), back));
+            TEST_ASSERT_EQUAL(int(c), int(back));
+        }
+        TEST_ASSERT_EQUAL_UINT16(Registry::count(), total);
+
+        Category none{};
+        TEST_ASSERT_FALSE(Registry::categoryByName("Нет такой", none));
+        TEST_ASSERT_EQUAL(int(Category::System), int(Registry::find("Тест")->category()));
+        TEST_ASSERT_EQUAL(int(Category::Nature), int(Registry::find("Огонь")->category()));
+    }
+
+    void test_next_and_prev_wrap() {
+        const EffectInfo* head = Registry::head();
+        const EffectInfo* tail = Registry::at(uint16_t(Registry::count() - 1));
+        TEST_ASSERT_EQUAL_PTR(head, Registry::next(tail));
+        TEST_ASSERT_EQUAL_PTR(tail, Registry::prev(head));
+        TEST_ASSERT_EQUAL_PTR(head->next(), Registry::next(head));
+        TEST_ASSERT_EQUAL_PTR(head, Registry::prev(head->next()));
+    }
+
+    void test_fallback_is_not_a_diagnostic() {
+        TEST_ASSERT_NOT_NULL(Registry::fallback());
+        TEST_ASSERT_NOT_EQUAL(int(Category::System), int(Registry::fallback()->category()));
+    }
 }
 
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_registry_has_expected_effects);
+    RUN_TEST(test_ids_are_name_hashes_and_unique);
+    RUN_TEST(test_catalogue_is_sorted_by_category_then_name);
+    RUN_TEST(test_category_navigation);
+    RUN_TEST(test_next_and_prev_wrap);
+    RUN_TEST(test_fallback_is_not_a_diagnostic);
     RUN_TEST(test_every_effect_stays_in_bounds);
     return UNITY_END();
 }

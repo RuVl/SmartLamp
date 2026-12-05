@@ -8,10 +8,10 @@ namespace
 {
     struct Rainbow final : core::Effect
     {
-        core::Param speed{*this, "speed", "Скорость", 1, 100, 30};
-        core::Param scale{*this, "scale", "Масштаб", 1, 100, 40};
-        core::Param dir{*this, "dir", "Направление",
-                        core::Select{"Вертикально;Горизонтально;По диагонали", 0}};
+        PARAM(speed, "Скорость", 1, 100, 30);
+        PARAM(scale, "Масштаб", 1, 100, 40);
+        PARAM(dir, "Направление",
+              core::Select{FSTR("Вертикально;Горизонтально;По диагонали"), 0});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -36,4 +36,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Rainbow, "Радуга", ::core::Tag::Ambient)
+REGISTER_EFFECT(Rainbow, "Радуга", Light)

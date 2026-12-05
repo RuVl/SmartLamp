@@ -34,9 +34,11 @@ namespace net::memlog
         // sys stack grows down from the top of DRAM; depth = how far the
         // build callback got below it.
         const uint32_t sysDepth = g_buildSpLow == UINT32_MAX ? 0 : 0x40000000u - g_buildSpLow;
+        char effect[48] = "";
+        if (const core::EffectInfo* fx = app::lamp().effect()) fx->name().copyTo(effect, sizeof(effect));
         Serial.printf("mem: free=%u blk=%u frag=%u cont=%u minfree=%u minblk=%u mincont=%u sys=%u fx=%s foc=%d mqtt=%d up=%u\n",
                       free, block, frag, cont, g_minFree, g_minBlock, g_minCont, sysDepth,
-                      app::lamp().effectName(), web::focused() ? 1 : 0, mqtt::connected() ? 1 : 0,
+                      effect, web::focused() ? 1 : 0, mqtt::connected() ? 1 : 0,
                       nowMs / 1000);
     }
 }

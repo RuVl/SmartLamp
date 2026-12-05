@@ -38,8 +38,10 @@ void setup()
     Serial.printf("led: pin %d inverted=%d 4step=%d lead=%d\n", LED_DATA_PIN,
                   kLedInverted, kLed4Step, kLedLeadPixels);
     app::lamp().begin();
+    char effect[48];
+    app::lamp().effect()->name().copyTo(effect, sizeof(effect)); // the name is in flash
     Serial.printf("state: power=%d brightness=%u effect=%s\n",
-                  app::lamp().isOn(), app::lamp().brightness(), app::lamp().effectName());
+                  app::lamp().isOn(), app::lamp().brightness(), effect);
     net::begin();
 }
 

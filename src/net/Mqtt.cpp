@@ -122,8 +122,8 @@ namespace net::mqtt
             doc["fx_stat_t"] = "~/state";
             doc["fx_val_tpl"] = "{{ value_json.effect }}";
             JsonArray list = doc["fx_list"].to<JsonArray>();
-            for (core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next)
-                list.add(e->name);
+            for (const core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next())
+                list.add(fs(e->name()));
             JsonObject dev = doc["dev"].to<JsonObject>();
             dev["ids"].to<JsonArray>().add(name);
             dev["name"] = String(F("SmartLamp ")) + name;
@@ -336,9 +336,9 @@ namespace net::mqtt
         JsonDocument doc;
         doc["on"] = lamp.isOn();
         doc["brightness"] = lamp.brightness();
-        doc["effect"] = lamp.effectName();
+        if (const core::EffectInfo* fx = lamp.effect()) doc["effect"] = fs(fx->name());
         JsonObject params = doc["params"].to<JsonObject>();
-        lamp.forEachParam([&](core::Param& p) { params[p.key()] = p.get(); });
+        lamp.forEachParam([&](core::Param& p) { params[fs(p.key())] = p.get(); });
         doc["fps"] = lamp.fps();
         doc["rssi"] = WiFi.RSSI();
 

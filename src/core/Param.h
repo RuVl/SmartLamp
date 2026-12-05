@@ -12,23 +12,27 @@
 // The kind only decides which widget the panel draws. The value, the key, the
 // MQTT topic and the JSON field are the same 16-bit integer for every kind, so
 // a Switch is 0/1 and a Select is the index of the chosen option.
+//
+// Key, label and options are flash strings (core/Flash.h): an effect declares
+// its parameters with PARAM(), which puts them there.
 
 #include <stdint.h>
 
 #include <atomic>
 
+#include "Flash.h"
+
 namespace core
 {
     class Effect;
 
-    // Declaration tags. `core::Param x{*this, "k", "Label", core::Hue{20}};`
-    // reads as what it is, without a Kind argument that could disagree with
-    // the range.
+    // Declaration tags. `PARAM(x, "Label", core::Hue{20});` reads as what it
+    // is, without a Kind argument that could disagree with the range.
     struct Hue { int16_t def; };           // 0..255 on the colour wheel
     struct Switch { bool def; };           // 0 or 1
     struct Select                          // index into ";"-separated options
     {
-        const char* options;               // "Вертикально;Горизонтально"
+        Flash options;                     // FSTR("Вертикально;Горизонтально")
         int16_t def = 0;
     };
 
@@ -37,11 +41,11 @@ namespace core
     public:
         enum class Kind : uint8_t { Slider, Hue, Switch, Select };
 
-        Param(Effect& owner, const char* key, const char* label,
+        Param(Effect& owner, Flash key, Flash label,
               int16_t min, int16_t max, int16_t def);
-        Param(Effect& owner, const char* key, const char* label, core::Hue hue);
-        Param(Effect& owner, const char* key, const char* label, core::Switch sw);
-        Param(Effect& owner, const char* key, const char* label, core::Select sel);
+        Param(Effect& owner, Flash key, Flash label, core::Hue hue);
+        Param(Effect& owner, Flash key, Flash label, core::Switch sw);
+        Param(Effect& owner, Flash key, Flash label, core::Select sel);
 
         // Reads as a number: `if (hue > 128)`, `f.fade(speed)`. The implicit
         // conversion is deliberate and is what makes effect code read like the
@@ -60,15 +64,15 @@ namespace core
         // NOLINTNEXTLINE(readability-make-member-function-const)
         bool set(int16_t v);
 
-        [[nodiscard]] const char* key() const { return key_; }
-        [[nodiscard]] const char* label() const { return label_; }
+        [[nodiscard]] Flash key() const { return key_; }
+        [[nodiscard]] Flash label() const { return label_; }
         [[nodiscard]] int16_t min() const { return min_; }
         [[nodiscard]] int16_t max() const { return max_; }
         [[nodiscard]] int16_t def() const { return def_; }
         [[nodiscard]] Kind kind() const { return kind_; }
 
-        // ";"-separated option labels for Kind::Select, nullptr otherwise.
-        [[nodiscard]] const char* options() const { return options_; }
+        // ";"-separated option labels for Kind::Select, empty otherwise.
+        [[nodiscard]] Flash options() const { return options_; }
 
         // Reads a Switch as a bool. Same as `x != 0`, spelled for the reader.
         [[nodiscard]] bool on() const { return get() != 0; }
@@ -76,12 +80,12 @@ namespace core
         [[nodiscard]] Param* next() const { return next_; }
 
     private:
-        Param(Effect& owner, const char* key, const char* label, Kind kind,
-              int16_t min, int16_t max, int16_t def, const char* options);
+        Param(Effect& owner, Flash key, Flash label, Kind kind,
+              int16_t min, int16_t max, int16_t def, Flash options);
 
-        const char* key_;
-        const char* label_;
-        const char* options_;
+        Flash key_;
+        Flash label_;
+        Flash options_;
         int16_t min_;
         int16_t max_;
         int16_t def_;
@@ -92,3 +96,14 @@ namespace core
         friend class Effect;
     };
 }
+
+// Declares a parameter inside an effect: the member name is the key.
+//
+//     PARAM(speed, "Скорость", 1, 100, 40);                    // slider
+//     PARAM(hue,   "Оттенок",  core::Hue{20});                 // colour wheel
+//     PARAM(trace, "Шлейф",    core::Switch{true});            // switch
+//     PARAM(dir,   "Направление", core::Select{FSTR("A;B"), 0}); // option index
+//
+// The key and the label go to flash; so must Select options, hence FSTR there.
+#define PARAM(name, label, ...) \
+    ::core::Param name { *this, FSTR(#name), FSTR(label), __VA_ARGS__ }

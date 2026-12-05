@@ -5,8 +5,17 @@
 #include <Arduino.h>
 #include <StringUtils.h>
 
+#include "core/Flash.h"
+
 namespace net
 {
+    // A core::Flash string as Arduino's flash-string type: String, ArduinoJson
+    // and Settings read that one with aligned loads, as flash requires.
+    inline const __FlashStringHelper* fs(core::Flash s)
+    {
+        return reinterpret_cast<const __FlashStringHelper*>(s.ptr());
+    }
+
     // Keys the web panel binds widgets to. The panel reads and writes these in
     // the database directly; the code reads them back when it needs a value.
     constexpr size_t kWifiSsid = "wifi_ssid"_h;
@@ -22,6 +31,7 @@ namespace net
     // Ids of panel widgets that are not bound to the database.
     constexpr size_t kIdPower = "ui_power"_h;
     constexpr size_t kIdBrightness = "ui_brightness"_h;
+    constexpr size_t kIdCategory = "ui_category"_h;
     constexpr size_t kIdEffect = "ui_effect"_h;
     constexpr size_t kIdWifiLed = "ui_wifi_led"_h;
     constexpr size_t kIdWifiState = "ui_wifi_state"_h;
