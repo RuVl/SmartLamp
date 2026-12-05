@@ -1,0 +1,206 @@
+// Flight over mountains: a voxel-space landscape (the Comanche technique)
+// streaming towards the viewer - green valleys, rocky slopes, snowy peaks
+// fading into the haze, sky above. Or a retrowave night with a magenta grid
+// and a striped sun.
+//
+// Idea: s-macke/VoxelSpace (MIT). Own implementation: for each screen column
+// march a ray over a noise height map front to back, project each sample's
+// height to a screen row and fill only what the nearer terrain left visible.
+#include <FastLED.h>
+#include "core/Curve.h"
+#include "core/Osc.h"
+#include "core/Registry.h"
+
+namespace
+{
+    constexpr uint8_t kMaxZ = 28;          // distance, in world units, to the far haze
+    constexpr int32_t kUnit = 40;          // noise units per world unit: a mountain is ~6 units
+    constexpr int32_t kHorizon = 11 * 256; // horizon row, Q8 from the bottom
+    constexpr int32_t kFocal = 8;          // rows per height unit at distance 1
+
+    enum Look : uint8_t { Earth, Desert, Snow, Retro };
+
+    struct Mountains final : core::Effect
+    {
+        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(alt, "Высота полёта", 1, 100, 50);
+        PARAM(relief, "Рельеф", 1, 100, 50);
+        PARAM(palette, "Палитра", core::Select{FSTR("Земля;Пустыня;Снег;Ретровейв"), 0});
+
+        void render(core::Frame& f, uint16_t dtMs) override
+        {
+            // Forward motion, in noise units (Q8) so slow flight still moves.
+            const float unitsPerSec = core::sliderMapF(speed, 0.6f, 10.0f);
+            const auto step = int32_t(unitsPerSec * float(kUnit) * float(dtMs) * 0.256f); // Q8 noise units
+            // The heading wanders: a slow random turn rate, never a spin.
+            const int32_t turn = (int32_t(steer_.advance(dtMs, 60)) - 32768) / 3; // milli-turns/s
+            heading_ = uint16_t(heading_ + ((turn * dtMs) >> 10));
+            camX_ += (int32_t(cos16(heading_)) * step) >> 15;
+            camY_ += (int32_t(sin16(heading_)) * step) >> 15;
+
+            const int32_t rel = 8 + ((int(relief) - 1) * 32) / 99;  // peak height, units: 8..40
+            const int32_t clear = 1 + ((int(alt) - 1) * 14) / 99;   // units above the ground: 1..15
+            // Altitude follows the ground under and ahead of the camera,
+            // low-passed so the camera floats over ridges instead of jolting.
+            const auto cx = uint16_t(camX_ >> 8), cy = uint16_t(camY_ >> 8);
+            const int32_t ahead = (int32_t(cos16(heading_)) * kUnit * 4) >> 15;
+            const int32_t aheadY = (int32_t(sin16(heading_)) * kUnit * 4) >> 15;
+            int32_t ground = height(cx, cy, rel);
+            const int32_t g2 = height(uint16_t(cx + ahead), uint16_t(cy + aheadY), rel);
+            if (g2 > ground) ground = g2;
+            const int32_t target = (ground + clear) << 8;
+            camH_ += ((target - camH_) * int32_t(dtMs)) / 900;
+
+            const auto look = uint8_t(palette);
+            for (uint8_t x = 0; x < f.width(); ++x) column(f, x, look, rel);
+        }
+
+    private:
+        // Terrain height in world units: two octaves of noise, the valleys
+        // flattened a little so there is green floor between the peaks.
+        static int32_t height(uint16_t nx, uint16_t ny, int32_t rel)
+        {
+            const int32_t n = (inoise8(nx, ny) * 3 + inoise8(uint16_t(nx * 2 + 9000), uint16_t(ny * 2)) * 1) >> 2;
+            int32_t h = (n - 40) * 3 / 2; // inoise8 mostly spans 40..210
+            if (h < 0) h = 0;
+            if (h > 255) h = 255;
+            h = (((h * h) >> 8) + h) >> 1; // flatter valleys, steeper peaks
+            return (h * rel) >> 8;
+        }
+
+        void column(core::Frame& f, uint8_t x, uint8_t look, int32_t rel) const
+        {
+            // 60-degree field of view across the 16 columns.
+            const auto a = uint16_t(heading_ + (int32_t(x) * 2 - 15) * 341);
+            const int32_t dx = cos16(a), dy = sin16(a);
+            const auto cx = uint16_t(camX_ >> 8), cy = uint16_t(camY_ >> 8);
+            const int32_t h = camH_;
+            int32_t filled = 0; // Q8 rows from the bottom already painted
+            int32_t prevH = -1;
+            for (uint8_t z = 1; z <= kMaxZ; z = uint8_t(z + 1 + (z >> 3)))
+            {
+                const auto nx = uint16_t(cx + ((dx * z * kUnit) >> 15));
+                const auto ny = uint16_t(cy + ((dy * z * kUnit) >> 15));
+                const int32_t th = height(nx, ny, rel);
+                // Screen row of this sample's top, Q8 from the bottom.
+                const int32_t top = kHorizon + ((((th << 8) - h) * kFocal) / z);
+                if (top > filled)
+                {
+                    CRGB c = terrain(look, th, rel, nx, ny, z);
+                    // Slopes facing the camera are lit, the far sides darker.
+                    if (prevH >= 0)
+                    {
+                        const int32_t s = 200 + (th - prevH) * 24;
+                        c.nscale8_video(uint8_t(s < 90 ? 90 : (s > 255 ? 255 : s)));
+                    }
+                    // Haze: far terrain melts into the horizon sky.
+                    const uint8_t fog = uint8_t(z * 255 / kMaxZ);
+                    c = blend(c, haze(look), scale8(scale8(fog, fog), 150));
+                    paint(f, x, filled, top, c);
+                    filled = top;
+                    if (filled >= 16 * 256) return;
+                }
+                prevH = th;
+            }
+            // Whatever is left is sky.
+            for (int32_t y = filled >> 8; y < 16; ++y)
+                paint(f, x, filled > (y << 8) ? filled : (y << 8), (y + 1) << 8, sky(look, uint8_t(y), x));
+        }
+
+        // Paints rows [from, to) (Q8 rows from the bottom) of column x. A row
+        // that something nearer already partly covers keeps that share, so a
+        // ridge rising by a fraction of a row brightens its top row by that
+        // fraction instead of jumping a whole pixel.
+        static void paint(core::Frame& f, uint8_t x, int32_t from, int32_t to, CRGB c)
+        {
+            if (to > 16 * 256) to = 16 * 256;
+            if (from < 0) from = 0;
+            for (int32_t y = from >> 8; y < 16 && (y << 8) < to; ++y)
+            {
+                const int32_t lo = (y << 8) > from ? (y << 8) : from;
+                const int32_t hi = ((y + 1) << 8) < to ? ((y + 1) << 8) : to;
+                CRGB& px = f.at(x, uint8_t(y));
+                if (lo == (y << 8)) px = c; // the row starts here: what comes above blends in later
+                else nblend(px, c, uint8_t(hi - lo > 255 ? 255 : hi - lo));
+            }
+        }
+
+        static CRGB terrain(uint8_t look, int32_t th, int32_t rel, uint16_t nx, uint16_t ny, uint8_t z)
+        {
+            const auto t = uint8_t(rel > 0 ? (th * 255) / rel : 0); // 0 valley .. 255 peak
+            switch (look)
+            {
+            case Desert:
+                return t < 150 ? blend(CRGB(110, 45, 8), CRGB(220, 120, 30), uint8_t(t * 255 / 150))
+                               : blend(CRGB(220, 120, 30), CRGB(110, 30, 15), uint8_t((t - 150) * 255 / 105));
+            case Snow:
+                return t < 110 ? blend(CRGB(15, 25, 60), CRGB(110, 130, 180), uint8_t(t * 255 / 110))
+                               : blend(CRGB(110, 130, 180), CRGB(235, 240, 255), uint8_t((t - 110) * 255 / 145));
+            case Retro:
+            {
+                // Dark violet hills with a glowing magenta grid on them.
+                const uint8_t gx = uint8_t(nx), gy = uint8_t(ny);
+                const uint8_t lx = gx < 128 ? gx : uint8_t(255 - gx);
+                const uint8_t ly = gy < 128 ? gy : uint8_t(255 - gy);
+                const uint8_t near = lx < ly ? lx : ly;
+                // The grid fades with distance before it gets finer than a
+                // pixel and turns into moire.
+                CRGB c(18, 0, 36);
+                const uint8_t fade = uint8_t(255 - z * 255 / kMaxZ);
+                if (near < 16) c = blend(c, CRGB(255, 0, 170), scale8(uint8_t(255 - near * 16), fade));
+                return c;
+            }
+            default:
+                if (t < 100) return blend(CRGB(5, 50, 8), CRGB(40, 100, 15), uint8_t(t * 255 / 100));
+                if (t < 165) return blend(CRGB(40, 100, 15), CRGB(100, 65, 30), uint8_t((t - 100) * 255 / 65));
+                if (t < 210) return blend(CRGB(100, 65, 30), CRGB(110, 105, 100), uint8_t((t - 165) * 255 / 45));
+                return blend(CRGB(110, 105, 100), CRGB(255, 255, 255), uint8_t((t - 210) * 255 / 45));
+            }
+        }
+
+        // The colour far terrain fades into: the sky at the horizon, without
+        // the sun.
+        static CRGB haze(uint8_t look)
+        {
+            switch (look)
+            {
+            case Desert: return CRGB(150, 140, 130);
+            case Snow: return CRGB(45, 55, 95);
+            case Retro: return CRGB(90, 10, 70);
+            default: return CRGB(80, 110, 160);
+            }
+        }
+
+        CRGB sky(uint8_t look, uint8_t y, uint8_t x) const
+        {
+            const uint8_t k = y <= (kHorizon >> 8) ? 0 : uint8_t((y - (kHorizon >> 8)) * 255 / (15 - (kHorizon >> 8)));
+            switch (look)
+            {
+            case Desert: return blend(CRGB(150, 140, 130), CRGB(20, 50, 140), k);
+            case Snow: return blend(CRGB(45, 55, 95), CRGB(4, 6, 28), k);
+            case Retro:
+            {
+                // A striped sun sitting on the horizon, straight ahead of where
+                // the flight started; it slides as the heading turns.
+                CRGB c = blend(CRGB(90, 10, 70), CRGB(8, 0, 25), k);
+                const int32_t sunX = 7 * 256 + 128 - int32_t(int16_t(heading_)) / 12;
+                const int32_t ddx = int32_t(x) * 256 - sunX, ddy = (int32_t(y) - 12) * 256;
+                const int32_t r2 = (ddx * ddx + ddy * ddy) >> 8;
+                // Yellow at the top to pink at the bottom, the lower half cut
+                // by dark bands.
+                if (r2 < 13 * 256 && !(y < 12 && (y & 1) == 0))
+                    c = blend(CRGB(255, 40, 110), CRGB(255, 210, 0), uint8_t((y - 9) * 50));
+                return c;
+            }
+            default: return blend(CRGB(80, 110, 160), CRGB(5, 20, 90), k);
+            }
+        }
+
+        core::Drift steer_;
+        int32_t camX_ = 0, camY_ = 0; // Q8 noise units
+        int32_t camH_ = 20 << 8;      // Q8 world units
+        uint16_t heading_ = 0;
+    };
+}
+
+REGISTER_EFFECT(Mountains, "Полёт над горами", Nature)
