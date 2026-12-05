@@ -61,6 +61,19 @@ namespace {
             for (int i = 0; i < 30; ++i) e->render(f, 16);
             p->set(p->min());
             for (int i = 0; i < 30; ++i) e->render(f, 16);
+            // min/max of a packed kind is one half; the corners are the other extremes.
+            if (p->kind() == Param::Kind::Joystick) {
+                for (const int8_t x : {int8_t(-100), int8_t(100)}) {
+                    p->set(packStick(x, x));
+                    for (int i = 0; i < 30; ++i) e->render(f, 16);
+                    p->set(packStick(x, int8_t(-x)));
+                    for (int i = 0; i < 30; ++i) e->render(f, 16);
+                }
+            }
+            if (p->kind() == Param::Kind::Range) {
+                p->set(packRange(uint8_t(p->min()), uint8_t(p->max())));
+                for (int i = 0; i < 30; ++i) e->render(f, 16);
+            }
             p->set(p->def());
         }
         e->~Effect();
