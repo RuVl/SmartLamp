@@ -45,6 +45,10 @@ Read `docs/architecture.md` first. The rules that matter when editing:
   effect. `REGISTER_EFFECT` static_asserts the size against `EFFECT_ARENA_SIZE`.
 - **Never index the pixel buffer by coordinates.** Go through `Frame::at(x, y)` / `xy()`,
   which apply the matrix geometry from `core/Matrix.h`.
+- **Wall-clock time and the lamp's text come from `core::env()`** (`core/Env.h`), filled
+  by the driver before each frame; `clock.valid` is false until NTP syncs. Effects never
+  call `time()`. A momentary param (`Button`, spring `Joystick`) is an event: never
+  persisted, never in the state.
 - **Effects advance by `dtMs`, not by call count.** The lamp renders at a fixed rate; an
   effect that counts frames slows down under load.
 - **Brightness, gamma and the current limit belong to PostFX**, not to effects.

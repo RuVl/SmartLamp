@@ -4,6 +4,7 @@
 
 #include "Keys.h"
 #include "core/PostFX.h"
+#include "hal/Clock.h"
 #include "hal/LedDriver.h"
 #include "hal/Storage.h"
 
@@ -37,6 +38,20 @@ namespace app
         // The key holds the effect's id. An effect removed from the firmware
         // (or the catalogue position older firmware stored) matches nothing,
         // and the lamp comes up on the fallback instead of a random neighbour.
+        // The text slot and the clock come before the first effect, which may
+        // read either in its begin().
+        if (hal::storage().getString(app::keys::kText, nullptr) == nullptr)
+        {
+            // Through text_: the default lives in flash, and the database
+            // reads its argument byte by byte.
+            FSTR("Привет!").copyTo(text_, sizeof(text_));
+            hal::storage().setString(app::keys::kText, text_);
+        }
+        loadText();
+        hal::storage().initInt(app::keys::kTimeZone, hal::kZoneMoscow);
+        hal::wallClock().begin(uint8_t(hal::storage().getInt(app::keys::kTimeZone, hal::kZoneMoscow)));
+        hal::wallClock().now(core::envWritable().clock);
+
         const int32_t saved = hal::storage().getInt(app::keys::kEffect, 0);
         const core::EffectInfo* info = core::Registry::byId(uint32_t(saved));
         selectEffect(info != nullptr ? info : core::Registry::fallback());
@@ -53,7 +68,37 @@ namespace app
     void Lamp::tick(uint32_t nowMs)
     {
         handle(hal::button().poll(), nowMs);
+        if (textDirty_.load(std::memory_order_relaxed))
+        {
+            textDirty_.store(false, std::memory_order_relaxed);
+            loadText();
+        }
         hal::storage().tick();
+    }
+
+    void Lamp::loadText()
+    {
+        const char* stored = hal::storage().getString(app::keys::kText, "");
+        const size_t n = core::copyUtf8(text_, sizeof(text_), stored);
+        // Longer than the slot: what the effects show is what the panel shows
+        // after a reload, not a tail that silently goes nowhere.
+        if (stored[n] != 0) hal::storage().setString(app::keys::kText, text_);
+        core::Env& env = core::envWritable();
+        env.text = text_;
+        ++env.textVersion;
+    }
+
+    void Lamp::setText(const char* utf8)
+    {
+        hal::storage().setString(app::keys::kText, utf8 != nullptr ? utf8 : "");
+        textDirty_.store(true, std::memory_order_relaxed);
+    }
+
+    void Lamp::setTimeZone(uint8_t zone)
+    {
+        if (zone >= hal::kZoneCount) return;
+        hal::storage().setInt(app::keys::kTimeZone, zone);
+        hal::wallClock().setZone(zone);
     }
 
     void Lamp::render(uint32_t nowMs)
@@ -66,6 +111,7 @@ namespace app
         core::Frame frame = frameOf();
 
         syncRequests();
+        hal::wallClock().now(core::envWritable().clock);
 
         // Keep drawing while fading out, so switching off is a fade, not a cut.
         const bool drawing = litOn_ || transition_ == Transition::FadingOut;
@@ -234,6 +280,9 @@ namespace app
         const uint32_t id = info->id();
         for (core::Param* p = fresh->params(); p != nullptr; p = p->next())
         {
+            // A momentary kind starts from its declaration every time; it
+            // never gets a database key, so the panel binds nothing to one.
+            if (!p->persisted()) continue;
             const uint32_t key = hal::paramKey(id, p->key());
             hal::storage().initInt(key, p->def());
             p->set(int16_t(hal::storage().getInt(key, p->def())));
@@ -249,12 +298,14 @@ namespace app
         markChanged();
     }
 
-    bool Lamp::setParam(const char* key, int16_t value)
+    bool Lamp::setParam(const char* key, const char* text)
     {
         if (effect_ == nullptr || info_ == nullptr) return false;
         for (core::Param* p = effect_->params(); p != nullptr; p = p->next())
         {
             if (!p->key().equals(key)) continue;
+            int16_t value = 0;
+            if (!p->parse(text, value)) return false;
             setParam(*p, value);
             return true;
         }
@@ -264,6 +315,9 @@ namespace app
     void Lamp::setParam(core::Param& p, int16_t value)
     {
         if (info_ == nullptr || !p.set(value)) return;
+        // A press or a spring stick is an event: nothing to restore after a
+        // reboot, and a state publish per joystick move would flood MQTT.
+        if (!p.persisted()) return;
         hal::storage().setInt(hal::paramKey(info_->id(), p.key()), p.get());
         markChanged();
     }
