@@ -1,0 +1,720 @@
+#!/usr/bin/env python3
+"""Offline effect preview: PNG contact sheets, parameter sweeps and motion
+metrics for any registered effect, without the lamp or a browser.
+
+Drives the [env:preview] renderer (src/preview/main.cpp), which runs an effect
+for simulated time and dumps raw frames; this script draws them as a lamp
+would look and measures them. See docs/writing-effects.md, "Предпросмотр".
+
+  python3 tools/preview.py list
+  python3 tools/preview.py sheet "Огонь" --set speed=100 --out out/preview
+  python3 tools/preview.py sweep "Огонь" speed --out out/preview
+  python3 tools/preview.py sweep "Огонь" --out out/preview      # every param
+  python3 tools/preview.py all --out out/preview
+
+How to read the metrics. They are computed on the frames as rendered (raw
+effect colours, or after PostFX with --brightness), before the display
+transform, frame to frame at --fps. Keep --fps at 60 when comparing numbers:
+motion, still, jumps and strobe depend on it. Values in brackets are what the
+stock effects show.
+
+  bright   mean pixel brightness, max(R,G,B)/255, over all pixels and frames.
+           [sparse sprites 0.01-0.05, fills 0.6-0.8, full white 1.0]
+  lit      mean share of pixels that are visibly on (max channel >= 8).
+  motion   mean |change| of every colour channel between consecutive frames,
+           in % of full scale. [calm 0.1-1.5, busy 1.5-6; Fire at speed 100
+           is 9.6, Noise at speed 100 is 21 - the picture is mostly noise]
+  still    share of consecutive frame pairs that are identical; (1 - still)
+           * fps is how many times a second the picture changes. A slow
+           sprite is often still (it can only move a whole LED); a full-frame
+           simulation that is still >= 0.3 while each change repaints >= 5 %
+           moves in visible steps and is marked "steps" (Fire at speed 1:
+           still 0.82, 11 steps a second).
+  jumps    share of pixel transitions where a bright pixel (>= 64) halves or
+           doubles in one frame: sprites, sparkles, hard cuts. Not bad by
+           itself - falling snow is 0.034 - it says how "digital" motion is.
+  strobe   the "machine gun" indicator: share of places where brightness,
+           averaged over a 3x3 patch, goes up and straight back down (or the
+           reverse) by >= 16 levels on consecutive frames. A dot moving up to
+           2 LEDs a frame does not count, a patch blinking in place does.
+           [smooth 0, sprites < 0.01, Fire default 0.011 and 0.075 at speed
+           100, Noise default 0.14 and 0.46 at speed 100]. Above ~0.03 look
+           at the consecutive frames on the sheet; it is marked in colour.
+  hues     how many of 12 hue sectors (30 deg each) hold >= 3 % of the lit,
+           saturated pixels: 1-2 is a monochrome palette, 10-12 a rainbow.
+  sat      mean saturation of lit pixels: 0 is white/grey, 1 is pure colour.
+
+The image is upright: the top row of the picture is the top of the lamp, so a
+flame must rise and snow must fall in the sheets. Colours go through an sRGB
+encode by default (--display srgb) because the strip is linear and a monitor
+is not; dim tails look on screen roughly as they do on the lamp.
+"""
+
+import argparse
+import colorsys
+import fcntl
+import json
+import math
+import operator
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+from PIL import Image, ImageChops, ImageDraw, ImageFont
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BINARY = os.path.join(ROOT, ".pio", "build", "preview", "program")
+SOURCES = [os.path.join(ROOT, d) for d in ("src/core", "src/effects", "src/preview")]
+
+BG = (12, 12, 16)
+TEXT = (220, 220, 220)
+DIM = (140, 140, 150)
+WARN = (255, 120, 90)
+LIT = 8  # max channel at which a LED counts as visibly on
+
+
+# ------------------------------------------------------------------ build ----
+def ensure_binary():
+    """Rebuild the renderer when any effect, core or preview source is newer.
+    Under a lock: several agents may call the script at once in one checkout."""
+    def stale():
+        newest = os.path.getmtime(os.path.join(ROOT, "platformio.ini"))
+        for d in SOURCES:
+            for base, _, files in os.walk(d):
+                for f in files:
+                    newest = max(newest, os.path.getmtime(os.path.join(base, f)))
+        return not os.path.exists(BINARY) or os.path.getmtime(BINARY) < newest
+
+    if not stale():
+        return
+    os.makedirs(os.path.join(ROOT, ".pio"), exist_ok=True)
+    with open(os.path.join(ROOT, ".pio", "preview.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not stale():  # someone else built it while we waited
+            return
+        print("preview: building [env:preview] ...", file=sys.stderr)
+        r = subprocess.run(["pio", "run", "-e", "preview", "-s"], cwd=ROOT,
+                           capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(BINARY):
+            sys.stderr.write(r.stdout + r.stderr)
+            sys.exit("preview: build failed")
+        # pio may decide nothing needed relinking (a comment-only edit); the
+        # binary is current either way, so stop asking.
+        os.utime(BINARY)
+
+
+def list_effects():
+    out = subprocess.run([BINARY, "--list"], capture_output=True, text=True, check=True).stdout
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def find_effect(effects, name):
+    for e in effects:
+        if e["name"] == name:
+            return e
+    sys.exit(f"preview: no effect \"{name}\"; known: " + ", ".join(e["name"] for e in effects))
+
+
+def options_of(p):
+    return p.get("options", "").split(";") if p["kind"] == "select" else []
+
+
+def parse_value(p, text):
+    """A number, or for a Select the option's label."""
+    try:
+        return int(float(text))
+    except ValueError:
+        opts = options_of(p)
+        if text in opts:
+            return opts.index(text)
+        sys.exit(f"preview: bad value \"{text}\" for {p['key']}" +
+                 (f"; options: {', '.join(opts)}" if opts else ""))
+
+
+def parse_sets(effect, sets):
+    params = {p["key"]: p for p in effect["params"]}
+    result = {}
+    for kv in sets or []:
+        key, sep, value = kv.partition("=")
+        if not sep or key not in params:
+            sys.exit(f"preview: bad --set \"{kv}\"; {effect['name']} has: {', '.join(params) or 'no params'}")
+        result[key] = parse_value(params[key], value)
+    return result
+
+
+class Run:
+    """One rendered run: raw frames plus the renderer's description of them."""
+
+    def __init__(self, raw, meta):
+        self.raw = raw
+        self.meta = meta
+        self.w, self.h = meta["width"], meta["height"]
+        self.frames = meta["frames"]
+        self.fps = meta["fps"]
+        self.size = self.w * self.h * 3
+
+    def frame(self, i):
+        return self.raw[i * self.size:(i + 1) * self.size]
+
+    def time_of(self, i):
+        return self.meta["warmup"] + (i + 1) / self.fps
+
+
+def render(args, name, values, tmp, tag):
+    path = os.path.join(tmp, f"{tag}.rgb")
+    cmd = [BINARY, "--effect", name, "--out", path, "--seconds", str(args.seconds),
+           "--warmup", str(args.warmup), "--fps", str(args.fps), "--seed", str(args.seed)]
+    for k, v in values.items():
+        cmd += ["--set", f"{k}={v}"]
+    if args.jitter:
+        cmd.append("--jitter")
+    if args.brightness is not None:
+        cmd += ["--brightness", str(args.brightness)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(r.stderr.strip())
+    with open(path, "rb") as f:
+        raw = f.read()
+    with open(path + ".json") as f:
+        meta = json.load(f)
+    return Run(raw, meta)
+
+
+# ---------------------------------------------------------------- metrics ----
+def metrics(run):
+    n = run.w * run.h
+    vals = []  # per frame: brightness (max channel) of every pixel
+    for i in range(run.frames):
+        f = run.frame(i)
+        vals.append(list(map(max, f[0::3], f[1::3], f[2::3])))
+
+    total = run.frames * n
+    bright = sum(map(sum, vals)) / (total * 255)
+    lit = sum(sum(1 for x in v if x >= LIT) for v in vals) / total
+
+    motion_sum = 0
+    still = 0
+    jumps = 0
+    for i in range(1, run.frames):
+        a, b = run.frame(i - 1), run.frame(i)
+        d = sum(map(abs, map(operator.sub, b, a)))
+        motion_sum += d
+        still += d == 0
+        jumps += sum(1 for p, q in zip(vals[i - 1], vals[i])
+                     if (q if q > p else p) >= 64 and 2 * (q if q < p else p) <= (q if q > p else p))
+    pairs = max(1, run.frames - 1)
+
+    # Brightness averaged over each 3x3 neighbourhood: a sprite moving up to 2
+    # LEDs a frame stays inside a window for 2+ frames and makes no reversal
+    # there, a patch blinking in place does. Per-pixel reversals could not tell
+    # a falling snowflake from a strobe.
+    near = [[yy * run.w + xx
+             for yy in range(max(0, y - 1), min(run.h, y + 2))
+             for xx in range(max(0, x - 1), min(run.w, x + 2))]
+            for y in range(run.h) for x in range(run.w)]
+    blurred = [[sum(v[k] for k in ks) / len(ks) for ks in near] for v in vals]
+    strobe = 0
+    for i in range(2, run.frames):
+        strobe += sum(1 for a, b, c in zip(blurred[i - 2], blurred[i - 1], blurred[i])
+                      if (b - a) * (c - b) < 0 and abs(b - a) >= 16 and abs(c - b) >= 16)
+    triples = max(1, run.frames - 2)
+
+    # Colour statistics on every third frame: the palette does not change
+    # faster than that, and colorsys is the slow part of this script.
+    bins = [0] * 12
+    sats = 0.0
+    lit_samples = 0
+    for i in range(0, run.frames, 3):
+        f = run.frame(i)
+        for j in range(0, run.size, 3):
+            r, g, b = f[j], f[j + 1], f[j + 2]
+            if max(r, g, b) < LIT:
+                continue
+            h, s, _ = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+            lit_samples += 1
+            sats += s
+            if s >= 0.25:
+                bins[int(h * 12) % 12] += 1
+    saturated = sum(bins)
+    hues = sum(1 for c in bins if saturated and c >= 0.03 * saturated)
+
+    return {
+        "bright": round(bright, 3),
+        "lit": round(lit, 3),
+        "motion": round(100 * motion_sum / (pairs * run.size * 255), 2),
+        "still": round(still / pairs, 3),
+        "jumps": round(jumps / (pairs * n), 4),
+        "strobe": round(strobe / (triples * n), 4),
+        "hues": hues,
+        "sat": round(sats / lit_samples, 2) if lit_samples else 0.0,
+    }
+
+
+STROBE_WARN = 0.03
+STILL_WARN = 0.3
+STEP_WARN = 5.0  # % of full scale changed per frame that does change
+
+
+def warnings(m):
+    """What deserves a second look, by the thresholds in the module docstring."""
+    w = []
+    if m["strobe"] >= STROBE_WARN:
+        w.append("strobe")
+    # Many identical frames are fine for a slow sprite (it can only move a
+    # whole LED) or a static picture; they are not when every change that
+    # does happen repaints a large part of the matrix - that reads as steps.
+    moving = 1 - m["still"]
+    if m["still"] >= STILL_WARN and moving > 0.01 and m["motion"] / moving >= STEP_WARN:
+        w.append("steps")
+    return w
+
+
+def metrics_lines(m):
+    """Lines of (text, colour); the line holding a warning is drawn in WARN."""
+    warn = warnings(m)
+    return [(f"bright {m['bright']:.2f}  lit {m['lit']:.2f}", DIM),
+            (f"motion {m['motion']:.2f}%  still {m['still']:.2f}", WARN if "steps" in warn else DIM),
+            (f"jumps {m['jumps']:.3f}  strobe {m['strobe']:.3f}", WARN if "strobe" in warn else DIM),
+            (f"hues {m['hues']}  sat {m['sat']:.2f}", DIM)]
+
+
+def metrics_text(m):
+    warn = warnings(m)
+    return "  ".join(f"{k} {v}" for k, v in m.items()) + (f"  ! {', '.join(warn)}" if warn else "")
+
+
+# ---------------------------------------------------------------- drawing ----
+_fonts = {}
+
+
+def font(size):
+    if size not in _fonts:
+        candidates = []
+        try:
+            path = subprocess.run(["fc-match", "-f", "%{file}", "DejaVu Sans:lang=ru"],
+                                  capture_output=True, text=True).stdout.strip()
+            candidates.append(path)
+        except OSError:
+            pass
+        candidates += ["/usr/share/fonts/TTF/DejaVuSans.ttf",
+                       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+        for c in candidates:
+            try:
+                _fonts[size] = ImageFont.truetype(c, size)
+                break
+            except OSError:
+                continue
+        else:
+            _fonts[size] = ImageFont.load_default(size)
+    return _fonts[size]
+
+
+def display_lut(mode):
+    if mode == "linear":
+        return list(range(256)) * 3
+
+    def enc(c):
+        return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+
+    return [round(255 * enc(i / 255)) for i in range(256)] * 3
+
+
+class LedPainter:
+    """Draws a frame as round LEDs on a dark panel, not as a blurry upscale."""
+
+    def __init__(self, w, h, pitch, display):
+        self.w, self.h, self.p = w, h, pitch
+        self.lut = display_lut(display)
+        dot = Image.new("L", (pitch, pitch))
+        base = Image.new("L", (pitch, pitch))
+        c = (pitch - 1) / 2
+        for y in range(pitch):
+            for x in range(pitch):
+                d = math.hypot(x - c, y - c) / (pitch / 2)
+                # Full core, soft rim: reads as a diffused LED at any pitch.
+                t = min(1.0, max(0.0, (0.95 - d) / 0.35))
+                dot.putpixel((x, y), round(255 * t * t * (3 - 2 * t)))
+                base.putpixel((x, y), 34 if d < 0.55 else 0)
+        size = (w * pitch, h * pitch)
+        self.mask = Image.new("RGB", size)
+        self.unlit = Image.new("RGB", size, BG)
+        dot_rgb = Image.merge("RGB", (dot, dot, dot))
+        base_rgb = Image.merge("RGB", (base, base, base))
+        for y in range(h):
+            for x in range(w):
+                self.mask.paste(dot_rgb, (x * pitch, y * pitch))
+                box = (x * pitch, y * pitch, (x + 1) * pitch, (y + 1) * pitch)
+                self.unlit.paste(ImageChops.lighter(self.unlit.crop(box), base_rgb), box)
+
+    def paint(self, raw):
+        img = Image.frombytes("RGB", (self.w, self.h), bytes(raw)).point(self.lut)
+        img = img.resize((self.w * self.p, self.h * self.p), Image.NEAREST)
+        return ImageChops.lighter(ImageChops.multiply(img, self.mask), self.unlit)
+
+
+def text_block(draw, xy, lines, size=13, color=TEXT, spacing=3):
+    """Each line is a string, a (text, colour) pair, or a list of such pairs
+    drawn side by side."""
+    x0, y = xy
+    for line in lines:
+        segments = line if isinstance(line, list) else [line]
+        x = x0
+        for seg in segments:
+            text, c = seg if isinstance(seg, tuple) else (seg, color)
+            draw.text((x, y), text, fill=c, font=font(size))
+            x += font(size).getlength(text + "    ")
+        y += size + spacing
+    return y
+
+
+def wrap(text, width_px, size):
+    words, lines, cur = text.split(" "), [], ""
+    for w in words:
+        trial = (cur + " " + w).strip()
+        if font(size).getlength(trial) <= width_px or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def pick_frames(run, spread, burst):
+    """`spread` frames over the whole run, then `burst` consecutive frames from
+    the middle of the run: the spread shows what the effect looks like, the
+    burst shows how much it changes from one 60 fps frame to the next."""
+    n = run.frames
+    spread_idx = [min(n - 1, round((k + 1) * n / spread) - 1) for k in range(spread)] if spread else []
+    start = max(0, min(n - burst, n // 2))
+    burst_idx = list(range(start, start + min(burst, n)))
+    return spread_idx, burst_idx
+
+
+def describe_params(effect, values):
+    parts = []
+    for p in effect["params"]:
+        v = values[p["key"]]
+        opts = options_of(p)
+        shown = f"{v} «{opts[v]}»" if opts and 0 <= v < len(opts) else str(v)
+        mark = "" if v == p["def"] else " *"
+        parts.append(f"{p['key']}={shown}{mark}")
+    return ", ".join(parts) if parts else "без параметров"
+
+
+def header_lines(args, effect, run):
+    mode = "raw colours" if args.brightness is None else f"PostFX {args.brightness}%"
+    extra = f", warmup {args.warmup:g}s" if args.warmup else ""
+    jitter = ", jittered dt" if args.jitter else ""
+    return [f"{effect['name']}   [{effect['tag']}]",
+            f"{run.frames} frames @ {run.fps:g} fps{extra}{jitter}, seed {args.seed}, {mode}, display {args.display}"]
+
+
+def contact_sheet(args, effect, run, m):
+    pitch = args.pitch
+    painter = LedPainter(run.w, run.h, pitch, args.display)
+    spread_idx, burst_idx = pick_frames(run, args.frames, args.burst)
+    cols = args.cols
+    fw, fh = run.w * pitch, run.h * pitch
+    gap, cap = 8, 18
+    cell_w, cell_h = fw + gap, fh + cap + gap
+    width = cols * cell_w + gap
+
+    params_lines = wrap("params: " + describe_params(effect, run.meta["params"]), width - 2 * gap, 13)
+    hl = header_lines(args, effect, run)
+    head = [(hl[0], TEXT)] + [(l, DIM) for l in hl[1:] + params_lines] + [metrics_lines(m)]
+    head_h = gap + len(head) * 17 + 6
+
+    spread_rows = math.ceil(len(spread_idx) / cols)
+    burst_rows = math.ceil(len(burst_idx) / cols)
+    burst_title = 20 if burst_idx else 0
+    height = head_h + (spread_rows + burst_rows) * cell_h + burst_title + gap
+    sheet = Image.new("RGB", (width, height), BG)
+    draw = ImageDraw.Draw(sheet)
+    text_block(draw, (gap, gap), head, size=13, spacing=4)
+
+    def place(indices, top, label):
+        for k, i in enumerate(indices):
+            x = gap + (k % cols) * cell_w
+            y = top + (k // cols) * cell_h
+            sheet.paste(painter.paint(run.frame(i)), (x, y))
+            draw.text((x, y + fh + 2), label(k, i), fill=DIM, font=font(12))
+
+    place(spread_idx, head_h, lambda k, i: f"t = {run.time_of(i):.2f} s")
+    if burst_idx:
+        top = head_h + spread_rows * cell_h
+        draw.text((gap, top + 2), f"consecutive frames from t = {run.time_of(burst_idx[0]):.2f} s:",
+                  fill=TEXT, font=font(13))
+        frame_ms = 1000 / run.fps
+        place(burst_idx, top + burst_title,
+              lambda k, i: f"t = {run.time_of(i):.2f} s" if k == 0 else f"+{k * frame_ms:.0f} ms")
+    return sheet
+
+
+def animation(args, run, path):
+    """For humans; the sheets are what an agent should read. Smaller LEDs than
+    the sheet: 360 frames at sheet pitch make a 5 MB file."""
+    painter = LedPainter(run.w, run.h, 8, args.display)
+    # GIF timing is in 10 ms units and browsers clamp below 20 ms: 30 fps.
+    step = max(1, round(run.fps / 30)) if args.anim == "gif" else 1
+    frames = [painter.paint(run.frame(i)) for i in range(0, run.frames, step)]
+    # Per-frame durations from rounded timestamps, so 60 fps plays as the
+    # lamp's 17/17/16 ms cadence instead of drifting.
+    stamps = [round(1000 * k * step / run.fps) for k in range(len(frames) + 1)]
+    durations = [b - a for a, b in zip(stamps, stamps[1:])]
+    if args.anim == "gif":
+        durations = [max(20, round(d / 10) * 10) for d in durations]
+        kw = {"optimize": False}
+    else:
+        kw = {"lossless": False, "quality": 70, "method": 4}
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=durations, loop=0, **kw)
+
+
+# ---------------------------------------------------------------- outputs ----
+TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                    ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o",
+                     "p", "r", "s", "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e",
+                     "yu", "ya"]))
+
+
+def slug(text):
+    out = "".join(TRANSLIT.get(c, c) for c in text.lower())
+    out = "".join(c if c.isascii() and (c.isalnum() or c in "-.") else "_" for c in out)
+    return "_".join(filter(None, out.split("_"))) or "effect"
+
+
+def run_suffix(args):
+    """Non-default run settings in the file name, so a variant never
+    overwrites the plain sheet."""
+    parts = []
+    if args.brightness is not None:
+        parts.append(f"b{args.brightness}")
+    if args.jitter:
+        parts.append("jitter")
+    if args.seed != 1:
+        parts.append(f"seed{args.seed}")
+    if args.fps != 60:
+        parts.append(f"{args.fps:g}fps")
+    return parts
+
+
+def defaults_of(effect):
+    return {p["key"]: p["def"] for p in effect["params"]}
+
+
+def cmd_list(args, effects):
+    for e in effects:
+        print(f"{e['name']}  [{e['tag']}, {e['size']} B]")
+        for p in e["params"]:
+            rng = f"{p['min']}..{p['max']}"
+            opts = f"  options: {p['options']}" if p["kind"] == "select" else ""
+            print(f"    {p['key']:<12} {p['kind']:<7} {rng:<9} def {p['def']:<4} «{p['label']}»{opts}")
+
+
+def cmd_sheet(args, effects):
+    effect = find_effect(effects, args.effect)
+    values = {**defaults_of(effect), **parse_sets(effect, args.set)}
+    changed = [f"{k}-{v}" for k, v in values.items() if v != defaults_of(effect)[k]]
+    base = os.path.join(args.out, "__".join([slug(effect["name"])] + changed + run_suffix(args)))
+    with tempfile.TemporaryDirectory() as tmp:
+        run = render(args, effect["name"], values, tmp, "sheet")
+    m = metrics(run)
+    contact_sheet(args, effect, run, m).save(base + ".png", optimize=True)
+    written = [base + ".png"]
+    if args.anim != "none":
+        animation(args, run, f"{base}.{args.anim}")
+        written.append(f"{base}.{args.anim}")
+    with open(base + ".json", "w") as f:
+        json.dump({"effect": effect["name"], "params": run.meta["params"], "metrics": m}, f,
+                  ensure_ascii=False, indent=1)
+    print(f"{effect['name']}: {metrics_text(m)}")
+    for w in written:
+        print("wrote", os.path.relpath(w))
+
+
+def sweep_values(p):
+    if p["kind"] in ("switch", "select"):
+        return list(range(p["min"], p["max"] + 1))
+    lo, hi = p["min"], p["max"]
+    vals = [lo, lo + round(0.25 * (hi - lo)), p["def"], lo + round(0.75 * (hi - lo)), hi]
+    return sorted(set(vals))
+
+
+def value_label(p, v):
+    opts = options_of(p)
+    if opts and 0 <= v < len(opts):
+        return f"{p['key']} = {v} «{opts[v]}»"
+    notes = [n for n, x in (("min", p["min"]), ("def", p["def"]), ("max", p["max"])) if x == v]
+    return f"{p['key']} = {v}" + (f" ({', '.join(notes)})" if notes else "")
+
+
+def sweep_sheet(args, effect, param, rows):
+    """rows: list of (value, run, metrics)."""
+    pitch = args.sweep_pitch
+    run0 = rows[0][1]
+    spread_idx, burst_idx = pick_frames(run0, args.sweep_frames, args.sweep_burst)
+    fw, fh = run0.w * pitch, run0.h * pitch
+    gap, label_w = 6, 250
+    cols = len(spread_idx) + len(burst_idx)
+    sep = 10 if burst_idx else 0
+    width = label_w + cols * (fw + gap) + sep + gap
+    rest = {**run0.meta["params"]}
+    rest.pop(param["key"])
+    others = describe_params({"params": [p for p in effect["params"] if p["key"] in rest]}, rest)
+    head = header_lines(args, effect, run0) + wrap(
+        f"sweep {param['key']} «{param['label']}» {param['min']}..{param['max']}"
+        + (f"; others: {others}" if rest else ""),
+        width - 2 * gap, 13)
+    head_h = gap + len(head) * 17 + 20
+    row_h = fh + gap + 4
+    sheet = Image.new("RGB", (width, head_h + len(rows) * row_h + gap), BG)
+    draw = ImageDraw.Draw(sheet)
+    text_block(draw, (gap, gap), [(head[0], TEXT)] + [(l, DIM) for l in head[1:]], size=13, spacing=4)
+
+    # Column captions once, at the top: every row samples the same instants.
+    xs = []
+    for k in range(cols):
+        x = label_w + k * (fw + gap) + (sep if k >= len(spread_idx) else 0)
+        xs.append(x)
+        i = (spread_idx + burst_idx)[k]
+        if k < len(spread_idx) or k == len(spread_idx):
+            caption = f"{run0.time_of(i):.2f} s"
+        else:
+            caption = f"+{(k - len(spread_idx)) * 1000 / run0.fps:.0f} ms"
+        draw.text((x, head_h - 18), caption, fill=DIM, font=font(12))
+
+    for r, (value, run, m) in enumerate(rows):
+        painter = LedPainter(run.w, run.h, pitch, args.display)
+        y = head_h + r * row_h
+        lines = [(value_label(param, value), TEXT)] + metrics_lines(m)
+        text_block(draw, (gap, y + 4), lines, size=13, spacing=5)
+        for k, i in enumerate(spread_idx + burst_idx):
+            sheet.paste(painter.paint(run.frame(i)), (xs[k], y))
+    return sheet
+
+
+def cmd_sweep(args, effects):
+    effect = find_effect(effects, args.effect)
+    fixed = {**defaults_of(effect), **parse_sets(effect, args.set)}
+    by_key = {p["key"]: p for p in effect["params"]}
+    if not effect["params"]:
+        sys.exit(f"preview: {effect['name']} has no params to sweep")
+    keys = args.params or [p["key"] for p in effect["params"]]
+    for k in keys:
+        if k not in by_key:
+            sys.exit(f"preview: {effect['name']} has no param {k}; it has: {', '.join(by_key)}")
+
+    report = {}
+    for key in keys:
+        p = by_key[key]
+        values = [parse_value(p, v) for v in args.values.split(",")] if args.values else sweep_values(p)
+        with tempfile.TemporaryDirectory() as tmp:
+            with ThreadPoolExecutor() as pool:
+                runs = list(pool.map(lambda v: render(args, effect["name"], {**fixed, key: v}, tmp, f"v{v}"),
+                                     values))
+        rows = [(v, run, metrics(run)) for v, run in zip(values, runs)]
+        base = os.path.join(args.out, "__".join([slug(effect["name"]), f"sweep-{key}"] + run_suffix(args)))
+        sweep_sheet(args, effect, p, rows).save(base + ".png", optimize=True)
+        report[key] = [{"value": v, "metrics": m} for v, _, m in rows]
+        print(f"{effect['name']} / {key}:")
+        for v, _, m in rows:
+            print(f"  {key}={v:<5} {metrics_text(m)}")
+        print("wrote", os.path.relpath(base + ".png"))
+    name = "__".join([slug(effect["name"]), "sweep"] + run_suffix(args)) + ".json"
+    with open(os.path.join(args.out, name), "w") as f:
+        json.dump({"effect": effect["name"], "fixed": fixed, "sweeps": report}, f,
+                  ensure_ascii=False, indent=1)
+
+
+def cmd_all(args, effects):
+    results = []
+    with tempfile.TemporaryDirectory() as tmp:
+        with ThreadPoolExecutor() as pool:
+            runs = list(pool.map(lambda ie: render(args, ie[1]["name"], defaults_of(ie[1]), tmp, f"e{ie[0]}"),
+                                 enumerate(effects)))
+        for effect, run in zip(effects, runs):
+            m = metrics(run)
+            path = os.path.join(args.out, slug(effect["name"]) + ".png")
+            contact_sheet(args, effect, run, m).save(path, optimize=True)
+            results.append((effect, run, m, path))
+            print(f"{effect['name']:<20} {metrics_text(m)}")
+
+    # Index: one frame from the second half of each run, name and key numbers.
+    pitch, cols, gap = 7, 8, 8
+    fw = 16 * pitch
+    cell_w, cell_h = 142, fw + 64
+    width = cols * cell_w + gap
+    sheet = Image.new("RGB", (width, 40 + math.ceil(len(results) / cols) * cell_h), BG)
+    draw = ImageDraw.Draw(sheet)
+    draw.text((gap, 10), f"{len(results)} effects at defaults, frame at ~2/3 of {args.seconds:g} s; "
+                         f"m = motion %, j = jumps, s = strobe", fill=TEXT, font=font(13))
+    for k, (effect, run, m, _) in enumerate(results):
+        painter = LedPainter(run.w, run.h, pitch, args.display)
+        x, y = gap + (k % cols) * cell_w, 40 + (k // cols) * cell_h
+        sheet.paste(painter.paint(run.frame(run.frames * 2 // 3)), (x, y))
+        lines = wrap(effect["name"], cell_w - gap, 12)[:2]
+        lines.append((f"m {m['motion']:.1f} j {m['jumps']:.3f} s {m['strobe']:.3f}",
+                      WARN if warnings(m) else TEXT))
+        text_block(draw, (x, y + fw + 3), lines, size=11, color=TEXT, spacing=3)
+    index = os.path.join(args.out, "index.png")
+    sheet.save(index, optimize=True)
+    with open(os.path.join(args.out, "index.json"), "w") as f:
+        json.dump([{"effect": e["name"], "tag": e["tag"], "png": os.path.relpath(p, args.out), "metrics": m}
+                   for e, _, m, p in results], f, ensure_ascii=False, indent=1)
+    print("wrote", os.path.relpath(index), f"and {len(results)} sheets in", os.path.relpath(args.out))
+
+
+def main():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--out", default=os.path.join(ROOT, "out", "preview"), help="output directory")
+    common.add_argument("--seconds", type=float, default=6.0, help="recorded time, default 6")
+    common.add_argument("--warmup", type=float, default=0.0,
+                        help="simulated seconds run before recording starts (skip start-up)")
+    common.add_argument("--fps", type=float, default=60.0, help="frame rate, default 60 like the lamp")
+    common.add_argument("--seed", type=int, default=1, help="random8() seed, same seed = same frames")
+    common.add_argument("--jitter", action="store_true", help="uneven dt with occasional 200 ms stalls")
+    common.add_argument("--brightness", type=int, default=None,
+                        help="apply the lamp's PostFX at this brightness %% (gamma + 3 A limit); "
+                             "default off: raw effect colours")
+    common.add_argument("--display", choices=["srgb", "linear"], default="srgb",
+                        help="srgb (default) shows linear LED light on a monitor; linear = raw bytes")
+
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", parents=[common], help="effects and their params")
+
+    sheet_args = argparse.ArgumentParser(add_help=False)
+    sheet_args.add_argument("--frames", type=int, default=18, help="frames spread over the run")
+    sheet_args.add_argument("--burst", type=int, default=6, help="consecutive frames from mid-run, at the end of the sheet")
+    sheet_args.add_argument("--cols", type=int, default=6)
+    sheet_args.add_argument("--pitch", type=int, default=12, help="pixels per LED")
+
+    s = sub.add_parser("sheet", parents=[common, sheet_args], help="contact sheet + animation of one run")
+    s.add_argument("effect")
+    s.add_argument("--set", action="append", metavar="KEY=VALUE", help="param value, repeatable")
+    s.add_argument("--anim", choices=["webp", "gif", "none"], default="webp")
+
+    w = sub.add_parser("sweep", parents=[common], help="rows = param values, columns = time")
+    w.add_argument("effect")
+    w.add_argument("params", nargs="*", help="param keys; default: every param in turn")
+    w.add_argument("--set", action="append", metavar="KEY=VALUE", help="fixed value for the other params")
+    w.add_argument("--values", help="comma-separated values instead of min,25%%,def,75%%,max")
+    w.add_argument("--sweep-frames", dest="sweep_frames", type=int, default=5)
+    w.add_argument("--sweep-burst", dest="sweep_burst", type=int, default=3)
+    w.add_argument("--pitch", dest="sweep_pitch", type=int, default=9)
+
+    a = sub.add_parser("all", parents=[common, sheet_args], help="a sheet per effect at defaults + index.png")
+    a.set_defaults(anim="none")
+
+    args = ap.parse_args()
+    ensure_binary()
+    effects = list_effects()
+    os.makedirs(args.out, exist_ok=True)
+    {"list": cmd_list, "sheet": cmd_sheet, "sweep": cmd_sweep, "all": cmd_all}[args.cmd](args, effects)
+
+
+if __name__ == "__main__":
+    main()
