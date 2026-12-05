@@ -158,14 +158,14 @@ namespace
     {
         return "{\"name\":" + jsonString(preview::effectName(info)) +
             ",\"tag\":" + jsonString(preview::effectTag(info)) +
-            ",\"size\":" + std::to_string(info.size) +
+            ",\"size\":" + std::to_string(info.size()) +
             ",\"params\":" + paramsJson(e, withValues) + "}";
     }
 
     // One JSON object per line: readable by eye, and by a script line by line.
     int listEffects()
     {
-        for (core::EffectInfo* info = core::Registry::head(); info != nullptr; info = info->next)
+        for (const core::EffectInfo* info = core::Registry::head(); info != nullptr; info = info->next())
         {
             core::Effect* e = info->construct(arena);
             printf("%s\n", effectJson(*info, *e, false).c_str());
@@ -176,11 +176,11 @@ namespace
 
     int render(const Options& o)
     {
-        core::EffectInfo* info = preview::findEffect(o.effect);
+        const core::EffectInfo* info = preview::findEffect(o.effect);
         if (info == nullptr)
         {
             fprintf(stderr, "preview: no effect named \"%s\"; known:\n", o.effect.c_str());
-            for (core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next)
+            for (const core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next())
                 fprintf(stderr, "  %s\n", preview::effectName(*e).c_str());
             return 2;
         }

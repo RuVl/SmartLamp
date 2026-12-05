@@ -13,31 +13,22 @@
 
 namespace preview
 {
-    inline std::string effectName(const core::EffectInfo& info) { return info.name; }
+    // On the host Flash is a plain pointer; see core/Flash.h.
+    inline std::string str(core::Flash f) { return f.empty() ? std::string() : std::string(f.ptr()); }
 
-    inline std::string effectTag(const core::EffectInfo& info)
-    {
-        switch (info.tag)
-        {
-        case core::Tag::Ambient: return "Ambient";
-        case core::Tag::Dynamic: return "Dynamic";
-        case core::Tag::System: return "System";
-        }
-        return "?";
-    }
+    inline std::string effectName(const core::EffectInfo& info) { return str(info.name()); }
 
-    inline std::string paramKey(const core::Param& p) { return p.key(); }
-    inline std::string paramLabel(const core::Param& p) { return p.label(); }
-    inline std::string paramOptions(const core::Param& p)
-    {
-        return p.options() != nullptr ? p.options() : "";
-    }
+    inline std::string effectTag(const core::EffectInfo& info) { return str(core::categoryName(info.category())); }
+
+    inline std::string paramKey(const core::Param& p) { return str(p.key()); }
+    inline std::string paramLabel(const core::Param& p) { return str(p.label()); }
+    inline std::string paramOptions(const core::Param& p) { return str(p.options()); }
 
     // Looked up by our own comparison rather than Registry::find(), so the
     // lookup does not depend on how find() compares stored names.
-    inline core::EffectInfo* findEffect(const std::string& name)
+    inline const core::EffectInfo* findEffect(const std::string& name)
     {
-        for (core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next)
+        for (const core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next())
             if (effectName(*e) == name) return e;
         return nullptr;
     }
