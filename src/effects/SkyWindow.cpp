@@ -15,6 +15,7 @@
 #include "core/Env.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -32,8 +33,8 @@ namespace
         {uint8_t(-12), 12, 20, 70, 120, 60, 120},     // blue hour, violet horizon
         {0, 40, 70, 150, 255, 110, 50},               // sunrise: orange horizon
         {15, 90, 150, 230, 255, 190, 110},            // golden hour
-        {40, 50, 120, 235, 170, 210, 255},            // day
-        {100, 40, 110, 230, 150, 200, 255},           // high noon
+        {40, 14, 50, 145, 70, 115, 180},              // day: a real blue, so sun and clouds read
+        {100, 10, 42, 130, 62, 108, 170},             // high noon
     };
 
     CRGB key(uint8_t i, uint8_t part)
@@ -104,7 +105,7 @@ namespace
             if (dayMs_ >= rise && dayMs_ < set)
             {
                 dayP = int32_t((uint64_t(dayMs_ - rise) << 16) / (set - rise));
-                s = sin16(uint16_t(dayP >> 1));
+                s = core::isin16(uint16_t(dayP >> 1));
             }
             else
             {
@@ -112,7 +113,7 @@ namespace
                 const uint32_t since = (dayMs_ + kDayMs - set) % kDayMs;
                 nightP = int32_t((uint64_t(since) << 16) / night);
                 if (nightP > 65535) nightP = 65535;
-                s = int16_t(-sin16(uint16_t(nightP >> 1)));
+                s = int16_t(-core::isin16(uint16_t(nightP >> 1)));
             }
             const auto e100 = int8_t(int32_t(s) * 100 / 32767);
 
@@ -163,7 +164,7 @@ namespace
         static void sunDisc(const core::Frame& f, int32_t p, int8_t e100)
         {
             const Q8 x = core::q8(0.5) + Q8((p * 14) >> 8);
-            const Q8 y = core::q8(kHorizon) + Q8(int32_t(sin16(uint16_t(p >> 1))) * 2432 / 32767);   // 9.5 px
+            const Q8 y = core::q8(kHorizon) + Q8(int32_t(core::isin16(uint16_t(p >> 1))) * 2432 / 32767);   // 9.5 px
             const uint8_t low = e100 < 30 ? uint8_t((30 - e100) * 8) : 0;   // 0 high .. 240 at horizon
             const CRGB core = blend(CRGB(255, 240, 200), CRGB(255, 90, 20), low);
             core::discWu(f, x, y, core::q8(3.2), CRGB(core).nscale8_video(uint8_t(40 + low / 4)), core::Blend::Add);
@@ -185,10 +186,10 @@ namespace
                 if (age < 0) age += 708734;
                 phase = uint16_t((age << 16) / 708734);
             }
-            const int32_t k = cos16(phase) / 128;   // Q8: 256 new .. -256 full
+            const int32_t k = core::icos16(phase) / 128;   // Q8: 256 new .. -256 full
             const bool waxing = phase < 32768;
             const Q8 cx = core::q8(1.5) + Q8((p * 13) >> 8);
-            const Q8 cy = core::q8(kHorizon + 1) + Q8(int32_t(sin16(uint16_t(p >> 1))) * 2048 / 32767);   // 8 px
+            const Q8 cy = core::q8(kHorizon + 1) + Q8(int32_t(core::isin16(uint16_t(p >> 1))) * 2048 / 32767);   // 8 px
             constexpr int32_t r = 410;                              // 1.6 px, Q8
             constexpr int32_t outer = (r + 128) * (r + 128);        // soft rim from r - 0.5 to r + 0.5
             constexpr int32_t inner = (r - 128) * (r - 128);
@@ -229,16 +230,25 @@ namespace
         void clouds(const core::Frame& f, int8_t e100) const
         {
             CRGB lit;
-            if (e100 > 25) lit = CRGB(235, 240, 250);
-            else if (e100 > -12) lit = blend(CRGB(255, 120, 110), CRGB(235, 240, 250), uint8_t((e100 + 12) * 6));
-            else lit = CRGB(14, 16, 28);
+            // White by day, pink at the ends of it, fading into a dark veil
+            // through the twilight - no step anywhere along e100.
+            const CRGB day = CRGB(215, 220, 232);
+            const CRGB pink = CRGB(255, 120, 110);
+            const CRGB veil = CRGB(14, 16, 28);
+            if (e100 > 25) lit = day;
+            else if (e100 > -12) lit = blend(pink, day, uint8_t((e100 + 12) * 6));
+            else if (e100 > -30) lit = blend(veil, pink, uint8_t((e100 + 30) * 14));
+            else lit = veil;
             const auto t = uint16_t(cloud_ / 25);
+            // z from the full counter: t / 4 would wrap at 16384 and swap the
+            // whole cloud band at once.
+            const auto z = uint16_t(cloud_ / 100);
             for (uint8_t y = 8; y < 15; ++y)
             {
                 const uint8_t band = y < 11 ? uint8_t((y - 7) * 70) : uint8_t((15 - y) * 60);
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const uint8_t n = inoise8(uint16_t(x * 38 + t), uint16_t(y * 60), uint16_t(t / 4));
+                    const uint8_t n = inoise8(uint16_t(x * 38 + t), uint16_t(y * 60), z);
                     const uint8_t a = scale8(qsub8(n, 100), band);
                     if (a == 0) continue;
                     CRGB& px = f.at(x, y);
@@ -275,9 +285,10 @@ namespace
                     const uint8_t h = uint8_t(3 + hash8(uint16_t(x / 2 + 40)) % 5);
                     for (uint8_t y = 0; y < h; ++y)
                     {
-                        CRGB c = CRGB(light / 3, light / 3, light / 2);
+                        CRGB c = CRGB(uint8_t(4 + light / 3), uint8_t(4 + light / 3), uint8_t(8 + light / 2));
                         const bool window = y > 0 && y + 1 < h && ((x + y) & 1) == 0 &&
-                                            hash8(uint16_t(x * 16 + y)) < (e100 < 5 ? 110 : 0);
+                                            hash8(uint16_t(x * 16 + y)) < 110 &&
+                                            e100 < int8_t(8 - hash8(uint16_t(x * 16 + y + 99)) % 24);   // one by one at dusk
                         if (window) c = CRGB(120, 80, 25);
                         f.at(x, y) = c;
                     }
@@ -304,8 +315,8 @@ namespace
             default:  // hills: two soft ridges
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const uint8_t back = uint8_t(3 + sin8(uint8_t(x * 9 + 60)) / 120);
-                    const uint8_t front = uint8_t(1 + sin8(uint8_t(x * 17 + 170)) / 128);
+                    const uint8_t back = uint8_t(3 + core::isin8(uint8_t(x * 9 + 60)) / 120);
+                    const uint8_t front = uint8_t(1 + core::isin8(uint8_t(x * 17 + 170)) / 128);
                     for (uint8_t y = 0; y < back; ++y)
                         f.at(x, y) = y < front ? CRGB(light / 5, light / 3, light / 8)
                                                : CRGB(light / 8, light / 5, light / 5);
@@ -322,4 +333,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(SkyWindow, "Небо за окном", Space)
+REGISTER_EFFECT(SkyWindow, "Небо за окном", Sky)
