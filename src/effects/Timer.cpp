@@ -1,14 +1,17 @@
 // Timer: a countdown on the 60-pixel border, minutes over seconds inside.
 //
 // The ring is the time left, like a kitchen "time timer": it empties
-// clockwise from twelve as time passes. One button starts, pauses and
-// resumes; pressed twice quickly it resets (Таймер) or skips to the next
-// phase (Помидор). When the time is up the lamp pulses softly - a light
-// alarm, never a strobe. Помидор alternates work and rest by itself, amber
-// and green.
+// clockwise from twelve as time passes. Старт / пауза starts, pauses and
+// resumes; in Помидор, pressed twice quickly while counting, it skips to the
+// next phase. Сброс goes back to the start. When the time is up the lamp
+// pulses softly - a light alarm, never a strobe. Помидор alternates work and
+// rest by itself, amber and green.
 //
-// The countdown runs on dtMs, not on the wall clock: it works on a lamp that
-// has never seen the network.
+// The countdown is the sum of dtMs, not the wall clock: it works on a lamp
+// that has never seen the network. The cost: it counts only while this effect
+// renders. The lamp caps one step at Lamp::kMaxStepMs (100 ms), so a longer
+// stall is lost; switching the lamp off, another effect or a reboot loses
+// the timer altogether.
 
 #include <FastLED.h>
 
@@ -16,6 +19,7 @@
 #include "core/Font.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -41,6 +45,7 @@ namespace
     struct Timer final : core::Effect
     {
         PARAM(start, "Старт / пауза", core::Button{});
+        PARAM(reset, "Сброс", core::Button{});
         PARAM(mode, "Режим", core::Select{FSTR("Таймер;Помидор"), 0});
         PARAM(minutes, "Минут", 1, 90, 25);
         PARAM(rest, "Отдых, минут", 1, 30, 5);
@@ -56,6 +61,10 @@ namespace
         void render(core::Frame& f, uint16_t dtMs) override
         {
             const bool pomodoro = uint8_t(mode) == 1;
+            // A change of mode starts over: a rest phase makes no sense in Таймер.
+            if (pomodoro != wasPomodoro_) state_ = State::Idle;
+            wasPomodoro_ = pomodoro;
+            if (reset.pressed()) state_ = State::Idle;
             if (sincePress_ < 60000) sincePress_ = uint16_t(sincePress_ + dtMs);
             if (chime_ > dtMs) chime_ = uint16_t(chime_ - dtMs);
             else chime_ = 0;
@@ -101,19 +110,19 @@ namespace
         void press(bool pomodoro)
         {
             const bool twice = sincePress_ < kDoublePressMs;
+            const bool counting = state_ == State::Running || state_ == State::Paused;
             sincePress_ = 0;
-            if (twice)
+            if (twice && pomodoro && counting && wasCounting_)
             {
-                // The first press of the two already toggled; this one decides.
-                if (pomodoro && state_ != State::Idle)
-                {
-                    nextPhase();
-                    state_ = State::Running;
-                }
-                else
-                    state_ = State::Idle;
+                // The first press of the two paused; this one skips instead.
+                nextPhase();
+                state_ = State::Running;
                 return;
             }
+            // A double press that began from rest is a start and a stray tap,
+            // not a skip into the rest phase.
+            if (twice && !wasCounting_) return;
+            wasCounting_ = counting;
             switch (state_)
             {
             case State::Idle:
@@ -178,7 +187,7 @@ namespace
                 {
                     // Waiting: a soft highlight travels round the full ring.
                     const auto d = uint8_t((i * 256 / 60) - (sweep >> 8));
-                    bri = uint8_t(90 + scale8(cos8(d), 165) / 2);
+                    bri = uint8_t(90 + scale8(core::icos8(d), 165) / 2);
                 }
                 uint8_t x, y;
                 perimeter60(i, x, y);
@@ -212,6 +221,8 @@ namespace
         uint16_t doneAge_ = 0;
         State state_ = State::Idle;
         uint8_t phase_ = 0;
+        bool wasPomodoro_ = false;
+        bool wasCounting_ = false;   // counting before the last single press
     };
 }
 
