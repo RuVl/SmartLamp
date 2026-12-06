@@ -1,5 +1,6 @@
 // A rainbow over the matrix: straight bands, rings, a winding spiral, or
-// Pride - soft rainbow waves with breathing brightness.
+// Pride - soft rainbow waves with breathing brightness - or Shadows, its
+// dusky cousin: dark bands drifting round the lamp over slowly turning hues.
 //
 // Pride mode: port of FastLED examples/Pride2015 (c) 2015 Mark Kriegsman. MIT.
 // Its beatsin88 calls read millis(); here each is a Phase on the effect's own
@@ -10,6 +11,12 @@
 // a helix; the spiral is the barber pole of a cylinder: colour by the angle
 // round the lamp, twisting up it one way, then the other. Rings stay centred
 // on the front: they are the same on both sides of the joint.
+//
+// Shadows: idea from vvip-68's «Тени» (GyverPanelWiFi) as SottNick's lamp
+// effect, own implementation. The original walked the LEDs in strip order,
+// which on a matrix depends on its wiring; here it is derived from (x, y):
+// two shadows round the lamp (whole turns, so the joint closes) and a
+// breathing twist up it.
 
 #include <FastLED.h>
 
@@ -28,7 +35,7 @@ namespace
         PARAM(scale, "Масштаб", 1, 100, 40);
         // New directions are appended: the stored index of the old ones keeps its meaning.
         PARAM(dir, "Направление",
-              core::Select{FSTR("Вертикально;Горизонтально;По диагонали;Кольца;Закрутка;Прайд"), 0});
+              core::Select{FSTR("Вертикально;Горизонтально;По диагонали;Кольца;Закрутка;Прайд;Тени"), 0});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -37,6 +44,11 @@ namespace
             if (mode == Pride)
             {
                 pride(f, dtMs);
+                return;
+            }
+            if (mode == Shadows)
+            {
+                shadows(f, dtMs);
                 return;
             }
 
@@ -73,7 +85,7 @@ namespace
         }
 
     private:
-        enum Mode : int { Vertical, Horizontal, Diagonal, Rings, Swirl, Pride };
+        enum Mode : int { Vertical, Horizontal, Diagonal, Rings, Swirl, Pride, Shadows };
 
         // Hue per column, 1/256 units, for one turn of the wheel round the lamp.
         static constexpr int32_t kOneTurn = 65536 / MATRIX_WIDTH;
@@ -158,6 +170,46 @@ namespace
                     const auto i = uint8_t(at >> 8);
                     const CRGB c = i + 1 < kStrip ? blend(colours[i], colours[i + 1], uint8_t(at)) : colours[i];
                     nblend(f.at(x, y), c, k);
+                }
+            }
+        }
+
+        // Shadows: the same family of wandering oscillators as Pride (it
+        // shares Pride's state; only one of them runs), but the bands are
+        // shadows over a dimmer lamp, and they run round the lamp, not up it.
+        void shadows(core::Frame& f, uint16_t dtMs)
+        {
+            const uint32_t scaled = uint32_t(dtMs) * prideTime_ + prideCarry_;
+            const auto t = uint16_t(scaled >> 8);
+            prideCarry_ = uint8_t(scaled);
+            const auto osc = [&](core::Phase& p, int32_t milliHz, uint16_t lo, uint16_t hi) {
+                const uint16_t w = core::wave16(p.advance(t, milliHz));
+                return uint16_t(lo + ((uint32_t(hi - lo) * w) >> 16));
+            };
+            const auto sat8 = uint8_t(osc(sat_, 6, 220, 250));
+            const auto depth = uint8_t(osc(depth_, 22, 96, 224));
+            // The twist up the lamp breathes; round it there are always two
+            // shadows, which the original's 25..40/256 of a turn per LED
+            // averaged to over 16 LEDs.
+            const uint32_t rowB = (uint32_t(osc(thetaInc_, 13, 25 * 256, 40 * 256)) * prideSpace_) >> 9;
+            constexpr uint16_t kColB = 2 * kOneTurn;
+            const uint16_t msMul = osc(msMul_, 10, 32, 80);
+            const uint32_t rowHue = (uint32_t(osc(hueInc_, 7, 1, 3000)) * prideSpace_) >> 7;
+            pseudo_ = uint16_t(pseudo_ + t * msMul);
+            hue16_ = uint16_t(hue16_ + t * osc(hueRate_, 26, 5, 9));
+
+            const uint8_t k = core::dtFade(dtMs, 64);
+            for (uint8_t y = 0; y < f.height(); ++y)
+            {
+                const auto hue = uint8_t((hue16_ + y * rowHue) >> 8);
+                const auto row = uint16_t(pseudo_ + y * rowB);
+                for (uint8_t x = 0; x < f.width(); ++x)
+                {
+                    const uint16_t b16 = uint16_t(core::isin16(uint16_t(row + x * kColB)) + 32768);
+                    const uint16_t bri16 = uint16_t((uint32_t(b16) * b16) >> 16);
+                    const auto bri8 = uint8_t(((uint32_t(bri16) * depth) >> 16) + (255 - depth));
+                    // The shadows' lamp is dim: the light spans 20..210, not 0..255.
+                    nblend(f.at(x, y), CHSV(hue, sat8, uint8_t(20 + scale8(bri8, 190))), k);
                 }
             }
         }
