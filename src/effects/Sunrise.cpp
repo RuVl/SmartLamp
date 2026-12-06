@@ -196,4 +196,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Sunrise, "Рассвет", Light)
+REGISTER_EFFECT(Sunrise, "Рассвет", Sky)

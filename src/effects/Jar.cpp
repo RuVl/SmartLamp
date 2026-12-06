@@ -234,4 +234,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Jar, "Жидкость в банке", Simulation)
+REGISTER_EFFECT(Jar, "Жидкость в банке", Water)
