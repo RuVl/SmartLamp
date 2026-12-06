@@ -9,6 +9,7 @@
 #include "core/Flash.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -373,7 +374,7 @@ namespace
                     case Bauble:
                     {
                         // Tree lights: each its own colour, gently twinkling.
-                        const uint8_t tw = qadd8(120, scale8(sin8(uint8_t((flicker_ >> 6) + x * 50 + y * 30)), 135));
+                        const uint8_t tw = qadd8(120, scale8(core::isin8(uint8_t((flicker_ >> 6) + x * 50 + y * 30)), 135));
                         c = CHSV(uint8_t(x * 47 + y * 23), 200, tw);
                         break;
                     }
@@ -381,7 +382,7 @@ namespace
                         if (k == 2)
                         {
                             // The lamp is brightest when its lens faces us.
-                            const int32_t facing = cos16(uint16_t(beam + x * 3000));
+                            const int32_t facing = core::icos16(uint16_t(beam + x * 3000));
                             const uint8_t l = uint8_t(60 + (facing > 0 ? (facing * 195) >> 15 : 0));
                             c = CRGB(l, scale8(l, 215), scale8(l, 110));
                         }
@@ -403,7 +404,7 @@ namespace
             {
                 // The beam sweeping round, seen side-on: a soft ray to the left
                 // or right of the lamp.
-                const int32_t side = sin16(beam);
+                const int32_t side = core::isin16(beam);
                 const int32_t reach = (side < 0 ? -side : side) >> 7; // 0..255
                 if (reach > 40)
                 {

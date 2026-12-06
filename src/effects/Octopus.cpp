@@ -9,6 +9,7 @@
 #include "core/Curve.h"
 #include "core/Polar.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -55,8 +56,8 @@ namespace
                         {
                             // Petals are bands of the angle; a wave running
                             // outwards bends them, so they sway open and shut.
-                            const uint8_t sway = sin8(uint8_t(t2 - r)) >> 2;
-                            const uint8_t v = sin8(uint8_t(an + sway + t));
+                            const uint8_t sway = core::isin8(uint8_t(t2 - r)) >> 2;
+                            const uint8_t v = core::isin8(uint8_t(an + sway + t));
                             // Brighter towards the tips, like a lit corolla.
                             px = CHSV(uint8_t(t - (r >> 1)), 230, scale8(v, uint8_t(140 + (r > 115 ? 115 : r))));
                             break;
@@ -68,7 +69,7 @@ namespace
                             // Under one ring across the lamp the tips never
                             // show: run r twice as fast, and fade from deep
                             // pink at the heart to pale tips.
-                            const uint8_t v = sin8(uint8_t(t2 - r * 2 + sin8(uint8_t(t + an)) / 2));
+                            const uint8_t v = core::isin8(uint8_t(t2 - r * 2 + core::isin8(uint8_t(t + an)) / 2));
                             const uint8_t sat = r > 180 ? 120 : uint8_t(255 - r * 3 / 4);
                             px = CHSV(uint8_t(240 + (r >> 4)), sat, v);
                             break;
@@ -77,16 +78,16 @@ namespace
                         {
                             // Rings running outwards, their fronts dented by
                             // the lobes so they ripple like a drumhead.
-                            const uint8_t lobes = sin8(uint8_t(an + t)) >> 2;
-                            px = CHSV(uint8_t(t + r), 255, sin8(uint8_t(r * 2 - t4 + lobes)));
+                            const uint8_t lobes = core::isin8(uint8_t(an + t)) >> 2;
+                            px = CHSV(uint8_t(t + r), 255, core::isin8(uint8_t(r * 2 - t4 + lobes)));
                             break;
                         }
                         default:
                         {
                             // A tentacle is a band of the angle; the inner sine
                             // bends it with the radius, so it curls.
-                            const uint8_t curl = sin8(uint8_t(a - (r >> 2) + t));
-                            px = CHSV(uint8_t(tHalf - r), 255, sin8(uint8_t(curl + r - t2 + an)));
+                            const uint8_t curl = core::isin8(uint8_t(a - (r >> 2) + t));
+                            px = CHSV(uint8_t(tHalf - r), 255, core::isin8(uint8_t(curl + r - t2 + an)));
                             break;
                         }
                     }

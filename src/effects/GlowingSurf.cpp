@@ -8,6 +8,7 @@
 #include "core/Fixed.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -101,7 +102,7 @@ namespace
         static int32_t shoreOf(uint8_t x, uint8_t y)
         {
             const int32_t along = int32_t(x) - int32_t(y);
-            return (int32_t(x) + y) * 256 + (int32_t(sin8(uint8_t(along * 9 + 40))) - 128) * 3;
+            return (int32_t(x) + y) * 256 + (int32_t(core::isin8(uint8_t(along * 9 + 40))) - 128) * 3;
         }
 
         void ignite(int32_t x, int32_t y, uint8_t v)

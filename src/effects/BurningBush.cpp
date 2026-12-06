@@ -13,6 +13,7 @@
 #include "core/Flash.h"
 #include "core/Polar.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -75,8 +76,8 @@ namespace
                     if (in) a = uint8_t(a + (r >> 2) + uint8_t(spin_ >> 5));
                     // A point on a circle in the noise plane: continuous all
                     // the way round, unlike the angle itself.
-                    const auto u = uint16_t((uint16_t(cos8(a)) * ring_) >> 8);
-                    const auto v = uint16_t((uint16_t(sin8(a)) * ring_) >> 8);
+                    const auto u = uint16_t((uint16_t(core::icos8(a)) * ring_) >> 8);
+                    const auto v = uint16_t((uint16_t(core::isin8(a)) * ring_) >> 8);
                     const auto w = uint16_t(((uint16_t(r) * step_) >> 4) + t);
                     int16_t n = int16_t(inoise8(uint16_t(u + z), uint16_t(v + 7000), w));
                     n = int16_t(((n - 128) * 3) / 2 + 128);

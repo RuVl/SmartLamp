@@ -19,6 +19,7 @@
 #include "core/Osc.h"
 #include "core/Polar.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -134,13 +135,13 @@ namespace
             if (sunDeg < 0) sunDeg = 0;
             if (sunDeg > 170) sunDeg = 170;
             const auto beta = uint16_t(sunDeg * 65536 / 360);
-            const int32_t sx = sin16(beta) >> 8; // light comes from the right
-            const int32_t sz = cos16(beta) >> 8;
+            const int32_t sx = core::isin16(beta) >> 8; // light comes from the right
+            const int32_t sz = core::icos16(beta) >> 8;
 
-            const int32_t cT = cos16(theta);
-            const int32_t sT = sin16(theta);
-            const int32_t cC = cos16(thetaC);
-            const int32_t sC = sin16(thetaC);
+            const int32_t cT = core::icos16(theta);
+            const int32_t sT = core::isin16(theta);
+            const int32_t cC = core::icos16(thetaC);
+            const int32_t sC = core::isin16(thetaC);
             const auto w = uint8_t(world);
             const auto seaLevel = uint8_t(60 + (int32_t(sea) - 1) * 140 / 99);
             const bool lights = cities.on();
@@ -323,10 +324,10 @@ namespace
             const uint8_t turb = inoise8(uint16_t(x * 4 + 32768), uint16_t(y * 12 + 32768), uint16_t(z * 4 + morph / 2));
             // Two pairs of wide bands, cream against rust.
             const auto lat = uint8_t(y * 2 + (turb >> 3));
-            const uint8_t band = sin8(lat);
+            const uint8_t band = core::isin8(lat);
             CRGB c = blend(CRGB(150, 70, 30), CRGB(245, 225, 185), scale8(band, band));
             // Narrow dark belts at twice the frequency.
-            const uint8_t belt = sin8(uint8_t(lat * 2 + 40));
+            const uint8_t belt = core::isin8(uint8_t(lat * 2 + 40));
             c = blend(c, CRGB(100, 45, 20), scale8(scale8(belt, belt), 170));
             // The great red storm: an oval in the southern hemisphere, on the
             // side that faces the viewer at the start of a turn.

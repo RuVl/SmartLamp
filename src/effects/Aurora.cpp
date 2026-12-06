@@ -14,6 +14,7 @@
 #include "core/Fixed.h"
 #include "core/Flash.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -174,7 +175,7 @@ namespace
                         const uint8_t hsh = hash8(x, y);
                         if (hsh < 14)
                         {
-                            const uint8_t tw = sin8(uint8_t((twinkle_ * (3 + (hsh & 3))) >> 5) + uint8_t(hsh * 37));
+                            const uint8_t tw = core::isin8(uint8_t((twinkle_ * (3 + (hsh & 3))) >> 5) + uint8_t(hsh * 37));
                             const uint8_t sv = scale8(uint8_t(20 + scale8(tw, 90)), uint8_t(255 - lit));
                             c += CRGB(sv, sv, qadd8(sv, sv >> 3));
                         }

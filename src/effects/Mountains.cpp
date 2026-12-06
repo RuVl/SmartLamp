@@ -10,6 +10,7 @@
 #include "core/Curve.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -38,8 +39,8 @@ namespace
             // The position wraps modulo 2^32 on purpose (a flight lasts for
             // days); only its low bits reach the noise, where the wrap is
             // seamless. The product needs 64 bits at a long step.
-            camX_ += uint32_t(int32_t((int64_t(cos16(heading_)) * step) >> 15));
-            camY_ += uint32_t(int32_t((int64_t(sin16(heading_)) * step) >> 15));
+            camX_ += uint32_t(int32_t((int64_t(core::icos16(heading_)) * step) >> 15));
+            camY_ += uint32_t(int32_t((int64_t(core::isin16(heading_)) * step) >> 15));
 
             const int32_t rel = 16 + ((int(relief) - 1) * 40) / 99; // peak height, units: 16..56
             const int32_t clear = 1 + ((int(alt) - 1) * 14) / 99;   // units above the ground: 1..15
@@ -48,7 +49,7 @@ namespace
             // the ridges rise above eye level, instead of always skimming
             // the highest point, which flattened every peak below the horizon.
             const auto cx = uint16_t(camX_ >> 8), cy = uint16_t(camY_ >> 8);
-            const int32_t c16 = cos16(heading_), s16 = sin16(heading_);
+            const int32_t c16 = core::icos16(heading_), s16 = core::isin16(heading_);
             // Never below the ground just ahead, though: terrain at distance
             // 1-2 above the eye fills the whole screen.
             int32_t ground = 0, nearest = 0;
@@ -87,7 +88,7 @@ namespace
         {
             // 60-degree field of view across the 16 columns.
             const auto a = uint16_t(heading_ + (int32_t(x) * 2 - 15) * 341);
-            const int32_t dx = cos16(a), dy = sin16(a);
+            const int32_t dx = core::icos16(a), dy = core::isin16(a);
             const auto cx = uint16_t(camX_ >> 8), cy = uint16_t(camY_ >> 8);
             const int32_t h = camH_;
             int32_t filled = 0; // Q8 rows from the bottom already painted

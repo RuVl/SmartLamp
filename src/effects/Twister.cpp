@@ -13,6 +13,7 @@
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -78,7 +79,7 @@ namespace
                         // Candy stripes wind round the bar and slide as it turns.
                         // White bands over the face colour, as on a candy
                         // stick; dimming alone read as a darker bar.
-                        const uint8_t s = sin8(uint8_t(y * 48 + (theta >> 8) + i * 64));
+                        const uint8_t s = core::isin8(uint8_t(y * 48 + (theta >> 8) + i * 64));
                         c = blend(c, CRGB::White, uint8_t(scale8(s, s) >> 1));
                     }
                     c.nscale8_video(bri);

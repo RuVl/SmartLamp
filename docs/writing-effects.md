@@ -394,6 +394,12 @@ static assertion failed: MyEffect does not fit into EFFECT_ARENA_SIZE
 `fadeToBlackBy`, `nscale8`. Это ровно тот инструментарий, из которого собираются
 красивые эффекты в двадцать строк.
 
+Синус и косинус — через `core::isin8`/`icos8`/`isin16`/`icos16` из `core/Trig.h`, а не
+FastLED-овские `sin8`/`sin16`: у тех таблицы лежат в заголовке как `static const`, и
+каждый .cpp, который их зовёт, кладёт свою копию в DRAM (сборка предупредит). Плавающая
+тригонометрия (`sinf`, `cosf`, `atan2f`) запрещена вовсе: она тянет почти килобайт таблиц
+newlib в DRAM.
+
 Чего из FastLED брать нельзя: `beatsin8`, `beatsin16`, `beat8`, `beat88`,
 `EVERY_N_MILLIS` — они читают `millis()`. Вместо них — `core::Phase` ниже.
 

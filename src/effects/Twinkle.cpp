@@ -19,6 +19,7 @@
 #include "core/Curve.h"
 #include "core/Flash.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -154,7 +155,7 @@ namespace
             const auto ticks = uint16_t(ms >> 4);
             const auto fastCycle = uint8_t(ticks);
             auto slowCycle = uint16_t((ticks >> 8) + salt);
-            slowCycle = uint16_t(slowCycle + sin8(uint8_t(slowCycle)));
+            slowCycle = uint16_t(slowCycle + core::isin8(uint8_t(slowCycle)));
             slowCycle = uint16_t((slowCycle * 2053) + 1384);
             const auto slowCycle8 = uint8_t((slowCycle & 0xFF) + (slowCycle >> 8));
 

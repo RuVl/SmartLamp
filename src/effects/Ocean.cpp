@@ -34,6 +34,7 @@
 #include "core/Flash.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -138,9 +139,9 @@ namespace
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
                     angle += 250 * 4;
-                    const auto s16 = uint16_t(sin16(angle) + 32768);
+                    const auto s16 = uint16_t(core::isin16(angle) + 32768);
                     ci += uint16_t(((scale16(s16, half) + half) * 3) >> 1);
-                    const auto idx = uint8_t(scale16(uint16_t(sin16(ci) + 32768), 240));
+                    const auto idx = uint8_t(scale16(uint16_t(core::isin16(ci) + 32768), 240));
                     // Saturating add per channel, inline: CRGB::operator+= is
                     // an out-of-line call, and this runs 768 times a frame.
                     const CRGB c = ColorFromPalette(pal, idx, bri, LINEARBLEND);
@@ -162,7 +163,7 @@ namespace
             for (uint8_t y = 0; y < f.height(); ++y)
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const int threshold = base + scale8(sin8(uint8_t(wave + x * 7 + y * 13)), 20);
+                    const int threshold = base + scale8(core::isin8(uint8_t(wave + x * 7 + y * 13)), 20);
                     CRGB& c = f.at(x, y);
                     const int l = c.getAverageLight();
                     if (l > threshold)

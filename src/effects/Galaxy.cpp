@@ -14,6 +14,7 @@
 #include "core/Palettes.h"
 #include "core/Polar.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -69,7 +70,7 @@ namespace
                     const uint8_t a = core::polarAngle(x, y);
                     const uint8_t r = core::polarRadius(x, y);
                     const auto phase = uint8_t(a * n - ((int32_t(r) * wind) >> 4) - turn);
-                    uint8_t arm = sin8(phase);
+                    uint8_t arm = core::isin8(phase);
                     CRGB& px = f.at(x, y);
                     if (m == kHypnosis)
                     {

@@ -6,6 +6,7 @@
 #include "core/Draw.h"
 #include "core/Flash.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -219,7 +220,7 @@ namespace
                 {
                     // Sideways offset grows with height: the root is planted, the
                     // tip swings most. Up to ~1.5 px at the top.
-                    const int s = int(sin8(uint8_t((sway >> 8) + y * 24 + w * 90))) - 128;
+                    const int s = int(core::isin8(uint8_t((sway >> 8) + y * 24 + w * 90))) - 128;
                     const core::Q8 x = core::q8(weedX_[w]) + (s * 384 * y) / (128 * h);
                     const core::Q8 yy = core::q8(y);
                     const CRGB c = CRGB(10, uint8_t(60 + y * 9), uint8_t(15 + y * 2));
@@ -258,7 +259,7 @@ namespace
                     b.y = -1;
                     continue;
                 }
-                const core::Q8 x = b.x + ((int(sin8(b.wobble)) - 128) * 3 / 4);
+                const core::Q8 x = b.x + ((int(core::isin8(b.wobble)) - 128) * 3 / 4);
                 core::pointWu(f, x, b.y, CRGB(70, 110, 140), core::Blend::Add);
             }
         }
@@ -274,7 +275,7 @@ namespace
                     fl.y = -1; // lost in the sand
                     continue;
                 }
-                core::pointWu(f, fl.x + ((int(sin8(uint8_t(fl.y >> 3))) - 128) / 2), fl.y, CRGB(160, 110, 50),
+                core::pointWu(f, fl.x + ((int(core::isin8(uint8_t(fl.y >> 3))) - 128) / 2), fl.y, CRGB(160, 110, 50),
                               core::Blend::Over);
             }
         }
@@ -403,7 +404,7 @@ namespace
             core::lineWu(f, x - dir * 384, y + 128, x + dir * 384, y + 128, back, core::Blend::Over);
             core::lineWu(f, x - dir * 256, y - 128, x + dir * 320, y - 128, belly, core::Blend::Over);
             // The tail beats up and down behind the body.
-            const core::Q8 tailY = y + (int32_t(sin8(p.tail)) - 128) * 3 / 2;
+            const core::Q8 tailY = y + (int32_t(core::isin8(p.tail)) - 128) * 3 / 2;
             core::pointWu(f, x - dir * 640, tailY, fin, core::Blend::Over);
             if (p.kind == 2) core::pointWu(f, x - dir * 896, tailY + (tailY - y), fin, core::Blend::Over); // guppy's fan
         }

@@ -14,6 +14,7 @@
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -221,8 +222,8 @@ namespace
                     k = kCrackle;
                     break;
                 }
-                const int16_t vx = int16_t((int32_t(cos8(a)) - 128) * v / 128);
-                const int16_t vy = int16_t((int32_t(sin8(a)) - 128) * v / 128);
+                const int16_t vx = int16_t((int32_t(core::icos8(a)) - 128) * v / 128);
+                const int16_t vy = int16_t((int32_t(core::isin8(a)) - 128) * v / 128);
                 spark(r.x, r.y, int16_t(vx + r.vx), int16_t(vy + r.vy), 255, h, k);
             }
             glow_ = 255;

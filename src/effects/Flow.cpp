@@ -15,6 +15,7 @@
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -91,8 +92,8 @@ namespace
                 const int16_t oy = m.y;
                 // One expression, so a slow mote keeps its exact heading
                 // instead of being rounded to a few directions.
-                m.x = int16_t(m.x + (int32_t(cos8(a)) - 128) * pxPerSec_ * sim / 128000);
-                m.y = int16_t(m.y + (int32_t(sin8(a)) - 128) * pxPerSec_ * sim / 128000);
+                m.x = int16_t(m.x + (int32_t(core::icos8(a)) - 128) * pxPerSec_ * sim / 128000);
+                m.y = int16_t(m.y + (int32_t(core::isin8(a)) - 128) * pxPerSec_ * sim / 128000);
 
                 const bool off = m.x < -256 || m.x > w * 256 || m.y < -256 || m.y > h * 256;
                 if (off || m.life <= dtMs)
@@ -147,8 +148,8 @@ namespace
                     x = side == 2 ? -128 : w * 256 - 128;
                 }
                 const uint8_t a = angle(x, y, sc, z);
-                const int32_t vx = int32_t(cos8(a)) - 128;
-                const int32_t vy = int32_t(sin8(a)) - 128;
+                const int32_t vx = int32_t(core::icos8(a)) - 128;
+                const int32_t vy = int32_t(core::isin8(a)) - 128;
                 const bool inward = (side == 0 && vy > 60) || (side == 1 && vy < -60) || (side == 2 && vx > 60) ||
                                     (side == 3 && vx < -60);
                 if (inward || attempt == 9)

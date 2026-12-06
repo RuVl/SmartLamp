@@ -14,6 +14,7 @@
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -75,8 +76,8 @@ namespace
                 b.x = int16_t(random16(kSide));
                 b.y = int16_t(random16(kSide));
                 const uint8_t a = random8();
-                b.vx = int16_t((int32_t(cos8(a)) - 128) * 8);
-                b.vy = int16_t((int32_t(sin8(a)) - 128) * 8);
+                b.vx = int16_t((int32_t(core::icos8(a)) - 128) * 8);
+                b.vy = int16_t((int32_t(core::isin8(a)) - 128) * 8);
             }
             hawk_ = Bird{0, 0, 300, 200};
             fresh_ = true;

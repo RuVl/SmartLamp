@@ -16,6 +16,7 @@
 #include <FastLED.h>
 
 #include "Fixed.h"
+#include "Trig.h"
 
 namespace core
 {
@@ -52,7 +53,7 @@ namespace core
     // them raw stops 0.4 % short of its ends. These are rescaled to reach them.
 
     // FastLED's sin16 scaled to a true +-32767 peak.
-    inline int32_t sinFull(uint16_t phase) { return (int32_t(sin16(phase)) * 32892) >> 15; }
+    inline int32_t sinFull(uint16_t phase) { return (int32_t(isin16(phase)) * 32892) >> 15; }
 
     // Sine, 0..65535, starting at the middle and rising.
     inline uint16_t wave16(uint16_t phase)

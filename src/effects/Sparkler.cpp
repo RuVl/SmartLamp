@@ -14,6 +14,7 @@
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -181,8 +182,8 @@ namespace
                     // as rays and not as a ball of dots.
                     const uint8_t a = random8();
                     const int32_t v = random8(12, 20) * 2; // Q8 px/s / 128
-                    s.vx = int16_t((int32_t(cos8(a)) - 128) * v);
-                    s.vy = int16_t((int32_t(sin8(a)) - 128) * v + 3 * 256);
+                    s.vx = int16_t((int32_t(core::icos8(a)) - 128) * v);
+                    s.vy = int16_t((int32_t(core::isin8(a)) - 128) * v + 3 * 256);
                     s.decay = random8(142, 255);
                 }
                 s.life = 255;

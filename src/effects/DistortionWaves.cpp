@@ -16,6 +16,7 @@
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -117,9 +118,9 @@ namespace
                     // Each channel's own slowly folding distortion field; the
                     // signs and offsets differ so the three never coincide.
                     const uint8_t dist[3] = {
-                        uint8_t(cos8(uint8_t(cos8(uint8_t(x8 + a)) + cos8(uint8_t(y8 - a2)) + a3)) >> 1),
-                        uint8_t(cos8(uint8_t(cos8(uint8_t(x8 - a2)) + cos8(uint8_t(y8 + a3)) + a + 32)) >> 1),
-                        uint8_t(cos8(uint8_t(cos8(uint8_t(x8 + a3)) + cos8(uint8_t(y8 - a)) + a2 + 64)) >> 1),
+                        uint8_t(core::icos8(uint8_t(core::icos8(uint8_t(x8 + a)) + core::icos8(uint8_t(y8 - a2)) + a3)) >> 1),
+                        uint8_t(core::icos8(uint8_t(core::icos8(uint8_t(x8 - a2)) + core::icos8(uint8_t(y8 + a3)) + a + 32)) >> 1),
+                        uint8_t(core::icos8(uint8_t(core::icos8(uint8_t(x8 + a3)) + core::icos8(uint8_t(y8 - a)) + a2 + 64)) >> 1),
                     };
                     uint8_t out[3];
                     for (uint8_t c = 0; c < 3; ++c)
@@ -132,7 +133,7 @@ namespace
                         // centres meet, the rings cannot all peak together
                         // and wash out to white. Squared, so every channel
                         // has dark troughs instead of a pastel middle.
-                        const uint8_t v = cos8(uint8_t(dist[c] + ((a - d2) << 1) + c * 85));
+                        const uint8_t v = core::icos8(uint8_t(dist[c] + ((a - d2) << 1) + c * 85));
                         // Troughs pulled down to black before squaring, so
                         // a dark room is not flooded with a full-frame wash.
                         const uint16_t w = uint16_t(qsub8(v, 96)) * 8 / 5;
@@ -203,9 +204,9 @@ namespace
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
                     const uint32_t d = core::hypot32(core::q8(x) - cx, core::q8(y) - cy); // Q8
-                    const uint16_t sum = sin8(uint8_t(x * s + p1)) + sin8(uint8_t(y * s - p2)) +
-                                         sin8(uint8_t(((x + y) * s >> 1) + p3)) +
-                                         sin8(uint8_t(((d * s) >> 8) - p4));
+                    const uint16_t sum = core::isin8(uint8_t(x * s + p1)) + core::isin8(uint8_t(y * s - p2)) +
+                                         core::isin8(uint8_t(((x + y) * s >> 1) + p3)) +
+                                         core::isin8(uint8_t(((d * s) >> 8) - p4));
                     // The sum of four sines bunches up around the middle.
                     // Doubling it and folding the overflow back (a triangle)
                     // spreads it over the whole palette with no seam, for

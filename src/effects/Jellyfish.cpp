@@ -8,6 +8,7 @@
 #include "core/Fixed.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -112,7 +113,7 @@ namespace
         // slow release. Jellies swim by snapping shut and drifting open.
         static uint8_t contraction(uint16_t p)
         {
-            if (p < 16384) return uint8_t(sin16(uint16_t(p)) >> 7); // 0 -> 255 over a quarter turn
+            if (p < 16384) return uint8_t(core::isin16(uint16_t(p)) >> 7); // 0 -> 255 over a quarter turn
             const uint32_t t = uint32_t(p - 16384) * 255 / 49152; // 0..255 through the release
             return ease8InOutQuad(uint8_t(255 - t));
         }
@@ -147,8 +148,8 @@ namespace
             if (p < 16384)
             {
                 const float push = 9.0f * float(c) / 255.0f * s;
-                j.vx += push * float(cos16(j.heading)) / 32767.0f;
-                j.vy += push * float(sin16(j.heading)) / 32767.0f;
+                j.vx += push * float(core::icos16(j.heading)) / 32767.0f;
+                j.vy += push * float(core::isin16(j.heading)) / 32767.0f;
             }
             // Water drag, and a slow sink when relaxed.
             const float drag = 1.0f - 1.6f * s;
@@ -311,7 +312,7 @@ namespace
                     s[1] = 16 * 256;
                     s[0] = int16_t(random16(16 * 256));
                 }
-                const core::Q8 x = s[0] + ((int32_t(sin8(uint8_t((drift_ >> 6) + i * 40))) - 128) >> 1);
+                const core::Q8 x = s[0] + ((int32_t(core::isin8(uint8_t((drift_ >> 6) + i * 40))) - 128) >> 1);
                 core::pointWu(f, x, s[1], CRGB(14, 16, 20), core::Blend::Add);
             }
         }
