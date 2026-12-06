@@ -361,4 +361,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Puzzle, "Головоломка", Patterns)
+REGISTER_EFFECT(Puzzle, "Головоломка", Geometry)
