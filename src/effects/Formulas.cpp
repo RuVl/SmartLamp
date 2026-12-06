@@ -10,6 +10,7 @@
 #include "core/Osc.h"
 #include "core/Polar.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -19,7 +20,7 @@ namespace
     constexpr uint16_t kRadPerPx = 652; // one radian per pixel of polar radius (16 per px): 10430 / 16
 
     // sin in -256..256 of a 16-bit angle (65536 = one turn).
-    int16_t s(uint16_t a) { return int16_t(sin16(a) >> 7); }
+    int16_t s(uint16_t a) { return int16_t(core::isin16(a) >> 7); }
 
     int16_t clampV(int32_t v) { return int16_t(v > 256 ? 256 : (v < -256 ? -256 : v)); }
 
@@ -155,9 +156,12 @@ namespace
                 return s(uint16_t(core::polarAngle(x, y) * 256 + core::polarRadius(x, y) * kRadPerPx - 3 * p));
             default:
             {
-                // Twinkle: every pixel its own phase and pace.
+                // Twinkle: every pixel its own phase and pace, sparkles of
+                // the + colour over a faint - ground (both at full swing
+                // read as static noise).
                 const uint8_t h = hash8(uint16_t(y * 16 + x));
-                return s(uint16_t(h * 256 + p * (1 + (h & 3))));
+                const int16_t v = s(uint16_t(h * 256 + p * (1 + (h & 3))));
+                return int16_t(v > 0 ? v : v / 6);
             }
             }
         }
