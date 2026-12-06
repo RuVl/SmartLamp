@@ -288,6 +288,11 @@ def page_model(root):
     if search:
         cap = int(re.search(r"char\s+%s\[(\d+)\]" % search.group(2), webui).group(1)) - 1
         carousel_bytes += 48 + B(search.group(1)) + cap
+    # Their group at the bottom of the page: { type:group content:[ ] } is 7 B of
+    # BSON (one byte per bracket, key and code), a title adds a string.
+    block = re.search(r'sets::Group group\(b(?:, "([^"]+)")?\);\s*if \(b\.Input\(kIdSearch', webui)
+    if block:
+        carousel_bytes += 7 + (2 + B(block.group(1)) if block.group(1) else 0)
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)

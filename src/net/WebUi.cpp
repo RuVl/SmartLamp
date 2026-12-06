@@ -216,21 +216,6 @@ namespace net::web
             const core::EffectInfo* current = lamp.selectedEffect();
             if (current == nullptr) return;
 
-            // Part of a name, any case; the next match after the current
-            // effect, so the same query again walks through all of them.
-            if (b.Input(kIdSearch, F("Поиск"), g_query))
-            {
-                const core::EffectInfo* found = core::findEffect(g_query, current);
-                if (found != nullptr)
-                {
-                    lamp.selectEffect(found);
-                    current = found;
-                }
-                else
-                {
-                    g_searchMissed = true;
-                }
-            }
             const core::Category category = current->category();
             const bool building = b.build.isBuild();
 
@@ -271,6 +256,28 @@ namespace net::web
             // tick() reloads the panel once Lamp reports the activation.
             if (b.Select(kIdEffect, F("Эффект"), options, &g_uiEffect))
                 lamp.selectEffect(core::Registry::at(category, g_uiEffect));
+        }
+
+        // At the bottom of the lamp's page, under the effect's parameters: the
+        // owner reaches for them less often than for the effect itself.
+        void buildSearchAndCarousel(sets::Builder& b)
+        {
+            app::Lamp& lamp = app::lamp();
+            const core::EffectInfo* current = lamp.selectedEffect();
+            if (current == nullptr) return;
+            // A block of its own, untitled: a title is ~30 B of every page
+            // build, and d1_mini_mem has none to spare (tools/memory_budget.py).
+            sets::Group group(b);
+
+            // Part of a name, any case; the next match after the current
+            // effect, so the same query again walks through all of them.
+            if (b.Input(kIdSearch, F("Поиск"), g_query))
+            {
+                const core::EffectInfo* found = core::findEffect(g_query, current);
+                // The page is rebuilt once the found effect is up.
+                if (found != nullptr) lamp.selectEffect(found);
+                else g_searchMissed = true;
+            }
 
             // The interval is the lamp's; the mark below is the shown effect's,
             // as of the page build (Settings has no database entry to bind it to:
@@ -305,6 +312,8 @@ namespace net::web
                 lamp.forEachParam([&](core::Param& p) { paramWidget(b, hal::paramKey(effect, p.key()), p); });
                 memlog::sampleStack();
             }
+
+            buildSearchAndCarousel(b);
         }
 
         void buildWifiMenu(sets::Builder& b)
