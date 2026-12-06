@@ -78,7 +78,10 @@ namespace
     struct Seasons final : core::Effect
     {
         PARAM(mode, "Время года", core::Select{FSTR("По дате;Круглый год;Зима;Весна;Лето;Осень"), 0});
-        PARAM(year, "Скорость года", 1, 100, 40);
+        // Only a year that runs on its own uses it: «Круглый год», or «По
+        // дате» before the clock is set. With the date, the real year sets
+        // the season; the label says so rather than leave a dead slider.
+        PARAM(year, "Скорость года (без даты)", 1, 100, 40);
         PARAM(reseed, "Новое дерево", core::Button{});
         PARAM(wind, "Ветер", core::Joystick{core::Joystick::Spring});
 
