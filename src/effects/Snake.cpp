@@ -15,6 +15,7 @@
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -108,10 +109,18 @@ namespace
 
         static constexpr uint16_t kWaveMs = 3500;
         static constexpr uint16_t kBurstMs = 2500;
-        static constexpr uint8_t kStartLength = 5;
-        // Two cells per apple: one is the classic, but then filling the
-        // matrix takes half an hour and the finale is never seen.
-        static constexpr uint8_t kGrowth = 2;
+        // A snake long enough to light the lamp from the first second.
+        static constexpr uint8_t kStartLength = 12;
+        // Cells per apple: one is the classic, but then filling the matrix
+        // takes half an hour and the finale is never seen. Four, and two in
+        // the endgame where every apple is a long tour: a game at the
+        // default speed is ~7 minutes.
+        [[nodiscard]] uint8_t growth() const { return len_ < 224 ? 4 : 2; }
+        // The background noise lives on a 9x9 grid of 2-px cells, refreshed
+        // every few frames and stretched over the matrix: it drifts at half
+        // a noise cell a second, nobody sees it update in steps.
+        static constexpr uint8_t kGrid = kW / 2 + 1;
+        static constexpr uint8_t kFieldEvery = 4;
 
         [[nodiscard]] bool occupied(uint8_t c) const { return (occ_[c >> 3] >> (c & 7)) & 1; }
         void occupy(uint8_t c) { occ_[c >> 3] |= uint8_t(1 << (c & 7)); }
@@ -202,7 +211,7 @@ namespace
         {
             const uint8_t n = next_;
             const bool eat = n == apple_;
-            if (eat) grow_ = uint8_t(grow_ + kGrowth);
+            if (eat) grow_ = uint8_t(grow_ + growth());
 
             // The tail leaves first: moving into the cell it is leaving is legal.
             if (grow_ > 0) --grow_;
@@ -215,6 +224,15 @@ namespace
             body_[head_] = n;
             occupy(n);
             ++len_;
+            // Never grow more than the free stretch between head and tail
+            // can absorb: while growing the tail stands still, and an apple
+            // eaten close behind the tail would otherwise run the head into
+            // it. Rare, and the snake just grows a little less.
+            if (eat && len_ < kCells)
+            {
+                const uint8_t room = ahead(head(), tail());
+                if (grow_ >= room) grow_ = uint8_t(room > 0 ? room - 1 : 0);
+            }
 
             if (len_ >= kCells)
             {
@@ -233,26 +251,46 @@ namespace
             // board reads as a place, and a young snake does not leave the
             // lamp dark.
             const uint16_t z = field_.advance(dtMs, 2); // half a noise cell a second
+            if (fieldTick_-- == 0)
+            {
+                fieldTick_ = kFieldEvery - 1;
+                for (uint8_t gy = 0; gy < kGrid; ++gy)
+                    for (uint8_t gx = 0; gx < kGrid; ++gx)
+                        glow_[gy * kGrid + gx] = uint8_t(12 + (inoise8(gx * 80, gy * 80, z) >> 3)); // 12..43
+            }
             for (uint8_t y = 0; y < kH; ++y)
+            {
+                const uint8_t* row = &glow_[(y >> 1) * kGrid];
                 for (uint8_t x = 0; x < kW; ++x)
-                    f.at(x, y) = p(uint8_t(hue + 128 + (x + y) * 3), uint8_t(5 + (inoise8(x * 40, y * 40, z) >> 4)));
+                {
+                    const uint8_t* g = row + (x >> 1);
+                    // Bilinear on a 2-px cell: odd pixels are midpoints, the
+                    // mean of two or four grid points.
+                    const uint8_t ox = x & 1;
+                    const uint8_t oy = y & 1;
+                    const uint16_t v = uint16_t(g[0] + (ox ? g[1] : 0) + (oy ? g[kGrid] : 0) + (ox & oy ? g[kGrid + 1] : 0));
+                    const auto b = uint8_t(v >> (ox + oy));
+                    f.at(x, y) = p(uint8_t(hue + 128 + (x + y) * 3), b);
+                }
+            }
             // Progress through the current move, 0..255: the next cell fades
             // in and the tail fades out, so a slow snake glides, not hops.
             const auto t = uint8_t((uint32_t(acc_) * 255) / stepMs_);
             const bool tailLeaves = grow_ == 0 && next_ != apple_;
 
-            // The apple pulses, about once a second.
             // The apple pulses between red and white, about once a second:
             // whatever the palette, it never looks like a piece of the body.
             const uint8_t pulse = core::wave8(applePulse_.advance(dtMs, 900));
             f.at(cellX(apple_), cellY(apple_)) = blend(CRGB(255, 20, 10), CRGB(255, 220, 200), pulse);
 
+            // Q8 of 255 / (len - 1), once a frame rather than a division per cell.
+            const uint32_t perCell = (uint32_t(255) << 8) / (len_ > 1 ? len_ - 1 : 1);
             for (uint16_t i = 0; i < len_; ++i)
             {
                 const uint8_t c = body_[uint8_t(head_ - i)];
                 // Head to tail through the palette, a little dimmer towards
                 // the end, so the direction of travel reads at a glance.
-                const auto along = uint8_t((i * 255) / (len_ > 1 ? len_ - 1 : 1));
+                const auto along = uint8_t((i * perCell) >> 8);
                 CRGB col = p(uint8_t(hue + scale8(along, 160)), uint8_t(255 - scale8(along, 140)));
                 if (i == len_ - 1 && tailLeaves && len_ > 1) col.nscale8(uint8_t(255 - t));
                 if (i == 0) col = blend(col, CRGB::White, 70);
@@ -274,7 +312,7 @@ namespace
             {
                 const uint8_t c = body_[uint8_t(head_ - i)];
                 const auto phase = uint8_t(i * 3 - shift);
-                f.at(cellX(c), cellY(c)) = CHSV(uint8_t(hue + i * 2 - shift), 230, uint8_t(150 + scale8(sin8(phase), 105)));
+                f.at(cellX(c), cellY(c)) = CHSV(uint8_t(hue + i * 2 - shift), 230, uint8_t(150 + scale8(core::isin8(phase), 105)));
             }
         }
 
@@ -285,7 +323,7 @@ namespace
             for (uint16_t i = 0; i < kCells; ++i)
             {
                 f[i] = CHSV(random8(), 200, 255);
-                body_[i] = uint8_t(4 + random8(10));
+                body_[i] = uint8_t(2 + random8(6));
             }
             stage_ = Stage::Burst;
             timer_ = 0;
@@ -301,6 +339,8 @@ namespace
         core::Phase hue_;
         core::Phase applePulse_;
         core::Phase field_;
+        uint8_t glow_[kGrid * kGrid] = {};
+        uint8_t fieldTick_ = 0;
         uint16_t len_ = 0;
         uint16_t acc_ = 0;
         uint16_t stepMs_ = 100;
