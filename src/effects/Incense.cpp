@@ -5,8 +5,8 @@
 //
 // Smoke is particles advected by curl noise - the curl of a noise field is
 // divergence-free, so the particles swirl like a fluid instead of jittering.
-// Each is a faint additive Wu dot on a slowly fading frame, so their trails
-// merge into ribbons. Own implementation.
+// Each is a Wu dot on a slowly fading frame, so their trails merge into
+// ribbons. Own implementation.
 
 #include <FastLED.h>
 
@@ -51,7 +51,7 @@ namespace
 
             // Trails: fade a little, then add this frame's particles. Ink
             // lingers longer in water than smoke in air.
-            f.fade(core::dtFade(dtMs, ink ? 6 : 12));
+            f.fade(core::dtFade(dtMs, ink ? 6 : 8));
             // A touch of blur softens the ribbons into wisps and clouds.
             core::blur2d(f, ink ? 12 : 16);
             if (ink)
@@ -79,7 +79,14 @@ namespace
             turbSeen_ = t;
             rateSeen_ = r;
             turbAmp_ = uint16_t(51 + (461 * (t - 1)) / 99); // x256: 0.2 .. 2
-            emitRate_ = uint16_t(core::sliderMapF(r, 5.0f, 40.0f) * 256.0f);
+            // "Густота" is what the eye sees as thicker smoke: more particles
+            // (3..11 a second - 11 fills the pool for their 4.4 s life), a
+            // wider thread and brighter wisps. Past the pool, more particles
+            // would add nothing under Max.
+            emitRate_ = uint16_t(core::sliderMapF(r, 3.0f, 11.0f) * 256.0f);
+            spread_ = uint8_t(16 + (112 * (r - 1)) / 99); // half width at the tip, Q8 px: 0.06 .. 0.5
+            smokeBri_ = uint8_t(170 + (85 * (r - 1)) / 99);
+            dropEvery_ = uint16_t(core::sliderMapF(r, 4000.0f, 600.0f));
         }
 
         Particle* freeSlot()
@@ -97,7 +104,7 @@ namespace
                 emitAcc_ -= 256000;
                 Particle* p = freeSlot();
                 if (p == nullptr) break;
-                p->x = int16_t(core::q8(kStickX) + int16_t(random8(40)) - 20);
+                p->x = int16_t(core::q8(kStickX) + int16_t(random8(uint8_t(spread_ * 2))) - spread_);
                 p->y = int16_t(core::q8(kTipY) + 64);
                 p->vx = 0;
                 p->vy = 0;
@@ -107,15 +114,15 @@ namespace
         }
 
         // A drop every 4..0.6 s by "Густота": a burst of particles at
-        // a random place along the top, thrown down and spreading.
+        // a random place along the top, thrown down and spreading. Drops
+        // vary around "Оттенок" so that neighbours differ.
         void dropInk(uint16_t dtMs)
         {
             dropClock_ += dtMs;
-            const uint16_t every = uint16_t(core::sliderMapF(int16_t(rate), 4000.0f, 600.0f));
-            if (dropClock_ < every) return;
+            if (dropClock_ < dropEvery_) return;
             dropClock_ = 0;
             const auto x0 = int16_t(core::q8(3) + random16(uint16_t(core::q8(10))));
-            dropHue_ = uint8_t(dropHue_ + 40 + random8(40));
+            dropHue_ = uint8_t(uint8_t(hue) + random8(80) - 40);
             for (uint8_t i = 0; i < 20; ++i)
             {
                 Particle* p = freeSlot();
@@ -178,11 +185,12 @@ namespace
                 if (p.x < -256 || p.x > int16_t(core::q8(w)) || p.y < -256 || p.y > int16_t(core::q8(h))) p.age = 255;
                 if (p.age == 255) continue;
 
-                // Brightness fades with age; smoke is a pale tint of the hue,
-                // ink is saturated.
-                const uint8_t life = uint8_t(255 - p.age);
-                const uint8_t bri = ink ? scale8(life, 220) : scale8(life, 200);
-                const CRGB c = CHSV(p.hue, ink ? 230 : 70, 255);
+                // Brightness falls as 1 - age^2: a particle stays bright for
+                // most of its life and goes out near the end. Smoke is a
+                // pale tint of the hue, ink is saturated.
+                const uint8_t life = uint8_t(255 - scale8(p.age, p.age));
+                const uint8_t bri = scale8(life, ink ? 220 : smokeBri_);
+                const CRGB c = CHSV(p.hue, ink ? 230 : 55, 255);
                 // Max, not Add: a slow particle redraws the same pixels every
                 // frame, and adding would burn the thread out to white. The
                 // fade behind it is what draws the ribbon.
@@ -195,17 +203,18 @@ namespace
         {
             const uint8_t n = inoise8(uint16_t(clock_ / 2), 4242);
             const uint8_t v = uint8_t(120 + scale8(n, 135));
-            // The ember lights a small warm patch of the wall around it. Max,
-            // so it sits under the smoke without piling up frame after frame.
-            for (int8_t dy = -3; dy <= 3; ++dy)
-                for (int8_t dx = -3; dx <= 3; ++dx)
+            // The ember lights a warm patch of the wall around it - the only
+            // light this effect gives a room. Max, so it sits under the smoke
+            // without piling up frame after frame.
+            for (int8_t dy = -5; dy <= 5; ++dy)
+                for (int8_t dx = -5; dx <= 5; ++dx)
                 {
                     const int8_t x = int8_t(kStickX + dx);
                     const int8_t y = int8_t(kTipY + dy);
                     if (x < 0 || y < 0 || x >= f.width() || y >= f.height()) continue;
                     const uint8_t d2 = uint8_t(dx * dx + dy * dy);
-                    if (d2 > 10) continue;
-                    const auto g = uint8_t((uint16_t(v) * 6) / (6 + d2 * 6) / 5);
+                    if (d2 > 28) continue;
+                    const auto g = uint8_t((uint16_t(v) * 16) / (8 + d2 * 4) / 5);
                     CRGB& px = f.at(uint8_t(x), uint8_t(y));
                     const CRGB warm(g, uint8_t(g / 3), uint8_t(g / 16));
                     px.r = px.r > warm.r ? px.r : warm.r;
@@ -223,10 +232,13 @@ namespace
         uint16_t dropClock_ = 0;
         uint16_t ageAcc_ = 0;
         uint16_t emitRate_ = 256;
+        uint16_t dropEvery_ = 2000;
         uint16_t turbAmp_ = 256;
         int16_t turbSeen_ = -1;
         int16_t rateSeen_ = -1;
         uint8_t dropHue_ = 0;
+        uint8_t spread_ = 20;
+        uint8_t smokeBri_ = 200;
         bool inkSeen_ = false;
     };
 }
