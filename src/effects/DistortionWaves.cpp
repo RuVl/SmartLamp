@@ -52,9 +52,9 @@ namespace
     struct DistortionWaves final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(scale, "Масштаб", 1, 100, 30);
+        PARAM(scale, "Масштаб", 1, 100, 45);
         PARAM(mode, "Вариант", core::Select{FSTR("Волны;Синусоид;Плазма"), 0});
-        PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
+        PARAM(palette, "Палитра плазмы", core::Select{core::paletteOptions(), 0});
 
         void begin(core::Frame&) override
         {
@@ -64,8 +64,12 @@ namespace
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            const float k = core::sliderMapF(speed, 0.25f, 4.0f);
-            for (uint8_t i = 0; i < kPhases; ++i) ph_[i].advance(dtMs, int32_t(float(CORE_READ_BYTE(&kRate[i])) * k));
+            if (dtMs > 1000) dtMs = 1000; // keeps the float steps below in range
+            // mHz -> 2^32 units of a cycle per ms, in float: rounding the slow
+            // rates to whole millihertz would make the bottom of the slider
+            // move in steps.
+            const float k = core::sliderMapF(speed, 0.25f, 4.0f) * 4294.967296f * float(dtMs);
+            for (uint8_t i = 0; i < kPhases; ++i) ph_[i].acc += uint32_t(float(CORE_READ_BYTE(&kRate[i])) * k);
 
             switch (uint8_t(mode))
             {
@@ -86,8 +90,9 @@ namespace
         {
             // Ring density: squared distance turns into phase, so rings crowd
             // together outwards - the "zone plate" that makes this effect.
-            // s is Q4 pixels-per-pixel, 0.75..10.
-            const auto s = int32_t(core::sliderMapF(scale, 12.0f, 160.0f));
+            // s is Q4 pixels-per-pixel, 2.5..9.4: below ~2.5 the rings are
+            // wider than the lamp and the term vanishes, above it is noise.
+            const auto s = int32_t(core::sliderMapF(scale, 40.0f, 150.0f));
             const auto a = uint8_t(ph_[kA].get() >> 8);
             const auto a2 = uint8_t(ph_[kA2].get() >> 8);
             const auto a3 = uint8_t(ph_[kA3].get() >> 8);
@@ -128,7 +133,11 @@ namespace
                         // and wash out to white. Squared, so every channel
                         // has dark troughs instead of a pastel middle.
                         const uint8_t v = cos8(uint8_t(dist[c] + ((a - d2) << 1) + c * 85));
-                        out[c] = scale8(v, v);
+                        // Troughs pulled down to black before squaring, so
+                        // a dark room is not flooded with a full-frame wash.
+                        const uint16_t w = uint16_t(qsub8(v, 96)) * 8 / 5;
+                        const auto w8 = uint8_t(w > 255 ? 255 : w);
+                        out[c] = scale8(w8, w8);
                     }
                     f.at(x, y) = CRGB(out[0], out[1], out[2]);
                 }
@@ -165,11 +174,13 @@ namespace
                     // they agree it lights, where they cancel it goes dark -
                     // the moiré that makes this variant.
                     uint8_t out[3];
-                    for (uint8_t c = 0; c < 3; ++c)
-                    {
-                        out[c] = scale8(ring[c], ring[(c + 1) % 3]);
-                    }
-                    f.at(x, y) = CRGB(out[0], out[1], out[2]);
+                    for (uint8_t c = 0; c < 3; ++c) out[c] = scale8(ring[c], ring[(c + 1) % 3]);
+                    // Where all three peak together the sum is white; take
+                    // the common part out so only the colours of the moiré
+                    // remain.
+                    uint8_t m = out[0] < out[1] ? out[0] : out[1];
+                    if (out[2] < m) m = out[2];
+                    f.at(x, y) = CRGB(qsub8(out[0], m), qsub8(out[1], m), qsub8(out[2], m));
                 }
         }
 
