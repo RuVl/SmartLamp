@@ -4,14 +4,6 @@ namespace core
 {
     namespace
     {
-        // Function-local static: the list exists before the first registrar runs,
-        // whatever order the translation units are initialised in.
-        EffectInfo*& listHead()
-        {
-            static EffectInfo* head = nullptr;
-            return head;
-        }
-
         // Catalogue order: category first, then name.
         bool before(const EffectInfo& a, const EffectInfo& b)
         {
@@ -39,30 +31,45 @@ namespace core
         return FSTR("?");
     }
 
-    EffectInfo::EffectInfo(const EffectDesc& desc) noexcept : desc_(&desc)
+    // Zero-initialised, so it is ready before the first REGISTER_EFFECT
+    // constructor runs, whatever order the translation units start in.
+    EffectInfo Registry::table_[kEffectCapacity];
+    uint16_t Registry::count_ = 0;
+    bool Registry::overflow_ = false;
+
+    const EffectInfo* EffectInfo::next() const
     {
-        Registry::add(*this);
+        const EffectInfo* n = this + 1;
+        return n < Registry::table_ + Registry::count_ ? n : nullptr;
     }
 
-    void Registry::add(EffectInfo& info) noexcept
+    void Registry::add(const EffectDesc& desc) noexcept
     {
+        if (count_ >= kEffectCapacity)
+        {
+            overflow_ = true;
+            return;
+        }
         // Sorted insert, so the order does not depend on which object file the
         // linker happened to put first. A handful of comparisons per effect at
         // startup.
-        EffectInfo** slot = &listHead();
-        while (*slot != nullptr && !before(info, **slot)) slot = &(*slot)->next_;
-        info.next_ = *slot;
-        *slot = &info;
+        EffectInfo e;
+        e.desc_ = &desc;
+        uint16_t i = count_;
+        while (i > 0 && before(e, table_[i - 1]))
+        {
+            table_[i].desc_ = table_[i - 1].desc_;
+            --i;
+        }
+        table_[i].desc_ = &desc;
+        ++count_;
     }
 
-    const EffectInfo* Registry::head() { return listHead(); }
+    bool Registry::overflowed() { return overflow_; }
 
-    uint16_t Registry::count()
-    {
-        uint16_t n = 0;
-        for (const EffectInfo* e = head(); e != nullptr; e = e->next()) ++n;
-        return n;
-    }
+    const EffectInfo* Registry::head() { return count_ > 0 ? &table_[0] : nullptr; }
+
+    uint16_t Registry::count() { return count_; }
 
     const EffectInfo* Registry::find(const char* name)
     {
@@ -79,12 +86,7 @@ namespace core
         return nullptr;
     }
 
-    const EffectInfo* Registry::at(uint16_t index)
-    {
-        for (const EffectInfo* e = head(); e != nullptr; e = e->next())
-            if (index-- == 0) return e;
-        return nullptr;
-    }
+    const EffectInfo* Registry::at(uint16_t index) { return index < count_ ? &table_[index] : nullptr; }
 
     const EffectInfo* Registry::fallback()
     {

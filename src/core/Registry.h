@@ -10,7 +10,7 @@
 // never touches the heap. An effect too large for the arena fails to compile
 // instead of failing in the field.
 //
-// What an effect costs in RAM is one 8-byte list node. Its name, category,
+// What an effect costs in RAM is one 4-byte table slot. Its name, category,
 // size and constructor are a descriptor in flash (CORE_PROGMEM), and its
 // parameters exist only while it is the active effect - so the catalogue can
 // grow by dozens of effects without taking heap from the network stack.
@@ -78,13 +78,12 @@ namespace core
         return *static_cast<const volatile T*>(&field);
     }
 
-    // A registry entry: the RAM list node pointing at the flash descriptor.
+    // A registry entry: one slot of the registry's sorted table, pointing at
+    // the flash descriptor. The table is filled by REGISTER_EFFECT before
+    // main() and never changes after, so a pointer to an entry stays valid.
     class EffectInfo
     {
     public:
-        // Links itself into the registry. Only REGISTER_EFFECT makes these.
-        explicit EffectInfo(const EffectDesc& desc) noexcept;
-
         EffectInfo(const EffectInfo&) = delete;
         EffectInfo& operator=(const EffectInfo&) = delete;
 
@@ -94,19 +93,35 @@ namespace core
         [[nodiscard]] uint16_t size() const { return uint16_t(flashRead(desc_->size)); }
         Effect* construct(void* storage) const { return flashRead(desc_->construct)(storage); }
 
-        [[nodiscard]] const EffectInfo* next() const { return next_; }
+        // The following entry in catalogue order; nullptr after the last.
+        [[nodiscard]] const EffectInfo* next() const;
 
     private:
-        const EffectDesc* desc_;
-        EffectInfo* next_ = nullptr;
+        constexpr EffectInfo() = default;
+
+        const EffectDesc* desc_ = nullptr;
 
         friend class Registry;
     };
 
+    // How many effects the table holds. A fixed table of 4-byte slots instead
+    // of an 8-byte list node in every effect: with ~75 effects that is ~250 B
+    // more heap. tools/memory_budget.py fails the build when the catalogue
+    // outgrows it - raise it then.
+#ifndef EFFECT_CAPACITY
+#define EFFECT_CAPACITY 88
+#endif
+    constexpr uint16_t kEffectCapacity = EFFECT_CAPACITY;
+
     class Registry
     {
     public:
-        static void add(EffectInfo& info) noexcept;
+        // Sorted insert of one descriptor. Only REGISTER_EFFECT calls it.
+        static void add(const EffectDesc& desc) noexcept;
+
+        // True if an effect did not fit into kEffectCapacity (it is then
+        // missing from the catalogue; the host tests check this).
+        static bool overflowed();
 
         // In catalogue order: by category, then by name.
         static const EffectInfo* head();
@@ -143,6 +158,13 @@ namespace core
 
         // Category by its display name. False if there is no such category.
         static bool categoryByName(const char* name, Category& out);
+
+    private:
+        static EffectInfo table_[kEffectCapacity];
+        static uint16_t count_;
+        static bool overflow_;
+
+        friend class EffectInfo;
     };
 }
 
@@ -151,7 +173,7 @@ namespace core
 //
 //     REGISTER_EFFECT(Fire, "Огонь", Nature)
 //
-// The name and the descriptor go to flash; only the 8-byte list node is in RAM.
+// The name and the descriptor go to flash; RAM holds one 4-byte table slot.
 // The descriptor is constexpr, so it is laid down by the compiler and nothing
 // ever writes to it at run time (a write to flash would fault).
 #define REGISTER_EFFECT(Type, DisplayName, CategoryName)                         \
@@ -164,4 +186,6 @@ namespace core
     static constexpr ::core::EffectDesc desc_##Type CORE_PROGMEM = {             \
         name_##Type, ::core::fnv1a(DisplayName), &construct_##Type,              \
         uint32_t(::core::Category::CategoryName), uint32_t(sizeof(Type))};       \
-    static ::core::EffectInfo info_##Type{desc_##Type};
+    __attribute__((constructor)) static void register_##Type() {                 \
+        ::core::Registry::add(desc_##Type);                                      \
+    }

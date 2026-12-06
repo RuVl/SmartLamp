@@ -345,6 +345,12 @@ def check(source, target, env):
     for name, (copies, size) in sorted(dram_duplicates(env, elf).items()):
         print("  ! %s is in DRAM %d times (%d B): a static table in a header - call it through one "
               ".cpp (see core/Trig.h)" % (name, copies, size))
+    reg_h = open(os.path.join(root, "src", "core", "Registry.h"), encoding="utf-8").read()
+    capacity = int(defs.get("EFFECT_CAPACITY") or re.search(r"#define EFFECT_CAPACITY (\d+)", reg_h).group(1))
+    if n_effects > capacity:
+        print("  !! %d effects, the registry table holds %d (EFFECT_CAPACITY in core/Registry.h): "
+              "the rest would be missing from the lamp - raise it" % (n_effects, capacity))
+        failed = True
     if "two_over_pi" in dram_names(env, elf):
         print("  ! newlib's float trig tables (two_over_pi, npio2_hw, PIo2) are in DRAM, ~1 KB: something "
               "calls sinf/cosf/sin/cos - use core/Trig.h or a polynomial")

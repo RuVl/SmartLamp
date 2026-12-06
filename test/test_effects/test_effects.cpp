@@ -138,6 +138,8 @@ namespace {
             TEST_ASSERT_EQUAL(int(c), int(back));
         }
         TEST_ASSERT_EQUAL_UINT16(Registry::count(), total);
+        // Every effect fitted into the fixed registry table.
+        TEST_ASSERT_FALSE(Registry::overflowed());
 
         Category none{};
         TEST_ASSERT_FALSE(Registry::categoryByName("Нет такой", none));
