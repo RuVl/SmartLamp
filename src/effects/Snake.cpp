@@ -6,16 +6,27 @@
 // cell. A snake that only moves forward along it can never bite itself; one
 // that takes shortcuts stays safe as long as each shortcut lands in the free
 // stretch ahead of its head and short of its tail (John Tapsell's rule).
+//
+// The lamp is a cylinder: column 15 and column 0 are neighbours, the cycle
+// runs round the lamp (see orderOf) and the snake crawls and cuts corners
+// across the joint like anywhere else.
 // Own implementation.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
+
+// Plays whole games without drawing and checks every move: to a neighbour
+// (round the joint included), never into the body, and every game ends with
+// the matrix full. Returns the number of failures; `crossings` counts moves
+// across the joint. For the host tests (test/test_snake).
+int snakeSelfTest(uint16_t games, uint32_t& crossings);
 
 namespace
 {
@@ -31,12 +42,15 @@ namespace
     constexpr uint8_t cellX(uint8_t c) { return uint8_t(c % kW); }
     constexpr uint8_t cellY(uint8_t c) { return uint8_t(c / kW); }
 
-    // Position of a cell along the cycle: up column 0, then row by row from
-    // the top down through columns 1..15, alternating direction, ending next
-    // to where it began. A formula, so the cycle costs no RAM.
-    uint8_t orderOf(uint8_t c)
+    // Position of a cell along the cycle: up one column (the spine), then row
+    // by row from the top down through the other fifteen columns, alternating
+    // direction, ending next to where it began. The rows run from spine + 1
+    // round the lamp to spine - 1, so unless the spine stands by the joint
+    // every row crosses it; each game picks its spine. A formula, so the
+    // cycle costs no RAM.
+    uint8_t orderOf(uint8_t c, uint8_t spine)
     {
-        const uint8_t x = cellX(c);
+        const auto x = uint8_t(core::wrapX(int32_t(cellX(c)) - spine));
         const uint8_t y = cellY(c);
         if (x == 0) return y;
         const uint8_t r = uint8_t(kH - 1 - y);
@@ -44,18 +58,23 @@ namespace
         return uint8_t(kH + r * (kW - 1) + along);
     }
 
-    uint8_t cellAt(uint8_t order)
+    uint8_t cellAt(uint8_t order, uint8_t spine)
     {
-        if (order < kH) return cellOf(0, order);
+        if (order < kH) return cellOf(spine, order);
         const uint8_t k = uint8_t(order - kH);
         const uint8_t r = uint8_t(k / (kW - 1));
         const uint8_t j = uint8_t(k % (kW - 1));
         const uint8_t x = (r & 1) == 0 ? uint8_t(1 + j) : uint8_t(kW - 1 - j);
-        return cellOf(x, uint8_t(kH - 1 - r));
+        return cellOf(uint8_t(core::wrapX(x + spine)), uint8_t(kH - 1 - r));
     }
 
-    // Steps forward along the cycle from a to b.
-    uint8_t ahead(uint8_t a, uint8_t b) { return uint8_t(orderOf(b) - orderOf(a)); }
+    // Distance from column x to the front, the short way round (0..8): a
+    // gradient by it reads the same on both sides of the joint.
+    uint8_t fromFront(uint8_t x)
+    {
+        const int32_t d = core::dxWrap(int32_t(x) - kW / 2);
+        return uint8_t(d < 0 ? -d : d);
+    }
 
     struct Snake final : core::Effect
     {
@@ -105,6 +124,8 @@ namespace
         }
 
     private:
+        friend int ::snakeSelfTest(uint16_t games, uint32_t& crossings);
+
         enum class Stage : uint8_t { Play, Wave, Burst };
 
         static constexpr uint16_t kWaveMs = 3500;
@@ -116,10 +137,12 @@ namespace
         // the endgame where every apple is a long tour: a game at the
         // default speed is ~7 minutes.
         [[nodiscard]] uint8_t growth() const { return len_ < 224 ? 4 : 2; }
-        // The background noise lives on a 9x9 grid of 2-px cells, refreshed
-        // every few frames and stretched over the matrix: it drifts at half
-        // a noise cell a second, nobody sees it update in steps.
-        static constexpr uint8_t kGrid = kW / 2 + 1;
+        // The background noise lives on a grid of 2-px cells, kGridW round
+        // the lamp (the last one's right neighbour is the first) and kGridH
+        // high, refreshed every few frames and stretched over the matrix: it
+        // drifts at half a noise cell a second, nobody sees it update in steps.
+        static constexpr uint8_t kGridW = kW / 2;
+        static constexpr uint8_t kGridH = kH / 2 + 1;
         static constexpr uint8_t kFieldEvery = 4;
 
         [[nodiscard]] bool occupied(uint8_t c) const { return (occ_[c >> 3] >> (c & 7)) & 1; }
@@ -129,15 +152,20 @@ namespace
         [[nodiscard]] uint8_t head() const { return body_[head_]; }
         [[nodiscard]] uint8_t tail() const { return body_[uint8_t(head_ - (len_ - 1))]; }
 
+        // Steps forward along the cycle from a to b.
+        [[nodiscard]] uint8_t ahead(uint8_t a, uint8_t b) const { return uint8_t(orderOf(b, spine_) - orderOf(a, spine_)); }
+
         void hatch()
         {
             for (auto& b : occ_) b = 0;
+            // Never by the joint (0): then the rows would stop short of it.
+            spine_ = core::kWrapX ? uint8_t(1 + random8(kW - 1)) : 0;
             const uint8_t start = random8();
             len_ = kStartLength;
             head_ = uint8_t(kStartLength - 1);
             for (uint8_t i = 0; i < kStartLength; ++i)
             {
-                body_[i] = cellAt(uint8_t(start + i));
+                body_[i] = cellAt(uint8_t(start + i), spine_);
                 occupy(body_[i]);
             }
             grow_ = 0;
@@ -169,7 +197,7 @@ namespace
         uint8_t decide() const
         {
             const uint8_t h = head();
-            const uint8_t follow = cellAt(uint8_t(orderOf(h) + 1));
+            const uint8_t follow = cellAt(uint8_t(orderOf(h, spine_) + 1), spine_);
             if (!shortcuts.on()) return follow;
 
             // How far ahead along the cycle the head may jump: never past its
@@ -192,7 +220,8 @@ namespace
             const int8_t dy[4] = {0, 0, 1, -1};
             for (uint8_t i = 0; i < 4; ++i)
             {
-                const int16_t nx = int16_t(x + dx[i]);
+                // Round the lamp, x has no ends; only the top and bottom do.
+                const int32_t nx = core::wrapX(x + dx[i]);
                 const int16_t ny = int16_t(y + dy[i]);
                 if (nx < 0 || ny < 0 || nx >= kW || ny >= kH) continue;
                 const uint8_t n = cellOf(uint8_t(nx), uint8_t(ny));
@@ -254,23 +283,28 @@ namespace
             if (fieldTick_-- == 0)
             {
                 fieldTick_ = kFieldEvery - 1;
-                for (uint8_t gy = 0; gy < kGrid; ++gy)
-                    for (uint8_t gx = 0; gx < kGrid; ++gx)
-                        glow_[gy * kGrid + gx] = uint8_t(12 + (inoise8(gx * 80, gy * 80, z) >> 3)); // 12..43
+                // Noise on a ring, so the field closes round the lamp. Built
+                // on the stack: it is needed once every few frames.
+                core::CylNoise ring;
+                ring.setup(40);
+                for (uint8_t gx = 0; gx < kGridW; ++gx)
+                    for (uint8_t gy = 0; gy < kGridH; ++gy)
+                        glow_[gy * kGridW + gx] = uint8_t(12 + (inoise8(ring.u(2 * gx), ring.v(2 * gx), uint16_t(gy * 80 + z)) >> 3)); // 12..43
             }
             for (uint8_t y = 0; y < kH; ++y)
             {
-                const uint8_t* row = &glow_[(y >> 1) * kGrid];
+                const uint8_t* row = &glow_[(y >> 1) * kGridW];
                 for (uint8_t x = 0; x < kW; ++x)
                 {
-                    const uint8_t* g = row + (x >> 1);
+                    const uint8_t gx = x >> 1;
+                    const uint8_t gr = uint8_t((gx + 1) % kGridW);
                     // Bilinear on a 2-px cell: odd pixels are midpoints, the
                     // mean of two or four grid points.
                     const uint8_t ox = x & 1;
                     const uint8_t oy = y & 1;
-                    const uint16_t v = uint16_t(g[0] + (ox ? g[1] : 0) + (oy ? g[kGrid] : 0) + (ox & oy ? g[kGrid + 1] : 0));
+                    const uint16_t v = uint16_t(row[gx] + (ox ? row[gr] : 0) + (oy ? row[kGridW + gx] : 0) + (ox & oy ? row[kGridW + gr] : 0));
                     const auto b = uint8_t(v >> (ox + oy));
-                    f.at(x, y) = p(uint8_t(hue + 128 + (x + y) * 3), b);
+                    f.at(x, y) = p(uint8_t(hue + 128 + fromFront(x) * 6 + y * 3), b);
                 }
             }
             // Progress through the current move, 0..255: the next cell fades
@@ -339,7 +373,7 @@ namespace
         core::Phase hue_;
         core::Phase applePulse_;
         core::Phase field_;
-        uint8_t glow_[kGrid * kGrid] = {};
+        uint8_t glow_[kGridW * kGridH] = {};
         uint8_t fieldTick_ = 0;
         uint16_t len_ = 0;
         uint16_t acc_ = 0;
@@ -350,8 +384,43 @@ namespace
         uint8_t next_ = 0;
         uint8_t apple_ = 0;
         uint8_t grow_ = 0;
+        uint8_t spine_ = 0;
         Stage stage_ = Stage::Play;
     };
 }
 
 REGISTER_EFFECT(Snake, "Змейка", Simulation)
+
+#ifdef PIO_UNIT_TESTING
+int snakeSelfTest(uint16_t games, uint32_t& crossings)
+{
+    int failures = 0;
+    crossings = 0;
+    for (uint16_t g = 0; g < games; ++g)
+    {
+        Snake s;
+        // Every other game follows the cycle only; the rest cut corners.
+        s.shortcuts.set(g & 1);
+        s.hatch();
+        uint32_t moves = 0;
+        // A game without shortcuts is ~256 laps of the cycle at most.
+        while (s.stage_ == Snake::Stage::Play && moves < 200000u)
+        {
+            const uint8_t h = s.head();
+            const uint8_t n = s.next_;
+            const int32_t dx = core::dxWrap(int32_t(cellX(n)) - cellX(h));
+            const int32_t dy = int32_t(cellY(n)) - cellY(h);
+            if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) != 1) ++failures;
+            // Into the body is legal only into the tail, and only when the
+            // tail moves away this step (not growing, nothing eaten).
+            const bool tailMoves = s.grow_ == 0 && n != s.apple_;
+            if (s.occupied(n) && !(n == s.tail() && tailMoves)) ++failures;
+            if ((cellX(h) == 0 && cellX(n) == kW - 1) || (cellX(h) == kW - 1 && cellX(n) == 0)) ++crossings;
+            s.step();
+            ++moves;
+        }
+        if (s.stage_ == Snake::Stage::Play || s.len_ != kCells) ++failures;
+    }
+    return failures;
+}
+#endif

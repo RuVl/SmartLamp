@@ -6,7 +6,13 @@
 // a 5x8 letter has 1-px counters, and a strong glow fills them in. On start the letters strike one after another with the stutter of a
 // cold tube; later, now and then, one letter misbehaves: it buzzes, flickers
 // or dies for a moment. Text that fits the matrix stands still, longer text
-// creeps past.
+// creeps past. «Размер» picks the letters; «Авто» is 5x8 for a text that
+// fits and 6x10 for one that scrolls.
+//
+// The lamp is a cylinder: a still sign stands centred on the front, a
+// scrolling one runs from the joint at the back round the front and back
+// into it (core/Font clips text there), and the brick wall closes round the
+// lamp.
 
 #include <FastLED.h>
 
@@ -21,10 +27,13 @@ namespace
 {
     using core::Q8;
 
-    // Text that fits stands still in 5x8; a longer one scrolls in 6x10, whose
-    // lowercase letters are a row taller and keep their counters open.
+    // «Авто»: text that fits stands still in 5x8; a longer one scrolls in
+    // 6x10, whose lowercase letters are a row taller and keep their counters
+    // open. The tops put every font's capitals round the middle row.
     constexpr int16_t kTopSmall = 11;     // 5x8 capitals on rows 5..10
     constexpr int16_t kTopLarge = 12;     // 6x10 capitals on rows 5..11
+    constexpr int16_t kTopHuge = 14;      // 7x13B capitals on rows 4..12
+    enum Size : uint8_t { kAuto, kSmall, kMedium, kLarge };
     constexpr uint8_t kGap = 10;          // between repeats of a scrolling text
     constexpr uint16_t kStrikeMs = 260;   // one letter's ignition stutter
 
@@ -60,6 +69,7 @@ namespace
         PARAM(glitch, "Капризность", 1, 100, 30);
         PARAM(speed, "Скорость", 1, 100, 25);
         PARAM(wall, "Стена", core::Switch{true});
+        PARAM(size, "Размер", core::Select{FSTR("Авто;Мелкий;Средний;Крупный"), kAuto});
 
         void begin(core::Frame& f) override
         {
@@ -78,14 +88,7 @@ namespace
                     placeholder[i] = char(CORE_READ_BYTE(&kPlaceholder[i]));
                 s = placeholder;
             }
-            uint16_t width = core::textWidth(core::kFont5x8, s);
-            spacing_ = 1;
-            large_ = width > f.width();
-            if (large_)
-            {
-                spacing_ = 2;
-                width = core::textWidth(core::kFont6x10, s, spacing_);
-            }
+            const uint16_t width = layout(s, f.width());
 
             if (age_ < 60000) age_ = uint16_t(age_ + dtMs);
             hum_ += dtMs;
@@ -105,7 +108,8 @@ namespace
                 carry_ += uint32_t(pxPerS * 65536.0f * float(dtMs) / 1000.0f);   // 1/65536 px
                 scroll_ += carry_ >> 8;
                 carry_ &= 0xFF;
-                if (scroll_ >= period) scroll_ -= period;
+                // Modulo, not minus: a smaller size shortens the period at once.
+                if (scroll_ >= period) scroll_ %= period;
                 x0 = -Q8(scroll_);
             }
 
@@ -121,6 +125,35 @@ namespace
         }
 
     private:
+        // Picks the font and the letter gap for `s`; returns its width. A
+        // scrolling text gets 2-px gaps (the glow fills a 1-px gap in); a
+        // still one keeps them if it then still fits, else closes up to 1.
+        uint16_t layout(const char* s, uint8_t w)
+        {
+            const auto sz = uint8_t(size);
+            if (sz == kAuto)
+            {
+                font_ = &core::kFont5x8;
+                top_ = kTopSmall;
+                spacing_ = 1;
+                const uint16_t small = core::textWidth(*font_, s, spacing_);
+                if (small <= w) return small;
+                font_ = &core::kFont6x10;
+                top_ = kTopLarge;
+                spacing_ = 2;
+                return core::textWidth(*font_, s, spacing_);
+            }
+            font_ = sz == kSmall ? &core::kFont5x8 : (sz == kMedium ? &core::kFont6x10 : &core::kFont7x13B);
+            top_ = sz == kSmall ? kTopSmall : (sz == kMedium ? kTopLarge : kTopHuge);
+            spacing_ = 2;
+            const uint16_t loose = core::textWidth(*font_, s, spacing_);
+            if (loose <= w) return loose;
+            const uint16_t tight = core::textWidth(*font_, s, 1);
+            if (tight > w) return loose;
+            spacing_ = 1;
+            return tight;
+        }
+
         void restart()
         {
             age_ = 0;
@@ -149,7 +182,7 @@ namespace
                 for (uint32_t cp = core::utf8Next(p); cp != 0; cp = core::utf8Next(p), ++letter)
                 {
                     const uint8_t g = core::glyphOf(cp);
-                    const core::Font& font = large_ ? core::kFont6x10 : core::kFont5x8;
+                    const core::Font& font = *font_;
                     const uint8_t w = core::glyphWidth(font, g);
                     if (g == core::kGlyphSpace) ++word;
                     if (gx + core::q8(w) > 0 && gx < core::q8(f.width()))
@@ -161,7 +194,7 @@ namespace
                             CRGB c = (word & 1) ? c2 : c1;
                             if (cores) c = blend(c, CRGB::White, 170);
                             c.nscale8_video(lv);
-                            core::drawGlyph(f, font, g, gx, large_ ? kTopLarge : kTopSmall, c, 1, core::Blend::Add);
+                            core::drawGlyph(f, font, g, gx, top_, c, 1, core::Blend::Add);
                         }
                     }
                     gx += core::q8(w + spacing_);
@@ -244,7 +277,9 @@ namespace
                         px += CRGB(3, 2, 2);
                         continue;
                     }
-                    const uint8_t brick = uint8_t((x + course * 4) / 8 + course * 5);
+                    // Two bricks a course round the lamp: the one across the
+                    // joint is one brick, in one shade.
+                    const uint8_t brick = uint8_t(((x + course * 4) % 16) / 8 + course * 5);
                     const uint8_t shade = uint8_t(14 + hash8(brick) % 10);
                     px += CRGB(shade, uint8_t(shade * 2 / 5), uint8_t(shade / 4));
                 }
@@ -259,8 +294,9 @@ namespace
         uint16_t badAge_ = 0;
         uint8_t bad_ = 0xFF;    // the misbehaving letter, 0xFF for none
         uint8_t badKind_ = 0;
+        const core::Font* font_ = &core::kFont5x8;
+        int16_t top_ = kTopSmall;
         uint8_t spacing_ = 1;
-        bool large_ = false;
         uint32_t visible_ = 0;  // letters on screen in the last frame, a bit each
     };
 }
