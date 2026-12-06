@@ -12,6 +12,7 @@
 #include "core/Osc.h"
 #include "core/Polar.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -72,7 +73,7 @@ namespace
             scaleSeen_ = sc;
             // Turns of the hue wheel per second, x1000: one turn in ~50 s at
             // 1, ~14 s at the default 30, under a second at 100.
-            rate_ = int32_t(core::sliderMapF(sp, 20.0f, 1500.0f) + 0.5f);
+            rate_ = int32_t(core::sliderMapF(sp, 20.0f, 600.0f) + 0.5f);
             // Hue across the 16 pixels: a sixth of the wheel at 1, the whole
             // wheel twice at 100; ~3/8 of it at the default 40.
             const uint16_t across = core::sliderMap(sc, 40, 512);
@@ -87,7 +88,10 @@ namespace
         // own parameters wander, so the pattern never repeats exactly.
         void pride(core::Frame& f, uint16_t dtMs)
         {
-            const auto t = uint16_t((uint32_t(dtMs) * prideTime_) >> 8);
+            // Keep the fraction: dropping it loses ~11 % of the time at speed 30.
+            const uint32_t scaled = uint32_t(dtMs) * prideTime_ + prideCarry_;
+            const auto t = uint16_t(scaled >> 8);
+            prideCarry_ = uint8_t(scaled);
             // The original's beatsin88(bpm88, lo, hi), BPM/256 as millihertz.
             const auto osc = [&](core::Phase& p, int32_t milliHz, uint16_t lo, uint16_t hi) {
                 const uint16_t w = core::wave16(p.advance(t, milliHz));
@@ -111,7 +115,7 @@ namespace
             {
                 hue = uint16_t(hue + hueInc);
                 theta = uint16_t(theta + thetaInc);
-                const uint16_t b16 = uint16_t(sin16(theta) + 32768);
+                const uint16_t b16 = uint16_t(core::isin16(theta) + 32768);
                 const uint16_t bri16 = uint16_t((uint32_t(b16) * b16) >> 16);
                 const auto bri8 = uint8_t(((uint32_t(bri16) * depth) >> 16) + (255 - depth));
                 c = CHSV(uint8_t(hue >> 8), sat8, bri8);
@@ -141,6 +145,7 @@ namespace
         uint16_t pseudo_ = 0;
         uint16_t hue16_ = 0;
         uint16_t prideTime_ = 256; // Pride's time scale, Q8
+        uint8_t prideCarry_ = 0;
         uint16_t prideSpace_ = 256; // and its spatial scale
     };
 }
