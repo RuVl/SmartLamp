@@ -21,9 +21,9 @@ namespace
 {
     enum Texture : uint8_t
     {
-        kChecker,
         kRings,
-        kSpiral,
+        kChecker,
+        kBricks,
     };
 
     // Texture v units per ring: 16 rings per wrap of a uint16_t.
@@ -38,21 +38,16 @@ namespace
     {
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(rot, "Вращение", 1, 100, 60);
-        PARAM(bend, "Изгиб", 1, 100, 50);
-        PARAM(tex, "Текстура", core::Select{FSTR("Шахматка;Полосы;Спираль"), 0});
+        PARAM(bend, "Изгиб", 1, 100, 30);
+        PARAM(tex, "Текстура", core::Select{FSTR("Полосы;Шахматка;Кирпичи"), 0});
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
-
-        // Retrofit hook for a joystick (B9): an extra offset of the vanishing
-        // point, -100..100 each way, added to the automatic snaking.
-        void steer(int8_t x, int8_t y)
-        {
-            steerX_ = x;
-            steerY_ = y;
-        }
+        // Steer the flight: the far end swings the way the stick points, and
+        // drifts back to the middle when it is let go.
+        PARAM(steer, "Руль", core::Joystick{core::Joystick::Spring});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            const float rings = core::sliderMapF(speed, 0.3f, 5.0f);
+            const float rings = core::sliderMapF(speed, 0.15f, 5.0f);
             // Rings a second -> v units (x256) per ms.
             fwd_ += uint32_t(float(dtMs) * rings * float(kRing) * 0.256f);
             // -0.6..0.6 turns a second, 50 = still.
@@ -64,8 +59,13 @@ namespace
 
             // 0..5 px off centre at the extremes of the snaking.
             const core::Q8 amp = (int32_t(bend) - 1) * core::q8(5) / 99;
-            const core::Q8 cx = core::q8(7.5) + core::q8Sin(bx, amp) + steerX_ * core::q8(5) / 100;
-            const core::Q8 cy = core::q8(7.5) + core::q8Sin(by, amp) + steerY_ * core::q8(5) / 100;
+            // The stick moves the vanishing point up to 5 px, eased over a
+            // quarter second each way so a released spring does not snap.
+            const uint16_t ease = dtMs >= 250 ? 256 : uint16_t(dtMs * 256 / 250);
+            steerX_ += ((int32_t(steer.x()) * core::q8(5) / 100 - steerX_) * ease) >> 8;
+            steerY_ += ((int32_t(steer.y()) * core::q8(5) / 100 - steerY_) * ease) >> 8;
+            const core::Q8 cx = core::q8(7.5) + core::q8Sin(bx, amp) + steerX_;
+            const core::Q8 cy = core::q8(7.5) + core::q8Sin(by, amp) + steerY_;
 
             const auto v0 = uint16_t(fwd_ >> 8);
             const uint16_t u0 = spin_.get();
@@ -88,7 +88,10 @@ namespace
                     // hole rather than a pattern. The fog lifts steadily all
                     // the way to the walls, so every ring gets brighter as
                     // it comes closer.
-                    if (d < kFogClear) c.nscale8_video(uint8_t(d * 255 / kFogClear));
+                    // 34/256 = 255/1920 (kFogClear): a multiply, not a
+                    // division, on a core without a divider.
+                    static_assert(kFogClear == 1920, "the fog factor is 255 / kFogClear");
+                    if (d < kFogClear) c.nscale8_video(uint8_t((d * 34) >> 8));
                     f.at(x, y) = c;
                 }
         }
@@ -109,13 +112,25 @@ namespace
                     const uint8_t bri = scale8(scale8(hoop, hoop), uint8_t(160 + scale8(rail, 95)));
                     return p(uint8_t((v / kRing) * 40 + hue), bri);
                 }
-                case kSpiral:
+                case kBricks:
                 {
-                    // Three arms: an integer number of turns of the angle
-                    // per wrap, so there is no seam where it wraps.
-                    const auto s = uint16_t(u * 3 + v * 4);
-                    const uint8_t arm = core::wave8(s);
-                    return p(uint8_t((v >> 8) + hue), scale8(arm, arm));
+                    // A brick-lined shaft: six bricks around, a course every
+                    // two rings, alternate courses shifted half a brick.
+                    // Mortar fades in over a quarter of a brick, so the edges
+                    // slide through pixels softly instead of flickering.
+                    const uint16_t course = v >> 13;
+                    const uint16_t fv = v & 8191;
+                    const uint32_t cu = uint32_t(u) * 6 + (uint32_t(course & 1) << 15);
+                    const auto brick = uint8_t(cu >> 16);
+                    const auto fu = uint16_t(cu);
+                    const uint16_t ev = fv < 4096 ? fv : uint16_t(8192 - fv);
+                    const uint16_t eu = fu < 32768 ? fu : uint16_t(65535 - fu);
+                    const uint8_t bv = ev >= 2040 ? 255 : uint8_t(ev >> 3);
+                    const uint8_t bu = eu >= 16320 ? 255 : uint8_t(eu >> 6);
+                    // Every brick a slightly different shade of one colour.
+                    const auto shade8 = uint8_t(((course * 5 + brick * 3) & 7) * 4 + course * 8);
+                    const uint8_t m = bv < bu ? bv : bu;
+                    return p(uint8_t(hue + shade8), scale8(m, m));
                 }
                 default:
                 {
@@ -131,7 +146,7 @@ namespace
                     // brightness reads as depth, two hues read as a pattern.
                     // The colour itself drifts slowly along the tube.
                     const auto idx = uint8_t((v >> 9) + hue);
-                    return blend(p(uint8_t(idx + 128), 48), p(idx), mix);
+                    return p(idx, uint8_t(48 + scale8(mix, 207)));
                 }
             }
         }
@@ -141,8 +156,8 @@ namespace
         core::Phase bendX_;
         core::Phase bendY_;
         core::Phase hue_;
-        int8_t steerX_ = 0;
-        int8_t steerY_ = 0;
+        core::Q8 steerX_ = 0; // eased joystick offset of the vanishing point
+        core::Q8 steerY_ = 0;
     };
 }
 
