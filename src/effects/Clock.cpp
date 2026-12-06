@@ -71,7 +71,7 @@ namespace
             hue_ += uint16_t(dtMs) * 4;               // rainbow drift, ~16 s a turn
             noise_ += uint32_t(dtMs) * 3;
             const uint16_t breath = breath_.advance(dtMs, 250);
-            if (!c.valid) search_ += uint16_t(dtMs);  // the "searching" comet's own clock
+            if (!c.valid) search_ = uint16_t((search_ + dtMs) % 4000);  // the "searching" comet's 4 s lap
 
             digits_ = color.rgb();
             accent_ = ring.rgb();
@@ -312,12 +312,12 @@ namespace
             {
                 uint8_t x, y;
                 perimeter60(i, x, y);
-                core::plot(f, x, y, dim(ringPaint(i), i % 15 == 0 ? 40 : 14), core::Blend::Max);
+                core::plot(f, x, y, dim(ringPaint(i), i % 15 == 0 ? 50 : 26), core::Blend::Max);
             }
             // Position in pixels along the border, Q8. Before the first sync
             // the comet circles every four seconds: searching, not telling.
             const Q8 pos = c.valid ? Q8(c.second) * 256 + Q8(uint32_t(c.ms) * 256 / 1000)
-                                   : Q8((uint32_t(search_ % 4000) * 60 * 256) / 4000);
+                                   : Q8((uint32_t(search_) * 60 * 256) / 4000);
             const uint8_t level = c.valid ? 255 : 110;
             constexpr int16_t kTail = 7;
             const int16_t head = int16_t(core::q8Floor(pos));
@@ -394,7 +394,9 @@ namespace
         }
 
         // Binary: six columns (tens and units of hours, minutes, seconds),
-        // four bits each from the bottom. Unlit bits stay faintly visible so
+        // four bits each from the bottom. A tens column is 1 px wide and a
+        // gap away from its 2-px units column, so two lit bits never merge
+        // into one block. Unlit bits stay faintly visible so
         // the grid reads; bits ease on and off instead of blinking.
         void drawBinary(const core::Frame& f, const core::Clock& c, uint16_t dtMs)
         {
@@ -404,6 +406,7 @@ namespace
             for (uint8_t col = 0; col < 6; ++col)
             {
                 const uint8_t x0 = uint8_t((col / 2) * 6 + (col % 2) * 2);
+                const uint8_t wide = col % 2 == 0 ? 1 : 2;
                 for (uint8_t b = 0; b < 4; ++b)
                 {
                     uint8_t& lv = bits_[col * 4 + b];
@@ -411,13 +414,12 @@ namespace
                     if (want > lv) lv = qadd8(lv, step);
                     else if (want < lv) lv = qsub8(lv, step);
                     const uint8_t y0 = uint8_t(1 + b * 4);
-                    // Tens a touch dimmer than units, so the two columns of a
-                    // pair read apart although they touch.
+                    // Tens a touch dimmer than units.
                     const uint8_t peak = col % 2 == 0 ? 190 : 255;
                     const uint8_t floor = c.valid ? 10 : scale8(level_, 40);
                     const uint8_t bri = uint8_t(floor + scale8(lv, uint8_t(peak - floor)));
                     for (uint8_t dy = 0; dy < 3; ++dy)
-                        for (uint8_t dx = 0; dx < 2; ++dx)
+                        for (uint8_t dx = 0; dx < wide; ++dx)
                         {
                             const uint8_t x = uint8_t(x0 + dx);
                             const uint8_t y = uint8_t(y0 + dy);
