@@ -112,7 +112,9 @@ namespace
     {
         PARAM(rain, "Дождь", 1, 100, 45);
         PARAM(damp, "Вязкость", 1, 100, 40);
-        PARAM(floor, "Дно", core::Select{FSTR("Галька;Плитка;Без дна"), 0});
+        // Open water by default: over the pebbles the rings read as sparkles
+        // on gravel, over deep water as rings.
+        PARAM(floor, "Дно", core::Select{FSTR("Галька;Плитка;Без дна"), 2});
         PARAM(splash, "Камень", core::Button{});
 
         void begin(core::Frame& f) override
