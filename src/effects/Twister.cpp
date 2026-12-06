@@ -39,8 +39,9 @@ namespace
             const uint16_t spin = spin_.advance(dtMs, (int32_t(rot) - 50) * 12);
             // The twist travels up the bar at its own slow pace.
             const uint16_t wave = wave_.advance(dtMs, 230);
-            // Half a turn of twist along the height at 100.
-            const int32_t amp = (int32_t(twist) - 1) * 32768 / 99;
+            // From a sixteenth to half a turn of twist along the height:
+            // even at 1 the bar keeps a little life.
+            const int32_t amp = 4096 + (int32_t(twist) - 1) * 28672 / 99;
             // Half-diagonal of the bar: 2..7 px.
             const core::Q8 half = core::q8(2) + (int32_t(width) - 1) * core::q8(5) / 99;
             const core::Q8 cx = core::q8(f.width() - 1) / 2;
@@ -75,8 +76,10 @@ namespace
                     if (striped)
                     {
                         // Candy stripes wind round the bar and slide as it turns.
-                        const uint8_t s = sin8(uint8_t(y * 32 + (theta >> 8) + i * 64));
-                        bri = scale8(bri, uint8_t(30 + scale8(s, 225)));
+                        // White bands over the face colour, as on a candy
+                        // stick; dimming alone read as a darker bar.
+                        const uint8_t s = sin8(uint8_t(y * 48 + (theta >> 8) + i * 64));
+                        c = blend(c, CRGB::White, uint8_t(scale8(s, s) >> 1));
                     }
                     c.nscale8_video(bri);
                     span1(f, y, l, r, c);
