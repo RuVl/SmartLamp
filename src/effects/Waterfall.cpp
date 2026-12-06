@@ -31,7 +31,7 @@ namespace
 
     struct Waterfall final : core::Effect
     {
-        PARAM(speed, "Скорость", 1, 100, 45);
+        PARAM(speed, "Скорость", 1, 100, 35);
         PARAM(length, "Длина струй", 1, 100, 55);
         PARAM(density, "Плотность", 1, 100, 50);
         PARAM(variant, "Вариант", core::Select{FSTR("Вода;Цветная вода;Лава;Огонь;Небо;Лес;Радуга;Сияние"), 0});
@@ -74,9 +74,9 @@ namespace
             lengthSeen_ = l;
             variantSeen_ = v;
             hueSeen_ = h;
-            // 1: a step every 150 ms - a slow trickle; 100: every 12 ms, a
+            // 1: a step every 160 ms - a slow trickle; 100: every 20 ms, a
             // torrent that still reads as separate streams.
-            stepMs_ = core::sliderMap(s, 150, 12);
+            stepMs_ = core::sliderMap(s, 160, 20);
             // Longest streams lose up to 12 a step and mostly reach the far end; the
             // shortest lose up to 90 and die a few cells from the lip.
             coolMax_ = uint8_t(core::sliderMap(int16_t(101 - l), 12, 90));

@@ -68,7 +68,7 @@ namespace
             for (auto& c : clear_) c = 0;
             for (auto& s : sliders_) s.y = -1;
             paletteSeen_ = uint8_t(palette);
-            for (auto& l : lights_) spawnLight(l);
+            for (uint8_t k = 0; k < kLights; ++k) spawnLight(lights_[k], k);
             // Start with a pane that has been in the rain a while.
             for (uint16_t i = 0; i < 140; ++i) mist();
             (void)f;
@@ -91,10 +91,11 @@ namespace
             if (uint8_t(palette) != paletteSeen_)
             {
                 paletteSeen_ = uint8_t(palette);
-                for (auto& l : lights_) spawnLight(l);
+                for (uint8_t k = 0; k < kLights; ++k) spawnLight(lights_[k], k);
             }
-            // Mist: fine droplets landing, 2 a second at 1, 60 at 100.
-            mistAcc_ += uint32_t(core::sliderMapF(rain, 2.0f, 60.0f) * 256.0f) * dtMs;
+            // Mist: fine droplets landing, 1 a second at 1 (a few drops on a
+            // dry pane), 150 at 100 (a downpour that keeps the glass covered).
+            mistAcc_ += uint32_t(core::sliderMapF(rain, 1.0f, 150.0f) * 256.0f) * dtMs;
             while (mistAcc_ >= 256000)
             {
                 mistAcc_ -= 256000;
@@ -106,7 +107,9 @@ namespace
             else
             {
                 drop();
-                untilRunner_ = uint16_t(core::sliderMapF(rain, 14000.0f, 1500.0f) * (0.5f + float(random8()) / 255.0f));
+                // 20 s apart at 1, under a second at 100; at most 30 s, so
+                // the uint16 holds it.
+                untilRunner_ = uint16_t(core::sliderMapF(rain, 20000.0f, 800.0f) * (0.5f + float(random8()) / 255.0f));
             }
             age(dtMs);
             for (auto& s : sliders_) slide(s, dtMs);
@@ -254,7 +257,10 @@ namespace
 
         // ---- the city behind it -----------------------------------------
 
-        void spawnLight(Light& l) const
+        // Light k lives in its own eighth of the circumference,
+        // so the lights spread round the lamp instead of piling into one
+        // slab; they drift out of it later, but slowly.
+        void spawnLight(Light& l, uint8_t k8) const
         {
             const uint8_t k = paletteSeen_ < 3 ? paletteSeen_ : 0;
             const uint8_t base = CORE_READ_BYTE(&kCity[k][0]);
@@ -262,10 +268,14 @@ namespace
             l.hue = uint8_t(base + random8(spread));
             if (k == 1 && random8() < 90) l.hue = uint8_t(random8(115, 140)); // neon also comes in cyan
             l.sat = uint8_t(CORE_READ_BYTE(&kCity[k][2]) - random8(60));
-            l.r = uint8_t(random8(24, 57)); // 1.5..3.5 px: discs, not dots
+            // 1.1..2 px (the soft rim reaches 1.4x that): discs, not dots,
+            // yet eight of them still leave dark pane between.
+            l.r = uint8_t(random8(18, 33));
             l.vx = int8_t(random8() < 128 ? -int(random8(1, 6)) : random8(1, 6));
-            l.x = int32_t(random16()); // Q12 over the 16 columns: anywhere round the lamp
-            l.y = int16_t(random16(1 * 256, 14 * 256));
+            l.x = int32_t(k8) * (65536 / kLights) + random16(65536 / kLights); // Q12 round the lamp
+            // Alternate halves of the height, so neighbours round the lamp
+            // do not line up either.
+            l.y = int16_t((k8 & 1) ? random16(8 * 256, 14 * 256) : random16(1 * 256, 8 * 256));
         }
 
         void drift(Light& l, uint16_t dtMs) const
@@ -306,20 +316,21 @@ namespace
                     CRGB c = behind;
                     if (cleared(i))
                     {
-                        // Through a clear trail the lights are sharper and
-                        // more saturated than through the fog; where there is
-                        // no light the trail is a dark, cool streak. Either
-                        // way the path reads against the milky fog.
-                        c.r = qadd8(c.r, c.r / 3);
-                        c.g = qadd8(c.g, c.g / 3);
-                        c.b = qadd8(c.b, c.b / 3);
+                        // Through a clear trail the lights are sharp and at
+                        // full strength, three times what the fog lets
+                        // through; where there is no light the trail is a
+                        // dark, cool streak. Either way the path reads
+                        // against the milky fog.
+                        c.r = qadd8(c.r, c.r);
+                        c.g = qadd8(c.g, c.g);
+                        c.b = qadd8(c.b, c.b);
                         c += CRGB(4, 6, 10);
                     }
                     else
                     {
                         // Fogged glass: the lights dimmed and milky.
-                        c.nscale8_video(165);
-                        c += CRGB(16, 16, 20);
+                        c.nscale8_video(140);
+                        c += CRGB(14, 14, 18);
                     }
                     const uint8_t m = mass_[i];
                     if (m >= kVisible) c = droplet(lit, c, x, y, m);

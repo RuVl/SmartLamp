@@ -25,7 +25,7 @@
 
 namespace
 {
-    constexpr uint8_t kEmbers = 16;
+    constexpr uint8_t kEmbers = 24;
 
     // Logs, bottom three rows, row 0 first: two logs crossing in the middle,
     // each running from a low outer end up to the far side. 1 = bark,
@@ -104,10 +104,12 @@ namespace
             sparksSeen_ = s;
             windSeen_ = w;
             loss_ = uint8_t(26 - (16 * (p - 1)) / 99);
-            // Embers a second x256: 0.5 (a stray one) .. 12 (a shower).
-            spawnRate_ = uint16_t(core::sliderMapF(s, 0.5f, 12.0f) * 256.0f);
-            // Lean of the flame 12 rows up, Q8 px: -3 .. +3.
-            lean_ = int16_t(((w - 50) * 768) / 50);
+            // Embers a second x256: 0.8 (a stray one) .. 40 (a shower); about
+            // 3 at the default 40.
+            spawnRate_ = uint16_t(core::sliderMapF(s, 0.8f, 40.0f) * 256.0f);
+            // Lean of the flame 12 rows up, Q8 px: -6 .. +6, so a gale lays
+            // the flame a third of the way round the lamp.
+            lean_ = int16_t(((w - 50) * 1536) / 50);
         }
 
         static constexpr uint16_t kFlareMs = 4000;
@@ -246,15 +248,33 @@ namespace
                 if (e.heat == 0) continue;
                 uint8_t bri = 255;
                 if ((e.decay & 1) != 0) bri = uint8_t(96 + scale8(cubicwave8(uint8_t(e.y >> 2)), 159));
-                // Orange when fresh, cooling to red; the palette's yellow and
-                // white end is kept for the flame. A Wu dot shares one pixel of
+                // Yellow-orange when fresh, cooling to orange-red; the
+                // palette's white end is kept for the flame. A Wu dot shares one pixel of
                 // light among four, so the colour is pushed to full brightness
                 // keeping its hue: doubling the channels would clip red first
                 // and leave a khaki dot.
-                CRGB c = ColorFromPalette(kFlame, uint8_t(40 + scale8(e.heat, 100)), 255, LINEARBLEND_NOWRAP);
-                c.maximizeBrightness(scale8(bri, qadd8(e.heat, 60)));
-                core::pointWu(f, e.x, e.y, c, core::Blend::Max);
+                // Never below ~200 while it is alive: a spark is a point of
+                // light, and a dim one is lost against the flame's glow.
+                CRGB c = ColorFromPalette(kFlame, uint8_t(70 + scale8(e.heat, 110)), 255, LINEARBLEND_NOWRAP);
+                c.maximizeBrightness(scale8(bri, qadd8(e.heat >> 1, 150)));
+                dot(f, e.x, e.y, c);
             }
+        }
+
+        // An ember as a hard dot: the nearest pixel at full brightness, the
+        // neighbour it is heading for fading in as it gets closer. A Wu dot
+        // shares one pixel of light among four, and a spark split that way
+        // is a dim smudge no one sees over the flame.
+        static void dot(core::Frame& f, int32_t x, int32_t y, CRGB c)
+        {
+            const int32_t ix = (x + 128) >> 8, iy = (y + 128) >> 8;
+            const int32_t ox = x - (ix << 8), oy = y - (iy << 8); // -128..127
+            const int32_t sx = ox < 0 ? -1 : 1, sy = oy < 0 ? -1 : 1;
+            const auto cx = uint16_t((ox < 0 ? -ox : ox) * 2), cy = uint16_t((oy < 0 ? -oy : oy) * 2);
+            core::plot(f, ix, iy, c, core::Blend::Max);
+            core::plot(f, ix + sx, iy, c, core::Blend::Max, cx);
+            core::plot(f, ix, iy + sy, c, core::Blend::Max, cy);
+            core::plot(f, ix + sx, iy + sy, c, core::Blend::Max, uint16_t((cx * cy) >> 8));
         }
 
         void spawn(uint8_t w, uint8_t h)

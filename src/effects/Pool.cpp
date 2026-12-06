@@ -26,7 +26,7 @@ namespace
 {
     constexpr uint8_t kW = MATRIX_WIDTH;
     constexpr uint8_t kH = MATRIX_HEIGHT;
-    constexpr uint8_t kMaxNx = 6;                   // cells round the lamp at the smallest scale
+    constexpr uint8_t kMaxNx = 4;                   // cells round the lamp at the smallest scale
     constexpr uint8_t kMaxNy = kH * kMaxNx / kW + 3; // rows of cells, with one spare above and below
     constexpr uint8_t kMaxPts = kMaxNx * kMaxNy;
     constexpr int32_t kSpan = int32_t(kW) * core::kQ8One; // once round the lamp, Q8
@@ -85,7 +85,9 @@ namespace
                 sizeSeen_ = k;
                 // Cells round the lamp. A whole number, or the net would not
                 // close round the cylinder - hence a choice, not a slider.
-                nx_ = k <= 0 ? 6 : (k == 1 ? 4 : 3);
+                // 4 / 5.3 / 8 px cells: anything smaller is a speckle at
+                // 16 px, not a net.
+                nx_ = k <= 0 ? 4 : (k == 1 ? 3 : 2);
                 cell_ = core::Q8((uint32_t(kW) << 8) / nx_);
                 ny_ = uint8_t((uint32_t(kH) << 8) / uint32_t(cell_) + 3);
                 if (ny_ > kMaxNy) ny_ = kMaxNy;
@@ -170,7 +172,10 @@ namespace
                     {
                         const int16_t j = int16_t(rowCell[y] + dj);
                         if (j < 0 || j >= ny_) continue;
-                        for (int8_t di = -1; di <= 1; ++di)
+                        // With two cells round the lamp, one to the left is the
+                        // one to the right: counting it twice would make d1 ==
+                        // d2 and light the whole picture as a line.
+                        for (int8_t di = -1; di <= (nx_ > 2 ? 1 : 0); ++di)
                         {
                             int16_t i = int16_t(colCell[x] + di);
                             if (i < 0) i = int16_t(i + nx_);
@@ -232,8 +237,8 @@ namespace
         int16_t sizeSeen_ = -1;
         uint32_t invCell_ = (65536u << 8) / 1024u;
         uint8_t field_ = 2;
-        uint8_t nx_ = 4;
-        uint8_t ny_ = 7;
+        uint8_t nx_ = 3;
+        uint8_t ny_ = 6;
     };
 }
 

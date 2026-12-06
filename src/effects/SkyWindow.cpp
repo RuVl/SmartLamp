@@ -71,7 +71,10 @@ namespace
 
     struct SkyWindow final : core::Effect
     {
-        PARAM(sun, "Рассвет — закат", core::Range{0, 96, 28, 70});
+        // In whole hours, so the panel reads «7 — 18». Quarter-hours were
+        // finer, but the panel shows a Range as raw numbers, and «28 — 70»
+        // meant nothing to anyone.
+        PARAM(sun, "Рассвет — закат, ч", core::Range{0, 24, 7, 18});
         PARAM(scene, "Пейзаж", core::Select{FSTR("Холмы;Море;Город;Лес"), 0});
         PARAM(fast, "Ускоренный день", core::Switch{false});
 
@@ -95,8 +98,8 @@ namespace
             twinkle_ += dtMs;
 
             // Sunrise and sunset, in ms of the day; kept apart by an hour.
-            uint32_t rise = uint32_t(sun.lo()) * 900000UL;
-            uint32_t set = uint32_t(sun.hi()) * 900000UL;
+            uint32_t rise = uint32_t(sun.lo()) * 3600000UL;
+            uint32_t set = uint32_t(sun.hi()) * 3600000UL;
             if (set < rise + 3600000UL) set = rise + 3600000UL;
             if (set >= kDayMs) set = kDayMs - 1;
             if (rise >= set) rise = set > 3600000UL ? set - 3600000UL : 0;
