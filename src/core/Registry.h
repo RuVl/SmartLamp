@@ -30,15 +30,23 @@
 namespace core
 {
     // What the owner picks from first. Declaration order is display order.
+    //
+    // Narrow on purpose: the panel page and the Home Assistant light config
+    // carry the effect names of one category, so a category of ~8 effects
+    // keeps both small (docs/memory.md). Split a category before it grows
+    // past ~12.
     enum class Category : uint8_t
     {
-        Nature,     // Природа: fire, water, snow, sky, aurora
-        Space,      // Космос: stars, galaxies, black holes
-        Patterns,   // Узоры: noise, plasma, geometry, kaleidoscopes
-        Particles,  // Частицы: fireworks, confetti, balls, sparks
-        Light,      // Свет: solid colour, colour change, rainbow, night light
+        Light,      // Свет: solid colour, white, rainbow, night lights
+        Flame,      // Пламя: fire, bonfire, candle, incense
+        Water,      // Вода: ocean, ripples, rain, aquarium, liquids
+        Sky,        // Небо: snow, storm, aurora, landscapes, sunrise
+        Space,      // Космос: stars, galaxies, planets, comets
+        Patterns,   // Узоры: noise, plasma, waves, kaleidoscopes, glass
+        Geometry,   // Геометрия: polar shapes, tunnels, spirals, figures
+        Particles,  // Частицы: fireworks, confetti, flocks, sparks
         Simulation, // Симуляции: cellular automata, sand, mazes, physics
-        Text,       // Текст: running text, clock
+        Text,       // Текст и время: running text, clocks, timers
         System,     // Система: diagnostics, test patterns
     };
 

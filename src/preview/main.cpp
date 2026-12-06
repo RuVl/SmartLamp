@@ -6,9 +6,14 @@
 // with the same arguments produce the same bytes. The effect is driven the way
 // the lamp drives it - placement new into an arena, begin() on a cleared
 // frame, render() into a buffer that persists between frames.
+//
+// --bench times render() instead of writing frames, and --calibrate runs the
+// micro-benchmarks that relate host time to the board's (Calibrate.cpp); both
+// are for `preview.py perf`.
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +32,7 @@
 #include "core/PostFX.h"
 #include "core/Registry.h"
 
+#include "Calibrate.h"
 #include "Catalog.h"
 
 namespace
@@ -60,6 +66,10 @@ namespace
         bool jitter = false;
         int brightness = -1; // percent; -1 = raw effect colours, PostFX off
         std::string out;
+        // Time render() over the recorded frames, split into this many blocks;
+        // nothing is written. 0 = off.
+        int bench = 0;
+        bool calibrate = false;
     };
 
     [[noreturn]] void usage(const char* msg)
@@ -70,6 +80,8 @@ namespace
                 "       program --effect NAME [--set key=value ...] [--seconds 6] [--warmup 0]\n"
                 "               [--fps 60] [--seed 1] [--jitter] [--brightness PERCENT]\n"
                 "               [--text UTF8] [--time [YYYY-MM-DD ]HH:MM[:SS]] --out FILE.rgb\n"
+                "       program --effect NAME [same options] --bench BLOCKS   (render() timing, JSON)\n"
+                "       program --calibrate                                 (micro-benchmarks, JSON)\n"
                 "--set takes what MQTT takes: a number, #rrggbb (colour), lo..hi (range),\n"
                 "x,y (joystick); a button is pressed with key=press@SECONDS, repeatable.\n"
                 "Without --time the clock is not valid, as on a lamp before NTP.\n"
@@ -149,10 +161,14 @@ namespace
             else if (a == "--jitter") o.jitter = true;
             else if (a == "--brightness") o.brightness = int(toNumber(value(), "--brightness"));
             else if (a == "--out") o.out = value();
+            else if (a == "--bench") o.bench = int(toNumber(value(), "--bench"));
+            else if (a == "--calibrate") o.calibrate = true;
             else if (a == "-h" || a == "--help") usage(nullptr);
             else usage(("unknown argument " + a).c_str());
         }
-        if (!o.list && (o.effect.empty() || o.out.empty())) usage("--effect and --out are required");
+        if (o.bench < 0 || o.bench > 100) usage("--bench wants 1..100 blocks");
+        if (!o.list && !o.calibrate && (o.effect.empty() || (o.out.empty() && o.bench == 0)))
+            usage("--effect and --out are required");
         if (o.fps < 1 || o.fps > 1000) usage("--fps out of 1..1000");
         if (o.seconds <= 0 || o.warmup < 0) usage("--seconds must be > 0, --warmup >= 0");
         if (o.brightness > 100) usage("--brightness is a percent, 0..100");
@@ -254,6 +270,57 @@ namespace
         return 0;
     }
 
+    // Mean render() time of each block of frames; the best block is the
+    // figure least disturbed by the rest of the machine. A frame the host
+    // preempted (a timeslice is milliseconds, an effect's frame here is
+    // microseconds) is dropped first: one such frame would otherwise outweigh
+    // a whole block. The threshold is far above any real frame - 300 us here
+    // is ~30 ms on the lamp. The slow tail (p99) is over the frames kept: an
+    // effect that spawns or recomputes once a second shows there rather than
+    // in a mean.
+    int benchReport(const core::EffectInfo& info, const core::Effect& e, const std::vector<double>& ns, int blocks)
+    {
+        const size_t per = ns.size() / size_t(blocks);
+        if (per == 0)
+        {
+            fprintf(stderr, "preview: %zu frames do not make %d blocks\n", ns.size(), blocks);
+            return 2;
+        }
+        std::vector<double> sorted = ns;
+        std::sort(sorted.begin(), sorted.end());
+        const double median = sorted[sorted.size() / 2];
+        const double cutoff = std::max(4 * median, median + 300e3);
+        std::vector<double> means;
+        std::vector<double> kept;
+        for (int b = 0; b < blocks; ++b)
+        {
+            double sum = 0;
+            size_t n = 0;
+            for (size_t i = 0; i < per; ++i)
+            {
+                const double v = ns[size_t(b) * per + i];
+                if (v > cutoff) continue;
+                sum += v;
+                ++n;
+                kept.push_back(v);
+            }
+            if (n * 2 >= per) means.push_back(sum / double(n)); // a block mostly preempted says nothing
+        }
+        if (means.empty())
+        {
+            fprintf(stderr, "preview: the host preempted most frames; nothing to report\n");
+            return 1;
+        }
+        std::sort(means.begin(), means.end());
+        std::sort(kept.begin(), kept.end());
+        const double p99 = kept[std::min(kept.size() - 1, size_t(double(kept.size()) * 0.99))];
+        printf("{\"effect\":%s,\"frames\":%zu,\"dropped\":%zu,\"blocks\":%d,\"best_ns\":%.1f,"
+               "\"median_ns\":%.1f,\"p99_ns\":%.1f,\"max_ns\":%.1f,\"params\":%s}\n",
+               jsonString(preview::effectName(info)).c_str(), ns.size(), ns.size() - kept.size(), blocks,
+               means.front(), means[means.size() / 2], p99, kept.back(), paramsJson(e, true).c_str());
+        return 0;
+    }
+
     int render(const Options& o)
     {
         const core::EffectInfo* info = preview::findEffect(o.effect);
@@ -327,8 +394,8 @@ namespace
         f.clear();
         e->begin(f);
 
-        FILE* out = fopen(o.out.c_str(), "wb");
-        if (out == nullptr)
+        FILE* out = o.bench != 0 ? nullptr : fopen(o.out.c_str(), "wb");
+        if (out == nullptr && o.bench == 0)
         {
             fprintf(stderr, "preview: cannot write %s: %s\n", o.out.c_str(), strerror(errno));
             e->~Effect();
@@ -346,6 +413,8 @@ namespace
         long lastMs = 0;
 
         uint8_t row[MATRIX_WIDTH * 3];
+        std::vector<double> renderNs;
+        if (o.bench != 0) renderNs.reserve(size_t(frames));
         for (long i = 0; i < warmupFrames + frames; ++i)
         {
             // Jitter: ±50 % per frame, and a 200 ms stall now and then, like a
@@ -359,6 +428,16 @@ namespace
             if (o.timeSet) env.clock = core::civilTime(o.time + nowMs / 1000, 0, uint16_t(nowMs % 1000));
             while (nextPress < presses.size() && presses[nextPress].first <= double(nowMs))
                 presses[nextPress++].second->set(1);
+            if (o.bench != 0)
+            {
+                // Only render() is timed: the lamp's own share of a frame
+                // (PostFX, the driver) is the same for every effect.
+                const auto t0 = std::chrono::steady_clock::now();
+                e->render(f, uint16_t(dt > 1000 ? 1000 : dt));
+                const auto t1 = std::chrono::steady_clock::now();
+                if (i >= warmupFrames) renderNs.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count());
+                continue;
+            }
             e->render(f, uint16_t(dt > 1000 ? 1000 : dt));
             if (i < warmupFrames) continue;
 
@@ -383,6 +462,12 @@ namespace
                 }
                 fwrite(row, 1, sizeof(row), out);
             }
+        }
+        if (o.bench != 0)
+        {
+            const int r = benchReport(*info, *e, renderNs, o.bench);
+            e->~Effect();
+            return r;
         }
         const bool written = fclose(out) == 0;
 
@@ -425,5 +510,6 @@ namespace
 int main(int argc, char** argv)
 {
     const Options o = parse(argc, argv);
+    if (o.calibrate) return preview::calibrate();
     return o.list ? listEffects() : render(o);
 }

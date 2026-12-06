@@ -142,7 +142,7 @@ namespace {
         Category none{};
         TEST_ASSERT_FALSE(Registry::categoryByName("Нет такой", none));
         TEST_ASSERT_EQUAL(int(Category::System), int(Registry::find("Тест")->category()));
-        TEST_ASSERT_EQUAL(int(Category::Nature), int(Registry::find("Огонь")->category()));
+        TEST_ASSERT_EQUAL(int(Category::Flame), int(Registry::find("Огонь")->category()));
     }
 
     void test_next_and_prev_wrap() {

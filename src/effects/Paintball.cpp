@@ -12,6 +12,7 @@
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {

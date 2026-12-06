@@ -183,4 +183,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Snow, "Снегопад", Nature)
+REGISTER_EFFECT(Snow, "Снегопад", Sky)

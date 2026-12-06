@@ -29,6 +29,23 @@ namespace app
     // effect so the lamp can be diagnosed without opening the case.
     enum class Status : uint8_t { Ok, AccessPoint, NoWifi, NoBroker, Updating };
 
+    // What the active effect's render() costs on this board, in microseconds:
+    // an exponential average over the last quarter second or so, and the
+    // slowest frame of the last one to two seconds. Interrupts and the SDK
+    // land inside the span too, so the max is the noisier figure. Both zero
+    // until the effect has drawn a frame.
+    struct RenderCost
+    {
+        uint16_t avgUs;
+        uint16_t maxUs;
+        // Frames timed since the effect was built, saturating at 255. The
+        // first frame of a fresh effect is often its heaviest; a reading with
+        // a second of frames behind it is the effect's own.
+        uint8_t frames;
+
+        [[nodiscard]] bool settled() const { return frames >= 60; }
+    };
+
     class Lamp
     {
     public:
@@ -126,6 +143,13 @@ namespace app
 
         [[nodiscard]] uint16_t fps() const { return fps_.load(std::memory_order_relaxed); }
 
+        // Reset whenever another effect is built. Safe from the sys context.
+        [[nodiscard]] RenderCost renderCost() const
+        {
+            const uint32_t packed = renderCost_.load(std::memory_order_relaxed);
+            return {uint16_t(packed), uint16_t(packed >> 16), costFrames_.load(std::memory_order_relaxed)};
+        }
+
         // Supply limit in mA, LED_CURRENT_LIMIT_MA by default. The simulator
         // toggles it to show the lamp with and without the limiter.
         void setCurrentLimit(uint16_t mA) { currentLimitMa_ = mA; }
@@ -159,11 +183,16 @@ namespace app
 
         void markChanged() { changed_ = true; }
 
+        void noteRenderCost(uint32_t us);
+
+        void resetRenderCost();
+
         // Copies the stored text into text_ and tells the effects (core::Env).
         void loadText();
 
         static constexpr uint16_t kPixelCount = MATRIX_WIDTH * MATRIX_HEIGHT;
         static constexpr uint16_t kFrameIntervalMs = 1000 / 60;
+        static constexpr uint16_t kMaxStepMs = 100;
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;
@@ -212,6 +241,14 @@ namespace app
         uint32_t lastRenderMs_ = 0;
         uint32_t fpsWindowMs_ = 0;
         uint16_t fpsCounter_ = 0;
+
+        // --- render() timing, owned by render(); see RenderCost ---
+        uint32_t costAvgQ4_ = 0; // average in 1/16 us
+        uint16_t costMaxNow_ = 0; // this fps window
+        uint16_t costMaxPrev_ = 0; // the one before
+        std::atomic<uint8_t> costFrames_{0};
+        // Average and max in one word, so a reader never pairs two frames.
+        std::atomic<uint32_t> renderCost_{0};
     };
 
     Lamp& lamp();

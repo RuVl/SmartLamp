@@ -24,13 +24,16 @@ namespace core
     {
         switch (c)
         {
-        case Category::Nature: return FSTR("Природа");
+        case Category::Light: return FSTR("Свет");
+        case Category::Flame: return FSTR("Пламя");
+        case Category::Water: return FSTR("Вода");
+        case Category::Sky: return FSTR("Небо");
         case Category::Space: return FSTR("Космос");
         case Category::Patterns: return FSTR("Узоры");
+        case Category::Geometry: return FSTR("Геометрия");
         case Category::Particles: return FSTR("Частицы");
-        case Category::Light: return FSTR("Свет");
         case Category::Simulation: return FSTR("Симуляции");
-        case Category::Text: return FSTR("Текст");
+        case Category::Text: return FSTR("Текст и время");
         case Category::System: return FSTR("Система");
         }
         return FSTR("?");

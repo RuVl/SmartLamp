@@ -38,4 +38,9 @@ namespace hal
     };
 
     WallClock& wallClock();
+
+    // Microseconds since boot, wrapping every ~71 minutes: for timing a span
+    // of code with an unsigned difference, not for telling the time. What
+    // app::Lamp measures render() with (millis() is too coarse for a frame).
+    uint32_t micros();
 }

@@ -81,6 +81,26 @@ def symbol(env, elf, name):
     return int(m.group(1), 16)
 
 
+def dram_duplicates(env, elf):
+    """Static tables that sit in DRAM once per translation unit: name -> (copies, bytes).
+
+    A `static const` array in a header (FastLED's sin8/sin16 tables are the
+    known case) lands in .rodata of every .cpp that uses it, and the ESP8266
+    linker keeps .rodata in DRAM. Compiler-made names (__func__, switch tables)
+    are expected to repeat and are not reported.
+    """
+    nm = env.subst("$CC").replace("-gcc", "-nm")
+    out = subprocess.check_output([nm, "-S", elf]).decode()
+    seen = {}
+    for m in re.finditer(r"^(3ff[0-9a-f]+) ([0-9a-f]+) [rRdD] (\S+)$", out, re.M):
+        name = m.group(3).split("$")[0]
+        if name in ("__func__", "CSWTCH") or not name:
+            continue
+        copies, size = seen.get(name, (0, 0))
+        seen[name] = (copies + 1, size + int(m.group(2), 16))
+    return {k: v for k, v in seen.items() if v[0] > 1}
+
+
 def shared_options(root):
     """Option strings shared by many effects, e.g. core::kPaletteOptions: name -> text."""
     found = {}
@@ -232,9 +252,11 @@ def page_model(root):
     env_h = open(os.path.join(root, "src", "core", "Env.h"), encoding="utf-8").read()
     text_max = int(re.search(r"kTextMax\s*=\s*(\d+)", env_h).group(1))
     extra = {**PAGE_KIND_EXTRA, "Text": PAGE_KIND_EXTRA["Text"] + text_max}
-    # The time zone Select in "Система" and the time in its status line.
+    # The time zone Select in "Система"; the time and the effect's render cost
+    # in its status line.
     zone = re.search(r'b\.Select\(app::keys::kTimeZone,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui)
-    system = PAGE_SELECT + B(zone.group(1)) + B(zone.group(2)) + B(" · время не синхронизировано")
+    system = PAGE_SELECT + B(zone.group(1)) + B(zone.group(2)) + B(" · время не синхронизировано") + B(
+        " · кадр эффекта 12,3 мс (макс 45,6)")
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
@@ -314,6 +336,9 @@ def check(source, target, env):
               "the TCP send buffer (%d B) and the lamp drops out of Home Assistant - split the category" % (
                   mqtt_cat, mqtt_packet, TCP_SND_BUF))
         failed = True
+    for name, (copies, size) in sorted(dram_duplicates(env, elf).items()):
+        print("  ! %s is in DRAM %d times (%d B): a static table in a header - call it through one "
+              ".cpp (see core/Trig.h)" % (name, copies, size))
     if free_worst < FAIL_FREE:
         print("  !! predicted worst-case free heap %d B < %d B" % (free_worst, FAIL_FREE))
         failed = True
