@@ -15,41 +15,56 @@ namespace
 {
     constexpr uint8_t kMaxZ = 28;          // distance, in world units, to the far haze
     constexpr int32_t kUnit = 40;          // noise units per world unit: a mountain is ~6 units
-    constexpr int32_t kHorizon = 11 * 256; // horizon row, Q8 from the bottom
+    constexpr int32_t kHorizon = 10 * 256; // horizon row, Q8 from the bottom
     constexpr int32_t kFocal = 8;          // rows per height unit at distance 1
 
     enum Look : uint8_t { Earth, Desert, Snow, Retro };
 
     struct Mountains final : core::Effect
     {
-        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(speed, "Скорость", 1, 100, 55);
         PARAM(alt, "Высота полёта", 1, 100, 50);
-        PARAM(relief, "Рельеф", 1, 100, 50);
+        PARAM(relief, "Рельеф", 1, 100, 60);
         PARAM(palette, "Палитра", core::Select{FSTR("Земля;Пустыня;Снег;Ретровейв"), 0});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
             // Forward motion, in noise units (Q8) so slow flight still moves.
-            const float unitsPerSec = core::sliderMapF(speed, 0.6f, 10.0f);
+            const float unitsPerSec = core::sliderMapF(speed, 1.0f, 14.0f);
             const auto step = int32_t(unitsPerSec * float(kUnit) * float(dtMs) * 0.256f); // Q8 noise units
             // The heading wanders: a slow random turn rate, never a spin.
             const int32_t turn = (int32_t(steer_.advance(dtMs, 60)) - 32768) / 3; // milli-turns/s
             heading_ = uint16_t(heading_ + ((turn * dtMs) >> 10));
-            camX_ += (int32_t(cos16(heading_)) * step) >> 15;
-            camY_ += (int32_t(sin16(heading_)) * step) >> 15;
+            // The position wraps modulo 2^32 on purpose (a flight lasts for
+            // days); only its low bits reach the noise, where the wrap is
+            // seamless. The product needs 64 bits at a long step.
+            camX_ += uint32_t(int32_t((int64_t(cos16(heading_)) * step) >> 15));
+            camY_ += uint32_t(int32_t((int64_t(sin16(heading_)) * step) >> 15));
 
-            const int32_t rel = 8 + ((int(relief) - 1) * 32) / 99;  // peak height, units: 8..40
+            const int32_t rel = 16 + ((int(relief) - 1) * 40) / 99; // peak height, units: 16..56
             const int32_t clear = 1 + ((int(alt) - 1) * 14) / 99;   // units above the ground: 1..15
-            // Altitude follows the ground under and ahead of the camera,
-            // low-passed so the camera floats over ridges instead of jolting.
+            // Altitude follows the average ground under and ahead of the
+            // camera, low-passed: the camera flies through the valleys and
+            // the ridges rise above eye level, instead of always skimming
+            // the highest point, which flattened every peak below the horizon.
             const auto cx = uint16_t(camX_ >> 8), cy = uint16_t(camY_ >> 8);
-            const int32_t ahead = (int32_t(cos16(heading_)) * kUnit * 4) >> 15;
-            const int32_t aheadY = (int32_t(sin16(heading_)) * kUnit * 4) >> 15;
-            int32_t ground = height(cx, cy, rel);
-            const int32_t g2 = height(uint16_t(cx + ahead), uint16_t(cy + aheadY), rel);
-            if (g2 > ground) ground = g2;
-            const int32_t target = (ground + clear) << 8;
-            camH_ += ((target - camH_) * int32_t(dtMs)) / 900;
+            const int32_t c16 = cos16(heading_), s16 = sin16(heading_);
+            // Never below the ground just ahead, though: terrain at distance
+            // 1-2 above the eye fills the whole screen.
+            int32_t ground = 0, nearest = 0;
+            for (int32_t k = 0; k < 4; ++k)
+            {
+                const auto ax = uint16_t(cx + ((c16 * kUnit * k * 8 / 3) >> 15));
+                const auto ay = uint16_t(cy + ((s16 * kUnit * k * 8 / 3) >> 15));
+                const int32_t g = height(ax, ay, rel);
+                ground += g;
+                if (k < 2 && g > nearest) nearest = g;
+            }
+            int32_t target = ((ground / 4) << 8) + (clear << 7);
+            const int32_t floor = (nearest << 8) + 256 + (clear << 6);
+            if (target < floor) target = floor;
+            const int32_t follow = dtMs > 900 ? 900 : dtMs;
+            camH_ += ((target - camH_) * follow) / 900;
 
             const auto look = uint8_t(palette);
             for (uint8_t x = 0; x < f.width(); ++x) column(f, x, look, rel);
@@ -134,8 +149,10 @@ namespace
                 return t < 150 ? blend(CRGB(110, 45, 8), CRGB(220, 120, 30), uint8_t(t * 255 / 150))
                                : blend(CRGB(220, 120, 30), CRGB(110, 30, 15), uint8_t((t - 150) * 255 / 105));
             case Snow:
-                return t < 110 ? blend(CRGB(15, 25, 60), CRGB(110, 130, 180), uint8_t(t * 255 / 110))
-                               : blend(CRGB(110, 130, 180), CRGB(235, 240, 255), uint8_t((t - 110) * 255 / 145));
+                // Dark valleys, blue-grey slopes, white peaks, all against a
+                // sky lighter than the slopes: value separates them, not hue.
+                return t < 140 ? blend(CRGB(8, 12, 30), CRGB(45, 52, 80), uint8_t(t * 255 / 140))
+                               : blend(CRGB(45, 52, 80), CRGB(235, 240, 255), uint8_t((t - 140) * 255 / 115));
             case Retro:
             {
                 // Dark violet hills with a glowing magenta grid on them.
@@ -143,11 +160,14 @@ namespace
                 const uint8_t lx = gx < 128 ? gx : uint8_t(255 - gx);
                 const uint8_t ly = gy < 128 ? gy : uint8_t(255 - gy);
                 const uint8_t near = lx < ly ? lx : ly;
-                // The grid fades with distance before it gets finer than a
-                // pixel and turns into moire.
+                // Near rows only, and thick: further away the grid lines get
+                // finer than a pixel and alias into scattered dots.
                 CRGB c(18, 0, 36);
-                const uint8_t fade = uint8_t(255 - z * 255 / kMaxZ);
-                if (near < 16) c = blend(c, CRGB(255, 0, 170), scale8(uint8_t(255 - near * 16), fade));
+                if (z <= 8 && near < 28)
+                {
+                    const auto fade = uint8_t(255 - z * 24);
+                    c = blend(c, CRGB(255, 0, 170), scale8(uint8_t(255 - near * 9), fade));
+                }
                 return c;
             }
             default:
@@ -158,16 +178,17 @@ namespace
             }
         }
 
-        // The colour far terrain fades into: the sky at the horizon, without
-        // the sun.
+        // The colour far terrain fades into: a little greyer and darker than
+        // the sky at the horizon, so distant ridges stay as silhouettes
+        // instead of melting into the sky.
         static CRGB haze(uint8_t look)
         {
             switch (look)
             {
-            case Desert: return CRGB(150, 140, 130);
-            case Snow: return CRGB(45, 55, 95);
-            case Retro: return CRGB(90, 10, 70);
-            default: return CRGB(80, 110, 160);
+            case Desert: return CRGB(115, 100, 90);
+            case Snow: return CRGB(60, 70, 95);
+            case Retro: return CRGB(60, 6, 50);
+            default: return CRGB(55, 75, 105);
             }
         }
 
@@ -177,7 +198,7 @@ namespace
             switch (look)
             {
             case Desert: return blend(CRGB(150, 140, 130), CRGB(20, 50, 140), k);
-            case Snow: return blend(CRGB(45, 55, 95), CRGB(4, 6, 28), k);
+            case Snow: return blend(CRGB(90, 140, 210), CRGB(15, 45, 150), k);
             case Retro:
             {
                 // A striped sun sitting on the horizon, straight ahead of where
@@ -197,7 +218,7 @@ namespace
         }
 
         core::Drift steer_;
-        int32_t camX_ = 0, camY_ = 0; // Q8 noise units
+        uint32_t camX_ = 0, camY_ = 0; // Q8 noise units, wrapping
         int32_t camH_ = 20 << 8;      // Q8 world units
         uint16_t heading_ = 0;
     };
