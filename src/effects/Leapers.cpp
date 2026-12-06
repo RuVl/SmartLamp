@@ -63,7 +63,8 @@ namespace
             if (speed != speedSeen_)
             {
                 speedSeen_ = speed;
-                const float s = core::sliderMapF(speedSeen_, 0.3f, 1.6f);
+                // Up to 1.3x: faster than that the bouncing strobes.
+                const float s = core::sliderMapF(speedSeen_, 0.3f, 1.3f);
                 scale_ = uint16_t(s * 256.0f);
                 drag_ = uint16_t(s * 1.0f * 65.536f); // 1/s of simulated time, /65536 per ms
             }
