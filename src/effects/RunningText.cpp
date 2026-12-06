@@ -140,6 +140,29 @@ namespace
         *o.p = 0;
     }
 
+    // What an empty text slot shows: the time and the date, so the lamp is
+    // never a dark wash with nothing on it.
+    void fallback(char* out, size_t cap, const core::Clock& c)
+    {
+        Out o{out, out + cap - 1};
+        if (c.valid)
+        {
+            o.number(c.hour, true);
+            o.put(':');
+            o.number(c.minute, true);
+            o.put(' ');
+            o.put(' ');
+            o.number(c.day, false);
+            o.put(' ');
+            o.item(kMonths, uint8_t(c.month - 1));
+        }
+        else
+        {
+            for (char ch : {'-', '-', ':', '-', '-'}) o.put(ch);
+        }
+        *o.p = 0;
+    }
+
     // ---- fonts ----
 
     struct Face
@@ -160,7 +183,7 @@ namespace
         {
         case 1: return {&core::kFont5x8, 1, 11, 10, 8, 3};
         case 2: return {&core::kFont7x13B, 1, 13, 11, 5, 2};
-        case 3: return {&core::kFont5x8, 2, 15, 13, 4, 0};
+        case 3: return {&core::kFont5x8, 2, 15, 13, 2, 0};
         default: return {&core::kFont6x10, 1, 12, 11, 8, 3};
         }
     }
@@ -170,7 +193,7 @@ namespace
         PARAM(text, "Текст", core::Text{});
         PARAM(speed, "Скорость", 1, 100, 50);
         PARAM(font, "Шрифт", core::Select{FSTR("Обычный;Мелкий;Крупный;Высокий"), 0});
-        PARAM(fill, "Заливка", core::Select{FSTR("Свой цвет;Радуга;По буквам;Огонь;Блёстки"), 1});
+        PARAM(fill, "Заливка", core::Select{FSTR("Цвет;Радуга;Буквы;Огонь;Блёстки"), 0});
         PARAM(motion, "Движение", core::Select{FSTR("Прямо;Волна;Прыжки"), 0});
         PARAM(color, "Цвет", core::Color{0xFFB050});
         PARAM(back, "Фон", core::Switch{true});
@@ -179,6 +202,7 @@ namespace
         {
             f.clear();
             pos_ = 0;
+            carry_ = 0;
             for (uint8_t& h : heat_) h = 0;
         }
 
@@ -189,6 +213,7 @@ namespace
 
             char buf[kExpanded];
             expand(text.str(), buf, sizeof buf, core::env().clock);
+            if (buf[0] == 0) fallback(buf, sizeof buf, core::env().clock);
 
             face_ = faceOf(uint8_t(font));
             const Face& face = face_;
@@ -197,7 +222,10 @@ namespace
             // 3 px/s at 1 (a word every few seconds), 36 at 100: the fastest a
             // 16-pixel window can still be read at.
             const float pxPerS = core::sliderMapF(speed, 3.0f, 36.0f);
-            pos_ += uint32_t(pxPerS * 256.0f * float(dtMs) / 1000.0f);
+            // In 1/65536 px, the fraction carried over, so slow speeds are exact.
+            carry_ += uint32_t(pxPerS * 65536.0f * float(dtMs) / 1000.0f);
+            pos_ += carry_ >> 8;
+            carry_ &= 0xFF;
 
             // Wrap once the first copy has left on the left; the ribbon repeats
             // every width + gap.
@@ -311,13 +339,15 @@ namespace
                 return CRGB::White;
             case 4:
             {
-                // Glitter: a fast noise field lights a few points of each
-                // letter white. Noise, not random8, so a sparkle swells and
-                // fades over a few frames instead of strobing.
-                const uint8_t n = inoise8(uint16_t(x * 120), uint16_t(y * 120), uint16_t(noise_ * 2));
-                const uint8_t s = qsub8(n, 140);
-                const uint8_t s2 = qadd8(s, s);
-                return blend(color_, CRGB::White, qadd8(s2, s2));
+                // Glitter: every screen point has its own slow clock, offset by
+                // a hash; for a short part of its cycle the point swells white
+                // and fades - over ~10 frames, so it twinkles, not strobes.
+                // A hash, not noise: this runs for every inked dot.
+                const auto h = uint8_t((x * 37 + y * 113) ^ (x * y * 29));
+                const auto ph = uint8_t(h * 7 + uint8_t(noise_ / 5));
+                if (ph >= 48) return color_;
+                const uint8_t s = ph < 24 ? uint8_t(ph * 10) : uint8_t((48 - ph) * 10);
+                return blend(color_, CRGB::White, s);
             }
             default:
                 return color_;
@@ -326,17 +356,28 @@ namespace
 
         // A dim wash of the text's own colours behind it, slowly breathing, so
         // a dark room does not see a black lamp with a few letters on it.
+        //
+        // The wash is slow and soft, so noise is sampled on a 5x5 grid (one
+        // node every 4 px, 25 calls a frame instead of 256) and interpolated.
         void background(const core::Frame& f) const
         {
+            uint8_t grid[5][5];
+            const auto z = uint16_t(noise_ / 4);
+            for (uint8_t j = 0; j < 5; ++j)
+                for (uint8_t i = 0; i < 5; ++i) grid[j][i] = inoise8(uint16_t(i * 120), uint16_t(j * 120 + z));
             for (uint8_t y = 0; y < f.height(); ++y)
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
                     CRGB& px = f.at(x, y);
                     const uint8_t m = px.r > px.g ? (px.r > px.b ? px.r : px.b) : (px.g > px.b ? px.g : px.b);
                     if (m >= 250) continue;
-                    const uint8_t n = inoise8(uint16_t(x * 30), uint16_t(y * 30), uint16_t(noise_ / 4));
+                    const uint8_t gx = x >> 2, gy = y >> 2, fx = uint8_t((x & 3) * 64), fy = uint8_t((y & 3) * 64);
+                    const uint8_t top = lerp8by8(grid[gy][gx], grid[gy][gx + 1], fx);
+                    const uint8_t bot = lerp8by8(grid[gy + 1][gx], grid[gy + 1][gx + 1], fx);
+                    const uint8_t n = lerp8by8(top, bot, fy);
                     const uint8_t level = uint8_t(3 + scale8(n, 9));
-                    CRGB bg = paint(int16_t(x), int16_t(y), uint8_t(x / 6));
+                    // Glitter belongs on the letters; the wash takes the plain colour.
+                    CRGB bg = mode_ == 4 ? color_ : paint(int16_t(x), int16_t(y), uint8_t(x / 6));
                     bg.nscale8_video(scale8(level, uint8_t(255 - m)));
                     px += bg;
                 }
@@ -363,7 +404,18 @@ namespace
             {
                 step_ -= 20;
                 ++tick_;
+                // Cooling noise, one 2D sample per 2x2 cell: 64 calls a step,
+                // not 240 - the tongues are wider than a pixel anyway.
+                uint8_t cool2[MATRIX_WIDTH / 2 + 1];
                 for (uint8_t y = uint8_t(h - 1); y >= 1; --y)
+                {
+                    if (y == h - 1 || (y & 1) == 1)
+                        for (uint8_t i = 0; i < (w + 1) / 2; ++i)
+                        {
+                            const uint8_t n = inoise8(uint16_t(i * 140 + tick_ * 3), uint16_t((y >> 1) * 100 - tick_ * 14));
+                            const uint8_t spread = qsub8(n, 64);
+                            cool2[i] = uint8_t(8 + scale8(qadd8(spread, spread), 80));
+                        }
                     for (uint8_t x = 0; x < w; ++x)
                     {
                         const uint8_t* below = &heat_[(y - 1) * w];
@@ -372,13 +424,9 @@ namespace
                         const uint16_t rise = uint16_t((below[x] * 2 + l + r) >> 2);
                         // Cooling from noise, not random8: tongues that waver
                         // over several frames instead of flickering per frame.
-                        const uint8_t n = inoise8(uint16_t(x * 70), uint16_t(y * 50 - tick_ * 14), uint16_t(tick_ * 3));
-                        const uint8_t spread = qsub8(n, 64);
-                        const uint8_t cool = uint8_t(8 + scale8(qadd8(spread, spread), 80));
-                        uint8_t& cell = heat_[y * w + x];
-                        const uint8_t next = qsub8(uint8_t(rise > 255 ? 255 : rise), cool);
-                        cell = next;
+                        heat_[y * w + x] = qsub8(uint8_t(rise > 255 ? 255 : rise), cool2[x >> 1]);
                     }
+                }
                 for (uint8_t x = 0; x < w; ++x) heat_[x] = qsub8(heat_[x], 40);
             }
 
@@ -399,6 +447,7 @@ namespace
 
         uint32_t pos_ = 0;           // Q8 px scrolled since the text entered
         uint32_t noise_ = 0;
+        uint32_t carry_ = 0;         // 1/65536 px not yet in pos_
         core::Phase hue_;
         core::Phase wave_;
         Face face_ = faceOf(0);
