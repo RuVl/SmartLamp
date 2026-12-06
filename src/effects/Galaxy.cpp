@@ -4,6 +4,15 @@
 // spiral without the galaxy: full screen, high contrast, endlessly pulling
 // inward, in black and white or in rainbow colours.
 //
+// The lamp is a tube, and the two modes take it differently. The galaxy is
+// an object: it stays on the front, its arms fade out before they reach the
+// back, and the sky behind is dark with a few stars - nothing to cut at the
+// joint. Гипноз is a pattern over the whole lamp, so it is rolled onto the
+// tube: the angle is the way round the lamp (16 columns = one turn, the arms
+// a whole number of stripes) and the radius is the distance from the middle
+// row - a barber pole whose stripes slide into the lamp's waist from above
+// and below.
+//
 // Own implementation (spinwheel idea after zranger, MIT).
 
 #include <FastLED.h>
@@ -41,8 +50,9 @@ namespace
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            // Turns a second: 0.05 at 1, 1.5 at 100.
-            const auto rate = int32_t(core::sliderMapF(speed, 50.0f, 1500.0f));
+            // Turns a second: 0.05 at 1, 1 at 100. 1.5 made a pinwheel of
+            // the galaxy, three arms flicking past a second.
+            const auto rate = int32_t(core::sliderMapF(speed, 50.0f, 1000.0f));
             const uint16_t spin = spin_.advance(dtMs, rate);
             const auto n = uint8_t(arms);
             // The arm angle for n arms; the u16 product wraps exactly on a
@@ -67,8 +77,9 @@ namespace
             for (uint8_t y = 0; y < f.height(); ++y)
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const uint8_t a = core::polarAngle(x, y);
-                    const uint8_t r = core::polarRadius(x, y);
+                    const bool flat = m == kGalaxy;
+                    const uint8_t a = flat ? core::polarAngle(x, y) : uint8_t(x * (256 / kCols));
+                    const uint8_t r = flat ? core::polarRadius(x, y) : uint8_t(rowR(y, f.height()));
                     const auto phase = uint8_t(a * n - ((int32_t(r) * wind) >> 4) - turn);
                     uint8_t arm = core::isin8(phase);
                     CRGB& px = f.at(x, y);
@@ -87,10 +98,11 @@ namespace
                     // Narrower arms with dark lanes between them.
                     arm = scale8(arm, arm);
                     // Arms keep their light to a third of the way out, then
-                    // fade to nothing at 8.5 px, so the corners are empty sky
-                    // and the galaxy reads as an object, not a pattern.
-                    // 742/256 = 255/88.
-                    const uint8_t fall = r <= 48 ? 255 : (r >= 136 ? 0 : uint8_t(255 - (((r - 48) * 742) >> 8)));
+                    // fade to nothing at 7.5 px - the columns either side of
+                    // the joint - so the back of the lamp is empty sky and the
+                    // galaxy reads as an object on the front, not a pattern
+                    // cut at the joint. 907/256 = 255/72.
+                    const uint8_t fall = r <= 48 ? 255 : (r >= 120 ? 0 : uint8_t(255 - (((r - 48) * 907) >> 8)));
                     if (fall == 0 || arm == 0)
                     {
                         px = CRGB::Black;
@@ -128,6 +140,17 @@ namespace
         }
 
     private:
+        static constexpr uint8_t kCols = MATRIX_WIDTH;
+        static_assert(256 % kCols == 0, "the stripes of Гипноз close round the lamp only if a turn is whole columns");
+
+        // Distance of row y from the lamp's middle row, in polar radius units
+        // (16 per pixel).
+        static int32_t rowR(uint8_t y, uint8_t h)
+        {
+            const int32_t d = 2 * int32_t(y) - (h - 1);
+            return (d < 0 ? -d : d) * 8;
+        }
+
         core::Phase spin_;
         core::Phase twinkle_;
         uint32_t dust_ = 0;
