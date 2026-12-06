@@ -29,23 +29,30 @@ namespace
 
         // All bobs back to the start line. The future "Отпустить" button calls
         // this; until then the cycle itself brings them back.
-        void release() { cycle_ = 0; }
+        void release() { cycle_ = base_ = 0; }
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
             if (int16_t(period) != periodSeen_ || int16_t(trail) != trailSeen_) configure();
 
-            // The cycle is a fraction of a turn in Q32, accumulated: a new
-            // period only changes how fast it runs from here, so the picture
-            // never jumps, and the realignment at the wrap stays exact.
-            cycle_ += perMs_ * dtMs;
+            // Linear, not exponential: it is a count of swings, and what the eye
+            // follows is how many waves fit across the matrix.
+            const auto n = uint32_t(10 + (int32_t(swings) - 1) * 50 / 99);
+
+            // Column i makes n + i swings per cycle: its phase is
+            // base + i x cycle, where base turns n times a cycle. Both are
+            // fractions of a turn in Q32, accumulated (and wrapping, which
+            // is exactly "mod one turn"): a new period or swing count only
+            // changes how fast they run from here, so no bob ever jumps. All
+            // columns meet again whenever the cycle wraps, as i x cycle is
+            // then a whole number of turns and base is common to all.
+            const uint32_t step = perMs_ * dtMs;
+            cycle_ += step;
+            base_ += n * step;
 
             f.fade(core::dtFade(dtMs, fade_));
 
             const uint8_t w = f.width();
-            // Linear, not exponential: it is a count of swings, and what the eye
-            // follows is how many waves fit across the matrix.
-            const int32_t n = 10 + (int32_t(swings) - 1) * 50 / 99;
             const bool bySpeed = int(color) == 1;
             const uint8_t hueBase = hue_.advance(dtMs, 30) >> 8;
             const core::Q8 mid = core::q8(f.height() - 1) / 2;
@@ -55,10 +62,7 @@ namespace
             CRGB prevC;
             for (uint8_t i = 0; i < w; ++i)
             {
-                // Column i makes n + i swings per cycle. A whole number of
-                // turns per cycle is what brings them all back together; the
-                // product in 64 bits keeps it exact for any cycle position.
-                const auto phase = uint16_t((uint64_t(n + i) * cycle_) >> 16);
+                const auto phase = uint16_t((base_ + uint32_t(i) * cycle_) >> 16);
                 // Start at the top of the swing (cos), where a released bob is.
                 const int32_t s = core::sinFull(uint16_t(phase + 16384));
                 const core::Q8 y = mid + core::Q8((int64_t(amp) * s) >> 15);
@@ -126,6 +130,7 @@ namespace
         }
 
         uint32_t cycle_ = 0;
+        uint32_t base_ = 0;
         uint32_t perMs_ = 0;
         core::Phase hue_;
         int16_t periodSeen_ = -1;
