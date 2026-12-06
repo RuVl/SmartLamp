@@ -3,8 +3,13 @@
 // in slow, swirling motion and settles on the roofs, branches and ground;
 // a few flakes keep falling, and every so often (or on «Встряхнуть») the
 // globe is shaken and it all whirls up again.
+//
+// The lamp is a cylinder: the scene stands on the front, and the liquid and
+// the snow go all the way round - no glass at the sides, a swirl that is a
+// noise ring, piles that settle across the joint.
 #include <FastLED.h>
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Flash.h"
 #include "core/Osc.h"
@@ -27,16 +32,16 @@ namespace
         "................"
         "................"
         "................"
-        ".............t.."
-        ".............t.."
-        "......r.....ttt."
-        ".....rrrr...ttt."
-        "....rrrrrr..ttt."
-        "..rrrrrrrrr.ttt."
-        "...wwwwwww.ttttt"
-        "...woowwww.ttttt"
-        "...woowdd..ttttt"
-        "...wwwwdd....k.."
+        "............t..."
+        "............t..."
+        ".....r.....ttt.."
+        "....rrrr...ttt.."
+        "...rrrrrr..ttt.."
+        ".rrrrrrrrr.ttt.."
+        "..wwwwwww.ttttt."
+        "..woowwww.ttttt."
+        "..woowdd..ttttt."
+        "..wwwwdd....k..."
         "################"
         "################";
     constexpr char kTree[] =
@@ -210,7 +215,7 @@ namespace
             for (uint8_t i = 0; i < kMaxFlakes; ++i)
             {
                 Flake& p = flakes_[i];
-                p.x = int16_t(random16(15 * 256));
+                p.x = int16_t(random16(kW * 256));
                 p.y = int16_t(random16(4 * 256, 15 * 256));
                 p.vx = p.vy = 0;
                 p.active = true;
@@ -246,7 +251,7 @@ namespace
                 Flake& p = flakes_[i];
                 if (p.active) continue;
                 depth_[deepest] = uint8_t(depth_[deepest] - kPerFlake);
-                p.x = int16_t(random16(15 * 256));
+                p.x = int16_t(random16(kW * 256));
                 p.y = int16_t(15 * 256);
                 p.vx = p.vy = 0;
                 p.active = true;
@@ -261,12 +266,28 @@ namespace
         // The liquid's velocity at a point: the curl of a slowly changing noise
         // field, which swirls without sources or sinks - flakes circle and
         // eddy instead of bunching up. Q8 px/s per unit of `amp`.
+        //
+        // The field is a ring round the lamp, like core::CylNoise but at a
+        // subpixel x (the derivative needs x +- a fraction of a column): the
+        // column angle goes round a circle in the noise plane, the height is
+        // the third axis, and time moves the circle's centre.
         // TODO(helpers): replace with a shared curl-noise helper if one lands.
+        static constexpr int32_t kCurlStep = 40;                               // noise units a column
+        static constexpr int32_t kCurlR = kCurlStep * kW * 10430 / 65536;    // ring radius
+        static constexpr int32_t kCurlDx = 12 * 256 / kCurlStep;              // 12 noise units, Q8 px
+
+        uint8_t curlNoise(int32_t x, uint16_t ny, uint16_t c) const
+        {
+            const auto a = uint16_t(x * (65536 / (kW * 256)));
+            return inoise8(uint16_t(32768 + c + ((kCurlR * core::icos16(a)) >> 15)),
+                           uint16_t(32768 + (c >> 1) + ((kCurlR * core::isin16(a)) >> 15)), ny);
+        }
+
         void curl(int16_t x, int16_t y, int32_t amp, int32_t& u, int32_t& v) const
         {
-            const auto nx = uint16_t((x * 40) >> 8), ny = uint16_t((y * 40) >> 8), nz = uint16_t(t_ >> 8);
-            const int32_t dPdy = int32_t(inoise8(nx, uint16_t(ny + 12), nz)) - inoise8(nx, uint16_t(ny - 12), nz);
-            const int32_t dPdx = int32_t(inoise8(uint16_t(nx + 12), ny, nz)) - inoise8(uint16_t(nx - 12), ny, nz);
+            const auto ny = uint16_t((y * kCurlStep) >> 8), c = uint16_t(t_ >> 8);
+            const int32_t dPdy = int32_t(curlNoise(x, uint16_t(ny + 12), c)) - curlNoise(x, uint16_t(ny - 12), c);
+            const int32_t dPdx = int32_t(curlNoise(x + kCurlDx, ny, c)) - curlNoise(x - kCurlDx, ny, c);
             u = dPdy * amp;
             v = -dPdx * amp;
         }
@@ -281,10 +302,9 @@ namespace
             // The liquid: a gentle drift always, a storm right after a shake.
             int32_t u = 0, v = 0;
             curl(p.x, p.y, 6 + (energy_ >> 1), u, v);
-            // The liquid slides along the glass, it does not flow into it -
-            // otherwise flakes collect in a stripe on the wall.
-            if (u < 0 && p.x < 512) u = u * p.x / 512;
-            if (u > 0 && p.x > 13 * 256) u = u * (15 * 256 - p.x) / 512;
+            // The liquid slides along the glass at the top, it does not flow
+            // into it - otherwise flakes collect in a stripe there. There is
+            // no glass at the sides: the globe goes round the lamp.
             if (v > 0 && p.y > 13 * 256) v = v * (15 * 256 - p.y) / 512;
             // Gravity minus buoyancy: terminal speed 0.9 / visc px/s, so at
             // the default a flake takes half a minute from top to bottom.
@@ -300,16 +320,15 @@ namespace
             vy = vy > 8000 ? 8000 : (vy < -8000 ? -8000 : vy);
             int32_t x = p.x + (vx * dtMs) / 1000;
             int32_t y = p.y + (vy * dtMs) / 1000;
-            // The glass.
-            if (x < 0) { x = 0; vx = -vx / 2; }
-            if (x > 15 * 256) { x = 15 * 256; vx = -vx / 2; }
+            // Round the lamp sideways; the glass only on top.
+            x = core::wrapQ8(x);
             if (y > 15 * 256) { y = 15 * 256; vy = -vy / 2; }
             p.vx = int16_t(vx);
             p.vy = int16_t(vy);
             p.x = int16_t(x);
             p.y = int16_t(y);
             // Landed on the pile in its column (or swirled into the scene).
-            const auto col = uint8_t((x + 128) >> 8);
+            const auto col = uint8_t(core::wrapX((x + 128) >> 8));
             if (vy <= 0 && y <= pileTop(col) && energy_ < 60)
             {
                 p.active = false;
@@ -317,8 +336,8 @@ namespace
                 uint8_t to = col;
                 for (int dir = -1; dir <= 1; dir += 2)
                 {
-                    const int n = col + dir;
-                    if (n >= 0 && n < kW && surface_[n] == surface_[col] && depth_[n] + 2 < depth_[to]) to = uint8_t(n);
+                    const auto n = uint8_t(core::wrapX(col + dir));
+                    if (surface_[n] == surface_[col] && depth_[n] + 2 < depth_[to]) to = n;
                 }
                 if (depth_[to] < kMaxDepth) depth_[to] = uint8_t(depth_[to] + kPerFlake);
             }
@@ -339,8 +358,8 @@ namespace
             for (uint8_t x = 0; x < kW; ++x)
                 for (int8_t dir = -1; dir <= 1; dir += 2)
                 {
-                    const int n = x + dir;
-                    if (n < 0 || n >= kW || surface_[n] != surface_[x]) continue;
+                    const auto n = uint8_t(core::wrapX(x + dir));
+                    if (surface_[n] != surface_[x]) continue;
                     if (depth_[x] > depth_[n] + 3)
                     {
                         --depth_[x];
