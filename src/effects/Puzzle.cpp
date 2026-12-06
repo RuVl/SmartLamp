@@ -3,6 +3,13 @@
 // lock of four spinning rings. Each mixes itself up move by move, then plays
 // the moves back in reverse until it is solved, glows for a moment, and
 // starts again.
+//
+// The lamp is a tube, and the grid of four tiles of four pixels goes round
+// it exactly: rows slide and lock rings spin round the lamp, and in the
+// fifteen puzzle a tile can slide across the joint, as round a real
+// cylinder. The dark gap between tiles falls on the joint, where a rolled
+// matrix's seam is least visible ("seam" in the preview reads ~2 because a
+// gap meets a tile there, as at every tile edge).
 // Idea: FireLamp/SottNick puzzle effects. Own implementation.
 
 #include <FastLED.h>
@@ -45,7 +52,8 @@ namespace
             if (int16_t(speed) != speedSeen_)
             {
                 speedSeen_ = speed;
-                moveMs_ = core::sliderMap(speedSeen_, 2000, 125); // 0.5 .. 8 moves a second
+                // 0.5 .. 5 moves a second: faster, a sliding tile is a blink.
+                moveMs_ = core::sliderMap(speedSeen_, 2000, 200);
             }
             if (uint8_t(mode) != modeSeen_) reset();
 
@@ -148,8 +156,9 @@ namespace
                 uint8_t n = 0;
                 const uint8_t gx = gap_ % kGrid;
                 const uint8_t gy = gap_ / kGrid;
-                if (gx > 0) options[n++] = uint8_t(gap_ - 1);
-                if (gx + 1 < kGrid) options[n++] = uint8_t(gap_ + 1);
+                // Round the lamp there is always a tile on either side.
+                options[n++] = uint8_t(gy * kGrid + (gx + kGrid - 1) % kGrid);
+                options[n++] = uint8_t(gy * kGrid + (gx + 1) % kGrid);
                 if (gy > 0) options[n++] = uint8_t(gap_ - kGrid);
                 if (gy + 1 < kGrid) options[n++] = uint8_t(gap_ + kGrid);
                 for (;;)
@@ -271,7 +280,11 @@ namespace
             if (resting_) return;
             // The moving tile, Wu-split along the axis it slides on.
             const uint8_t v = tile_[from];
-            const int32_t dx = (int32_t(gap_ % kGrid) - from % kGrid) * kTile * int32_t(t);
+            // One tile either way; three the other way is one across the joint.
+            int32_t tx = int32_t(gap_ % kGrid) - from % kGrid;
+            if (tx > 1) tx -= kGrid;
+            if (tx < -1) tx += kGrid;
+            const int32_t dx = tx * kTile * int32_t(t);
             const int32_t dy = (int32_t(gap_ / kGrid) - from / kGrid) * kTile * int32_t(t);
             for (uint8_t ly = 0; ly < kTile - 1; ++ly)
                 for (uint8_t lx = 0; lx < kTile - 1; ++lx)
