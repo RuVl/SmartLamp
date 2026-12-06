@@ -22,7 +22,7 @@
 
 namespace
 {
-    constexpr uint8_t kParticles = 48;
+    constexpr uint8_t kParticles = 64;
     constexpr uint8_t kStickX = 7;
     constexpr uint8_t kTipY = 3; // stick in rows 0..2, glowing tip in row 3
 
@@ -56,9 +56,11 @@ namespace
 
             // Trails: fade a little, then add this frame's particles. Ink
             // lingers longer in water than smoke in air.
-            f.fade(core::dtFade(dtMs, ink ? 6 : 8));
+            // Smoke trails last ~0.7 s: shorter, and the Wu dots of a thin
+            // plume never add up to more than a dim haze.
+            f.fade(core::dtFade(dtMs, ink ? 6 : 4));
             // A touch of blur softens the ribbons into wisps and clouds.
-            core::blur2d(f, ink ? 12 : 16);
+            core::blur2d(f, ink ? 12 : 10);
             if (ink)
                 dropInk(dtMs);
             else
@@ -85,12 +87,12 @@ namespace
             rateSeen_ = r;
             turbAmp_ = uint16_t(51 + (461 * (t - 1)) / 99); // x256: 0.2 .. 2
             // "Густота" is what the eye sees as thicker smoke: more particles
-            // (3..11 a second - 11 fills the pool for their 4.4 s life), a
+            // (4..9 a second - 9 fills the pool for their 7 s life), a
             // wider thread and brighter wisps. Past the pool, more particles
             // would add nothing under Max.
-            emitRate_ = uint16_t(core::sliderMapF(r, 3.0f, 11.0f) * 256.0f);
+            emitRate_ = uint16_t(core::sliderMapF(r, 4.0f, 9.0f) * 256.0f);
             spread_ = uint8_t(16 + (112 * (r - 1)) / 99); // half width at the tip, Q8 px: 0.06 .. 0.5
-            smokeBri_ = uint8_t(170 + (85 * (r - 1)) / 99);
+            smokeBri_ = uint8_t(200 + (55 * (r - 1)) / 99);
             dropEvery_ = uint16_t(core::sliderMapF(r, 4000.0f, 600.0f));
         }
 
@@ -146,9 +148,10 @@ namespace
         {
             const auto t = uint16_t(flow_ >> 2);
             const uint8_t h = f.height();
-            // Age per frame, with the remainder carried: smoke lives ~4.5 s,
-            // ink ~8 s.
-            ageAcc_ += uint16_t(dtMs * (ink ? 32 : 60));
+            // Age per frame, with the remainder carried: smoke lives ~7 s,
+            // long enough to climb to the top rows before it dissolves; ink
+            // ~8 s.
+            ageAcc_ += uint16_t(dtMs * (ink ? 32 : 38));
             const auto ageStep = uint8_t(ageAcc_ >> 10);
             ageAcc_ &= 1023;
             for (Particle& p : parts_)
@@ -177,9 +180,9 @@ namespace
                 int32_t vy = (-int32_t(dpdx) * 60 * int32_t(turbAmp_) >> 8) * mix >> 8;
                 vx += int32_t(p.vx) * 32;
                 vy += int32_t(p.vy) * 32;
-                // Buoyancy: smoke leaves the tip at ~3 px/s and slows to half
-                // that as it mixes with the air.
-                if (!ink) vy += core::q8(3) - ((core::q8(1.5) * mix) >> 8);
+                // Buoyancy: smoke leaves the tip at ~3 px/s and slows to two
+                // thirds of that as it mixes with the air.
+                if (!ink) vy += core::q8(3) - ((core::q8(1) * mix) >> 8);
                 else
                 {
                     // Thrown ink slows in the water and then sinks gently.
