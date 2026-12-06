@@ -1,12 +1,11 @@
 // Distortion waves: three colour fields - red, green, blue - each rippling
 // out of its own wandering centre and bent by a slow cosine distortion, so
-// where they overlap the colours mix like an oil film. Two more takes on the
+// where they overlap the colours mix like an oil film. One more take on the
 // same "sum of waves" idea: Синусоид (rings from three wandering centres,
-// one per channel, moiré where they cross) and Плазма (the demoscene
-// sum-of-sines through a palette).
+// one per channel, moiré where they cross). Palette plasma is «Шум 3D»'s.
 //
-// Idea: WLED "Distortion Waves" (ldirko), Stefan Petrick's Sinusoid, the
-// demoscene plasma. Own implementation.
+// Idea: WLED "Distortion Waves" (ldirko), Stefan Petrick's Sinusoid. Own
+// implementation.
 
 #include <FastLED.h>
 
@@ -14,7 +13,6 @@
 #include "core/Fixed.h"
 #include "core/Flash.h"
 #include "core/Osc.h"
-#include "core/Palettes.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
 
@@ -24,7 +22,6 @@ namespace
     {
         kWaves,
         kSinusoid,
-        kPlasma,
     };
 
     // Phase indices. Every moving quantity has its own accumulator, so the
@@ -41,21 +38,19 @@ namespace
         kC3,
         kC4,
         kC5,
-        kHue,
         kPhases,
     };
 
     // Base rates in millihertz at speed factor 1. The centres use pairwise
     // unrelated rates so the three of them never fall into step.
     // In flash: a const array indexed at run time would sit in DRAM.
-    alignas(4) const uint8_t kRate[kPhases] CORE_PROGMEM = {120, 60, 40, 93, 71, 131, 167, 67, 113, 9};
+    alignas(4) const uint8_t kRate[kPhases] CORE_PROGMEM = {120, 60, 40, 93, 71, 131, 167, 67, 113};
 
     struct DistortionWaves final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(scale, "Масштаб", 1, 100, 45);
-        PARAM(mode, "Вариант", core::Select{FSTR("Волны;Синусоид;Плазма"), 0});
-        PARAM(palette, "Палитра плазмы", core::Select{core::paletteOptions(), 0});
+        PARAM(mode, "Вариант", core::Select{FSTR("Волны;Синусоид"), 0});
 
         void begin(core::Frame&) override
         {
@@ -75,7 +70,6 @@ namespace
             switch (uint8_t(mode))
             {
                 case kSinusoid: sinusoid(f); break;
-                case kPlasma: plasma(f); break;
                 default: waves(f); break;
             }
         }
@@ -182,38 +176,6 @@ namespace
                     uint8_t m = out[0] < out[1] ? out[0] : out[1];
                     if (out[2] < m) m = out[2];
                     f.at(x, y) = CRGB(qsub8(out[0], m), qsub8(out[1], m), qsub8(out[2], m));
-                }
-        }
-
-        void plasma(core::Frame& f) const
-        {
-            // Spatial frequency, phase units per pixel.
-            const auto s = uint8_t(core::sliderMapF(scale, 8.0f, 40.0f));
-            const auto p1 = uint8_t(ph_[kA].get() >> 8);
-            const auto p2 = uint8_t(ph_[kC2].get() >> 7);
-            const auto p3 = uint8_t(ph_[kC4].get() >> 7);
-            const auto p4 = uint8_t(ph_[kA2].get() >> 6);
-            const core::Q8 cx = centre(kC0, f.width());
-            const core::Q8 cy = centre(kC1, f.height());
-            const core::PaletteRef p = core::palette(uint8_t(palette));
-            // Drift through a cyclic palette; a linear one (fire: black to
-            // white) would wrap its ends into each other.
-            const auto hue = uint8_t(p.cyclic ? ph_[kHue].get() >> 8 : 0);
-
-            for (uint8_t y = 0; y < f.height(); ++y)
-                for (uint8_t x = 0; x < f.width(); ++x)
-                {
-                    const uint32_t d = core::hypot32(core::q8(x) - cx, core::q8(y) - cy); // Q8
-                    const uint16_t sum = core::isin8(uint8_t(x * s + p1)) + core::isin8(uint8_t(y * s - p2)) +
-                                         core::isin8(uint8_t(((x + y) * s >> 1) + p3)) +
-                                         core::isin8(uint8_t(((d * s) >> 8) - p4));
-                    // The sum of four sines bunches up around the middle.
-                    // Doubling it and folding the overflow back (a triangle)
-                    // spreads it over the whole palette with no seam, for
-                    // linear palettes as well as cyclic ones.
-                    const uint16_t v = uint16_t((sum >> 2) * 2);
-                    const auto idx = uint8_t(v > 255 ? 511 - v : v);
-                    f.at(x, y) = p(uint8_t(idx + hue));
                 }
         }
 

@@ -32,6 +32,10 @@ namespace
     // of spirals left in a corner.
     constexpr uint16_t kSyncOrder = 150; // of 256
     constexpr uint16_t kSyncMs = 3000;
+    // A dish without a single defect is a plane wave or plain sync: either
+    // way the whole lamp changes colour as one. The order parameter misses
+    // a plane wave wrapped round the torus, so defects are counted too.
+    constexpr uint16_t kQuietMs = 1500;
     constexpr uint16_t kLifetimeMs = 45000;
 
     // Diffusion of phase per step: 0.13 of a neighbour's difference (the
@@ -39,13 +43,16 @@ namespace
     // explicit Euler overshoots.
     constexpr int32_t kCouple = 1356;
 
+    // «Спирали»: the dimmest point of an arm, of 255.
+    constexpr uint8_t kArmFloor = 56;
+
     // A turn of the colour wheel per this many simulation steps.
     constexpr int32_t kStepsPerTurn = 48;
 
     struct Oscillator final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(twist, "Закрутка", 1, 100, 48);
+        PARAM(twist, "Закрутка", 1, 100, 72);
         PARAM(mode, "Режим", core::Select{FSTR("Спирали;Волны"), 0});
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
 
@@ -60,6 +67,7 @@ namespace
         {
             for (auto& p : phase_) p = random16();
             sync_ = 0;
+            quiet_ = 0;
             life_ = 0;
         }
 
@@ -87,6 +95,7 @@ namespace
                     phase_[((cy + dy) & 15) * kN + ((cx + dx) & 15)] = uint16_t(base + wind);
                 }
             sync_ = 0;
+            quiet_ = 0;
             life_ = 0;
         }
 
@@ -123,8 +132,16 @@ namespace
 
             const uint16_t order = measure();
             sync_ = order > kSyncOrder ? uint16_t(sync_ + dtMs) : 0;
+            // Counting defects walks the whole dish; four times a second is
+            // plenty against a 1.5 s threshold.
+            probeMs_ = uint16_t(probeMs_ + dtMs);
+            if (probeMs_ >= 250)
+            {
+                quiet_ = defects() == 0 ? uint16_t(quiet_ + probeMs_) : 0;
+                probeMs_ = 0;
+            }
             life_ = uint16_t(life_ + (dtMs > 1000 ? 1000 : dtMs));
-            if (sync_ > kSyncMs || life_ > kLifetimeMs) drop();
+            if (sync_ > kSyncMs || quiet_ > kQuietMs || life_ > kLifetimeMs) drop();
             draw(f, dtMs);
         }
 
@@ -170,6 +187,27 @@ namespace
             }
         }
 
+        // Phase defects: lattice squares the phase winds round. Spirals turn
+        // round these and nothing else; a dish without one is synchronised
+        // or a plane wave, however the order parameter reads.
+        uint16_t defects() const
+        {
+            uint16_t n = 0;
+            for (uint8_t y = 0; y < kN; ++y)
+                for (uint8_t x = 0; x < kN; ++x)
+                {
+                    const uint8_t x1 = (x + 1) & 15;
+                    const uint8_t y1 = (y + 1) & 15;
+                    const uint16_t a = phase_[y * kN + x];
+                    const uint16_t b = phase_[y * kN + x1];
+                    const uint16_t c = phase_[y1 * kN + x1];
+                    const uint16_t d = phase_[y1 * kN + x];
+                    const int32_t w = int32_t(int16_t(b - a)) + int16_t(c - b) + int16_t(d - c) + int16_t(a - d);
+                    if (w != 0) ++n;
+                }
+            return n;
+        }
+
         // How synchronised the dish is, 0..256: the length of the mean of all
         // phases as unit vectors.
         uint16_t measure() const
@@ -195,7 +233,16 @@ namespace
                 {
                     const auto ph = uint8_t(phase_[y * kN + x] >> 8);
                     CRGB c;
-                    if (!waves) c = p(uint8_t(ph + hue));
+                    if (!waves)
+                    {
+                        // Arms, not a wash: brightness follows the phase too,
+                        // so each turn of a spiral is one bright arm over a
+                        // dim one. A full-value palette everywhere was 0.77
+                        // of white on average, the brightest decorative
+                        // effect in the lamp.
+                        const uint8_t b = core::icos8(ph);
+                        c = p(uint8_t(ph + hue), uint8_t(kArmFloor + scale8(scale8(b, b), 255 - kArmFloor)));
+                    }
                     else
                     {
                         // Only a narrow band of the cycle glows: thin bright
@@ -236,6 +283,8 @@ namespace
         core::Phase hue_;
         uint16_t rate_ = 0;
         uint16_t sync_ = 0;
+        uint16_t quiet_ = 0;
+        uint16_t probeMs_ = 0;
         uint16_t life_ = 0;
         int16_t speedSeen_ = -1;
         uint8_t carry_ = 0;

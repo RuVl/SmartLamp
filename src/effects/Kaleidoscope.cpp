@@ -25,7 +25,7 @@ namespace
         PARAM(scale, "Масштаб", 1, 100, 60);
         PARAM(sym, "Симметрия", core::Select{FSTR("8;4"), 0});
         PARAM(rot, "Вращение", 1, 100, 55);
-        PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
+        PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 9}); // Закат: glass, not another rainbow wash
 
         void render(core::Frame& f, uint16_t dtMs) override
         {

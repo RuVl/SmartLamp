@@ -19,7 +19,7 @@ namespace
     struct RoundDance final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(count, "Кометы", 1, kMaxComets, 3);
+        PARAM(count, "Огоньки", 1, kMaxComets, 3);
         PARAM(trail, "Шлейф", 1, 100, 60);
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 10});
 

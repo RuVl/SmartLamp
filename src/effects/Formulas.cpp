@@ -14,7 +14,10 @@
 
 namespace
 {
-    constexpr uint8_t kFormulas = 12;
+    constexpr uint8_t kFormulas = 11;
+    // «Авто» opens on «Интерференция»: the rings it used to start with are what
+    // «Тоннель» shows, and the first seconds decide whether a user stays.
+    constexpr uint8_t kAutoFirst = 10;
     constexpr uint32_t kShowMs = 20000;
     constexpr uint32_t kFadeMs = 1500;
     constexpr uint16_t kRadPerPx = 652; // one radian per pixel of polar radius (16 per px): 10430 / 16
@@ -31,7 +34,7 @@ namespace
     {
         PARAM(formula, "Формула",
               core::Select{FSTR("Авто;Кольца;Волны;Вращение;Шахматы;Серпинский;Пульс;Ромбы;Дождь;Диагональ;"
-                                "Интерференция;Спираль;Мерцание"),
+                                "Интерференция;Мерцание"),
                            0});
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(pos, "Цвет +", core::Color{0x40D0FF});
@@ -55,8 +58,8 @@ namespace
                 autoMs_ = (autoMs_ + dtMs) % (kShowMs * kFormulas);
                 const uint32_t slot = autoMs_ / kShowMs;
                 const uint32_t into = autoMs_ % kShowMs;
-                a = uint8_t(1 + slot);
-                b = uint8_t(1 + (slot + 1) % kFormulas);
+                a = uint8_t(1 + (kAutoFirst - 1 + slot) % kFormulas);
+                b = uint8_t(1 + (kAutoFirst + slot) % kFormulas);
                 if (into > kShowMs - kFadeMs) mix = uint8_t(((into - (kShowMs - kFadeMs)) * 255) / kFadeMs);
             }
             prepare();
@@ -69,8 +72,11 @@ namespace
                     int32_t v = value(a, x, y);
                     if (mix > 0) v += ((value(b, x, y) - v) * mix) >> 8;
                     CRGB c = v >= 0 ? plus : minus;
-                    const int32_t m = v >= 0 ? v : -v;
-                    c.nscale8_video(uint8_t(m > 255 ? 255 : m));
+                    int32_t m = v >= 0 ? v : -v;
+                    if (m > 255) m = 255;
+                    // Squared: only the crests glow, so the pattern reads as
+                    // lines on dark rather than two colours filling the frame.
+                    c.nscale8_video(uint8_t((m * m) >> 8));
                     f.at(x, y) = c;
                 }
         }
@@ -152,8 +158,6 @@ namespace
                 // One radian a pixel (d is Q8): 10430 / 256 = 41.
                 return int16_t((s(uint16_t(d1 * 41 - 3 * p)) + s(uint16_t(d2 * 41 - 3 * p))) >> 1);
             }
-            case 11: // one spiral arm, winding outwards
-                return s(uint16_t(core::polarAngle(x, y) * 256 + core::polarRadius(x, y) * kRadPerPx - 3 * p));
             default:
             {
                 // Twinkle: every pixel its own phase and pace, sparkles of
