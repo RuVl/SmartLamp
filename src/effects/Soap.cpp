@@ -129,7 +129,7 @@ namespace
                 // clock and the drags together. Scaling only the clock left
                 // the drag field frozen at the slow end, so every row kept
                 // sliding the same way and speed 1 churned faster than 35.
-                const float pace = core::sliderMapF(speedSeen_, 0.15f, 2.5f);
+                const float pace = core::sliderMapF(speedSeen_, 0.15f, 1.8f);
                 // Noise time in units per ms, Q12: 0.33 lattice cells a second
                 // at pace 1. Fine units, so the slow end still moves.
                 rate_ = uint32_t(0.084f * pace * 4096.0f + 0.5f);
