@@ -11,6 +11,7 @@
 #include "core/Draw.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -105,20 +106,27 @@ namespace
             k.fall = 0;
         }
 
-        // Ground drifts, in quarter pixels: start as low hills so the switch
-        // shows something at once, then grow from landed flakes.
+        // Ground drifts, in quarter pixels. Every column gets its own cap
+        // from a smooth random profile (1.5..6 px hills), so heavy snow
+        // piles into a landscape instead of filling up to one flat slab.
+        // They start at a third of it so the switch shows something at once,
+        // then grow from landed flakes.
         void settle(core::Frame& f)
         {
             const uint8_t seed = random8();
             for (uint8_t x = 0; x < f.width() && x < MATRIX_WIDTH; ++x)
-                height_[x] = uint8_t(2 + (sin8(uint8_t(seed + x * 23)) >> 5) + (sin8(uint8_t(seed * 3 + x * 61)) >> 6));
+            {
+                cap_[x] = uint8_t(6 + (core::isin8(uint8_t(seed + x * 23)) >> 4) + (core::isin8(uint8_t(seed * 3 + x * 61)) >> 6));
+                height_[x] = uint8_t(1 + cap_[x] / 3);
+            }
             meltMs_ = 0;
         }
 
-        // A Wu dot with its four shares boosted by gain/256 (capped at the full
-        // colour): a plain Wu dot between pixels is four grey quarters, a
-        // flake should stay a bright speck. Near flakes get more, so they
-        // read bigger.
+        // A Wu dot normalised to its heaviest share: that pixel gets the full
+        // colour, the others keep their ratio to it, times gain/512. A plain
+        // Wu dot between pixels is four grey quarters, and boosting all four
+        // makes a 2x2 block; this is one bright speck with a soft edge, near
+        // flakes (more gain) a little bigger.
         static void splat(core::Frame& f, core::Q8 x, core::Q8 y, CRGB c, uint16_t gain)
         {
             const int32_t px = core::q8Floor(x);
@@ -127,11 +135,20 @@ namespace
             const uint16_t fy = core::q8Frac(y);
             const uint16_t wx[2] = {uint16_t(256 - fx), fx};
             const uint16_t wy[2] = {uint16_t(256 - fy), fy};
+            uint32_t w[2][2];
+            uint32_t top = 1;
             for (uint8_t j = 0; j < 2; ++j)
                 for (uint8_t i = 0; i < 2; ++i)
                 {
-                    const uint32_t w = (((uint32_t(wx[i]) * wy[j]) >> 8) * gain) >> 8;
-                    if (w) core::plot(f, px + i, py + j, c, core::Blend::Max, uint16_t(w > 256 ? 256 : w));
+                    w[j][i] = (uint32_t(wx[i]) * wy[j]) >> 8;
+                    if (w[j][i] > top) top = w[j][i];
+                }
+            for (uint8_t j = 0; j < 2; ++j)
+                for (uint8_t i = 0; i < 2; ++i)
+                {
+                    uint32_t cover = w[j][i] == top ? 256 : (w[j][i] * gain / top) >> 1;
+                    if (cover > 256) cover = 256;
+                    if (cover) core::plot(f, px + i, py + j, c, core::Blend::Max, uint16_t(cover));
                 }
         }
 
@@ -143,12 +160,13 @@ namespace
 
         void land(uint8_t x)
         {
-            if (height_[x] < kMaxDrift) ++height_[x];
-            // A column taller than a neighbour by over a pixel slides onto it.
+            if (height_[x] < cap_[x]) ++height_[x];
+            // A column taller than a neighbour by over a pixel slides onto it,
+            // if that one has room under its own cap.
             const uint8_t l = uint8_t(x == 0 ? MATRIX_WIDTH - 1 : x - 1);
             const uint8_t r = uint8_t(x + 1 == MATRIX_WIDTH ? 0 : x + 1);
             const uint8_t lower = height_[l] < height_[r] ? l : r;
-            if (height_[x] > height_[lower] + 4)
+            if (height_[x] > height_[lower] + 4 && height_[lower] < cap_[lower])
             {
                 --height_[x];
                 ++height_[lower];
@@ -162,20 +180,29 @@ namespace
             meltMs_ = uint16_t(meltMs_ + dtMs);
             const bool melt = meltMs_ >= 6000;
             if (melt) meltMs_ = 0;
-            const CRGB snow(0x50, 0x58, 0x68);
+            // Shaded by depth: a lit crust on top, darker blue-grey below, so
+            // it reads as a drift and not as a grey bar.
+            const CRGB crust(0xA0, 0xA8, 0xB8);
+            const CRGB deep(0x30, 0x34, 0x40);
             for (uint8_t x = 0; x < f.width() && x < MATRIX_WIDTH; ++x)
             {
                 if (melt && height_[x] > 1) --height_[x];
                 const uint8_t h = height_[x];
-                for (uint8_t y = 0; y < (h >> 2); ++y) f.at(x, y) = snow;
-                if (h & 3) f.at(x, uint8_t(h >> 2)) = CRGB(snow).nscale8_video(uint8_t((h & 3) * 64));
+                const uint8_t full = uint8_t(h >> 2);
+                const uint8_t top = (h & 3) ? full : uint8_t(full - 1); // the crust row
+                for (uint8_t y = 0; y < full; ++y)
+                {
+                    const uint8_t below = uint8_t(top - y);
+                    f.at(x, y) = blend(crust, deep, uint8_t(below >= 3 ? 255 : below * 85));
+                }
+                if (h & 3) f.at(x, full) = CRGB(crust).nscale8_video(uint8_t((h & 3) * 64));
             }
         }
 
-        static constexpr uint8_t kMaxDrift = 20; // 5 px
 
         Flake flakes_[kFlakes] = {};
         uint8_t height_[MATRIX_WIDTH] = {};
+        uint8_t cap_[MATRIX_WIDTH] = {};
         uint16_t fall_ = 0;
         uint16_t meltMs_ = 0;
         int16_t speedSeen_ = -1;
