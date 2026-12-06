@@ -13,7 +13,6 @@
 
 #include <FastLED.h>
 
-#include "core/Curve.h"
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Osc.h"
@@ -23,12 +22,13 @@ namespace
 {
     using core::Q8;
 
-    // Blocks: left column, width, top row. Rows 1.. top are the building,
-    // row 0 is the street.
+    // Blocks: left column, width, top row, with a 1-px alley between them.
+    // Rows 1..top are the building, row 0 is the street. Functions, not
+    // arrays: a const array would sit in DRAM.
     constexpr uint8_t kBlocks = 3;
-    constexpr uint8_t kBlockX[kBlocks] = {0, 5, 11};
-    constexpr uint8_t kBlockW[kBlocks] = {5, 6, 5};
-    constexpr uint8_t kBlockTop[kBlocks] = {9, 13, 10};
+    constexpr uint8_t blockX(uint8_t b) { return b == 0 ? 0 : (b == 1 ? 5 : 12); }
+    constexpr uint8_t blockW(uint8_t b) { return b == 1 ? 6 : 4; }
+    constexpr uint8_t blockTop(uint8_t b) { return b == 0 ? 9 : (b == 1 ? 13 : 10); }
     constexpr uint8_t kMaxWindows = 64;
     constexpr uint8_t kOverrides = 4;
     constexpr uint8_t kDrops = 10;
@@ -117,21 +117,23 @@ namespace
         }
 
         // The household behind window i: is the light on at minute t?
-        bool home(uint8_t i, uint16_t t) const
+        // `occupied` (of 255) is how many flats have anyone in them at all.
+        static bool home(uint8_t i, uint16_t t, uint8_t occupied)
         {
             const uint8_t h1 = hash8(uint16_t(i * 3 + 1));
             const uint8_t h2 = hash8(uint16_t(i * 5 + 2));
             const uint8_t h3 = hash8(uint16_t(i * 7 + 3));
-            // Окон горит: how many flats have anyone in them at all.
-            const auto occupied = uint8_t(core::expMap(lit, 1, 100, 60, 255));
             if (h1 >= occupied) return false;
+            // By day a quarter of the flats have someone in with a lamp on -
+            // a city lamp at noon should not be a black panel.
+            if ((h3 & 3) == 0 && within(t, 8 * 60, 17 * 60)) return true;
             const uint16_t evening = uint16_t(17 * 60 + (h2 % 180));        // home 17:00..20:00
             const uint16_t bed = uint16_t(22 * 60 + (h3 % 240));            // bed 22:00..02:00
             if (within(t, evening, bed)) return true;
             if ((h2 & 31) == 0 && within(t, 3 * 60, 3 * 60 + 40)) return true;   // the insomniac
             const uint16_t wake = uint16_t(5 * 60 + 30 + (h3 % 150));        // up 5:30..8:00
             if ((h1 & 3) != 0 && within(t, wake, uint16_t(wake + 25 + h2 % 50))) return true;
-            return (h3 % 11) == 0 && within(t, 8 * 60, 17 * 60);             // works from home
+            return false;
         }
 
         void sky(const core::Frame& f) const
@@ -157,22 +159,26 @@ namespace
         void blocks(const core::Frame& f, uint16_t t, uint16_t dtMs)
         {
             const CRGB warm = color.rgb();
+            // Окон горит: linear, so the whole slider does something.
+            const auto occupied = uint8_t(40 + uint16_t(lit) * 215 / 100);
             const uint8_t step = uint8_t(dtMs >= 255 / 3 ? 255 : dtMs * 3);   // ~85 ms on or off
             uint8_t i = 0;
             for (uint8_t b = 0; b < kBlocks; ++b)
             {
-                const uint8_t x0 = kBlockX[b];
-                const uint8_t w = kBlockW[b];
-                const uint8_t top = kBlockTop[b];
-                const CRGB wall = CRGB(uint8_t(9 + b * 3), uint8_t(8 + b * 2), uint8_t(14 + b));
+                const uint8_t x0 = blockX(b);
+                const uint8_t w = blockW(b);
+                const uint8_t top = blockTop(b);
+                // Each block its own shade, well above the sky, with a lighter
+                // roof edge: buildings, not a grid of dots.
+                const CRGB wall = b == 0 ? CRGB(24, 18, 26) : (b == 1 ? CRGB(16, 17, 30) : CRGB(28, 20, 20));
                 for (uint8_t y = 1; y <= top; ++y)
-                    for (uint8_t x = x0; x < x0 + w; ++x) f.at(x, y) = wall;
+                    for (uint8_t x = x0; x < x0 + w; ++x) f.at(x, y) = y == top ? CRGB(wall).lerp8(CRGB(60, 56, 64), 110) : wall;
 
                 for (uint8_t y = 2; y + 1 <= top; y += 2)
                     for (uint8_t x = uint8_t(x0 + 1); x + 1 < x0 + w; ++x)
                     {
                         if (i >= kMaxWindows) break;
-                        bool on = home(i, t);
+                        bool on = home(i, t, occupied);
                         if (overridden(i)) on = !on;
                         uint8_t& lv = level_[i];
                         if (fresh_) lv = on ? 255 : 0;
