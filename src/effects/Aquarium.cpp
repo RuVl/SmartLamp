@@ -59,6 +59,7 @@ namespace
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(kind, "Рыбы", core::Select{FSTR("Неоны;Золотые;Гуппи;Смешанные"), 3});
         PARAM(bubbles, "Аэратор", core::Switch{true});
+        PARAM(food, "Покормить", core::Button{});
 
         void begin(core::Frame& f) override
         {
@@ -72,7 +73,7 @@ namespace
         }
 
         // Sprinkles food on the surface; the fish go for it. The «Покормить»
-        // button will call this; meanwhile it happens now and then on its own.
+        // button, and now and then on its own.
         void feed()
         {
             const uint8_t cx = random8(3, 13);
@@ -112,9 +113,12 @@ namespace
             if (kindNow != kindSeen_)
             {
                 kindSeen_ = kindNow;
-                for (auto& p : fish_) p.kind = pickKind(kindNow);
+                for (uint8_t i = 0; i < kMaxFish; ++i) fish_[i].kind = pickKind(kindNow, i);
             }
 
+            if (food.pressed()) feed();
+            // On the speed-scaled clock: at «Скорость» 100 the fish are fed
+            // ~3.5 times as often, as everything else in the tank speeds up.
             if (untilFeed_ > dt) untilFeed_ = uint16_t(untilFeed_ - dt);
             else
             {
@@ -139,7 +143,9 @@ namespace
         }
 
     private:
-        static uint8_t pickKind(uint8_t choice) { return choice < 3 ? choice : random8(3); }
+        // «Смешанные» deals the kinds round in turn, so a mixed tank is
+        // never three goldfish by chance.
+        static uint8_t pickKind(uint8_t choice, uint8_t i) { return choice < 3 ? choice : uint8_t(i % 3); }
 
         void spawn(Fish& p) const
         {
@@ -147,7 +153,7 @@ namespace
             p.y = float(random8(4, 13));
             p.vx = random8() < 128 ? 1.5f : -1.5f;
             p.vy = 0;
-            p.kind = pickKind(uint8_t(kind));
+            p.kind = pickKind(uint8_t(kind), uint8_t(&p - fish_));
             p.hue = random8();
             p.facing = p.vx > 0 ? 1 : -1;
             p.tail = random8();
@@ -245,7 +251,7 @@ namespace
                 if (b.y < 0) continue;
                 // Buoyancy: bubbles speed up as they rise, and wobble.
                 b.y = int16_t(b.y + (int32_t(b.speed) * dt * 16) / 1000);
-                if (b.speed < 120) b.speed = uint8_t(b.speed + ((dt + 7) >> 3));
+                if (b.speed < 120) b.speed = uint8_t(qadd8(b.speed, uint8_t(dt > 2000 ? 250 : (dt + 7) >> 3)));
                 b.wobble = uint8_t(b.wobble + (dt >> 2));
                 if (b.y >= 15 * 256 + 128)
                 {
@@ -339,18 +345,31 @@ namespace
             float dx = tx - p.x, dy = (ty - p.y) * 0.6f; // fish prefer level swimming
             const float len = sqrtf(dx * dx + dy * dy) + 0.01f;
             float wantX = dx / len * cruise, wantY = dy / len * cruise;
-            // Keep a fish-length from each other.
+            // Keep a fish-length from each other. The distance is floored at
+            // a pixel and the push capped, or two fish that overlap after a
+            // stall would fling each other across the tank.
+            float pushX = 0, pushY = 0;
             for (uint8_t k = 0; k < n; ++k)
             {
                 if (k == i) continue;
                 const float ox = p.x - fish_[k].x, oy = p.y - fish_[k].y;
-                const float d2 = ox * ox + oy * oy;
-                if (d2 < 9.0f && d2 > 0.01f)
+                float d2 = ox * ox + oy * oy;
+                if (d2 < 9.0f)
                 {
-                    wantX += ox / d2 * 6.0f;
-                    wantY += oy / d2 * 6.0f;
+                    if (d2 < 1.0f) d2 = 1.0f;
+                    pushX += ox / d2 * 6.0f;
+                    pushY += oy / d2 * 6.0f;
                 }
             }
+            const float push2 = pushX * pushX + pushY * pushY, cap = cruise * 2.0f;
+            if (push2 > cap * cap)
+            {
+                const float k = cap / sqrtf(push2);
+                pushX *= k;
+                pushY *= k;
+            }
+            wantX += pushX;
+            wantY += pushY;
             const float turn = (p.mood == Dart ? 6.0f : 1.6f) * s;
             p.vx += (wantX - p.vx) * (turn > 1 ? 1 : turn);
             p.vy += (wantY - p.vy) * (turn > 1 ? 1 : turn);
