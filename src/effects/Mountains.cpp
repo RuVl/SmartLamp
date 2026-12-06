@@ -10,10 +10,13 @@
 // The lamp is a cylinder, so the view is a full 360-degree panorama from the
 // cockpit: column x looks along heading + view(x), which goes once round the
 // lamp. A plain 22.5 degrees a column would squeeze the mountains into
-// spikes, so the panorama is a fish-eye: the front columns look ~4.5 degrees
-// apart, about the old 60-degree window, and the step widens smoothly to
-// ~40 degrees at the back, where the flight recedes. The angle is
-// theta - k sin(theta), which is periodic, so the joint is invisible.
+// spikes, so the panorama is a fish-eye: the front columns look ~11 degrees
+// apart, and the step widens smoothly to ~34 degrees at the back, where the
+// flight recedes. The angle is theta - k sin(theta), which is periodic, so
+// the joint is continuous. At the back neighbouring columns still look at
+// unrelated terrain, and a lone peak there flashed as a one-column streak
+// right on the joint, so the rear half is blurred along the rows, the more
+// the further back (smoothBack).
 #include <FastLED.h>
 #include "core/Curve.h"
 #include "core/Cylinder.h"
@@ -27,9 +30,11 @@ namespace
     constexpr int32_t kUnit = 40;          // noise units per world unit: a mountain is ~6 units
     constexpr int32_t kHorizon = 10 * 256; // horizon row, Q8 from the bottom
     constexpr int32_t kFocal = 8;          // rows per height unit at distance 1
-    // k of the fish-eye, times 65536 / 2pi: 0.8 gives 1 - k = 1/5 of the
-    // even 22.5-degree step at the front and 1 + k = 9/5 of it at the back.
-    constexpr int32_t kSquash = 8344;
+    // k of the fish-eye, times 65536 / 2pi: 0.5 gives 1 - k = 1/2 of the
+    // even 22.5-degree step at the front and 1 + k = 3/2 of it at the back.
+    // 0.8 made the front a sharper window but put ~40 degrees between the
+    // back columns: a peak there became a flashing vertical streak.
+    constexpr int32_t kSquash = 5215;
 
     // Direction column x looks in, relative to the heading. Column 7.5 is
     // straight ahead; the joint, between 15 and 0, straight behind.
@@ -90,14 +95,44 @@ namespace
             const auto look = uint8_t(palette);
             if (look == Retro) sunX_ = sunColumn();
             for (uint8_t x = 0; x < f.width(); ++x) column(f, x, look, rel);
+            smoothBack(f);
         }
 
     private:
+        // Rear columns are far apart in angle: mix each with its neighbours,
+        // a light anti-aliasing at the front (1/6 of the neighbours), a
+        // three-column box at the back. The extra weight grows as
+        // (1 - cos view)^2 / 4, so the sides are barely touched.
+        static void smoothBack(core::Frame& f)
+        {
+            uint8_t w[MATRIX_WIDTH];
+            for (uint8_t x = 0; x < MATRIX_WIDTH; ++x)
+            {
+                const auto back = uint8_t((32767 - core::icos16(viewAngle(x))) >> 8); // 0 front .. 255 back
+                w[x] = uint8_t(40 + scale8(scale8(back, back), 130));
+            }
+            for (uint8_t y = 0; y < f.height(); ++y)
+            {
+                CRGB row[MATRIX_WIDTH];
+                for (uint8_t x = 0; x < MATRIX_WIDTH; ++x) row[x] = f.at(x, y);
+                for (uint8_t x = 0; x < MATRIX_WIDTH; ++x)
+                {
+                    if (w[x] == 0) continue;
+                    const CRGB& l = row[core::wrapX(int32_t(x) - 1)];
+                    const CRGB& r = row[core::wrapX(int32_t(x) + 1)];
+                    const CRGB side((l.r + r.r) >> 1, (l.g + r.g) >> 1, (l.b + r.b) >> 1);
+                    f.at(x, y) = blend(row[x], side, w[x]);
+                }
+            }
+        }
+
         // Terrain height in world units: two octaves of noise, the valleys
         // flattened a little so there is green floor between the peaks.
         static int32_t height(uint16_t nx, uint16_t ny, int32_t rel)
         {
-            const int32_t n = (inoise8(nx, ny) * 3 + inoise8(uint16_t(nx * 2 + 9000), uint16_t(ny * 2)) * 1) >> 2;
+            // The fine octave only roughens the slopes: stronger, it splits a
+            // mountain into one-column spikes at 16 px.
+            const int32_t n = (inoise8(nx, ny) * 7 + inoise8(uint16_t(nx * 2 + 9000), uint16_t(ny * 2)) * 1) >> 3;
             int32_t h = (n - 40) * 3 / 2; // inoise8 mostly spans 40..210
             if (h < 0) h = 0;
             if (h > 255) h = 255;
