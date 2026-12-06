@@ -1,5 +1,5 @@
-// Paintball: coloured dots on sine paths, blurred into each other; the blur
-// is the only thing that ever fades them. After FastLED's "light balls" demo.
+// Paintball: coloured dots on sine paths, blurred into each other and faded
+// together with the blur. After FastLED's "light balls" demo.
 // Фризлы: eight dots whose x and y frequencies all differ a little, so they
 // drift in and out of phase - a glowing ribbon tying itself in knots.
 // Idea of both: FastLED demo sketches. Own implementation on the effect's
@@ -12,7 +12,6 @@
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
-#include "core/Trig.h"
 
 namespace
 {
@@ -36,6 +35,8 @@ namespace
                 x_[i].set(uint16_t(i * 8192));
                 y_[i].set(uint16_t(i * 5461));
             }
+            // And the four balls start on four different colours.
+            for (uint8_t i = 0; i < 4; ++i) hue_[i].set(uint16_t(i * 16384));
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
@@ -46,6 +47,17 @@ namespace
                 speedSeen_ = sp;
                 // Pace of every oscillator, x the demo's: 0.25x at 1, 2x at 100.
                 pace_ = uint16_t(core::sliderMapF(sp, 0.25f, 2.0f) * 256.0f);
+            }
+            const int16_t bl = blur;
+            if (bl != blurSeen_)
+            {
+                blurSeen_ = bl;
+                // Crisp to soft: at 1 a short sharp trail (little blur, a
+                // quick fade), at 100 long soft clouds (heavy blur, a slow
+                // fade). The two move together, or the fade sets the look
+                // whatever the blur says.
+                blurAmount_ = uint8_t(core::sliderMap(bl, 6, 160));
+                fade_ = uint8_t(16 - (bl - 1) * 16 / 99);
             }
             const bool mirror = sym.on();
 
@@ -62,24 +74,24 @@ namespace
             // The blur runs on a 16 ms tick, not once per frame: its strength
             // is per application, so a slow frame would otherwise smear less.
             blurMs_ = uint16_t(blurMs_ + dtMs);
-            const auto amount = uint8_t(8 + int(blur) / 2);
             for (uint8_t n = 0; blurMs_ >= 16 && n < 4; ++n)
             {
                 blurMs_ = uint16_t(blurMs_ - 16);
-                core::blur2d(f, amount);
+                core::blur2d(f, blurAmount_);
                 // The demo drew whole pixels that clipped at white and so
                 // shed light; Wu dots keep all of it, and a slow dot would
                 // flood the lamp. A light fade keeps the balance.
-                f.fade(kFade);
+                f.fade(fade_);
             }
             if (blurMs_ >= 16) blurMs_ = 0; // a long stall: skip the backlog
 
             const auto t = uint16_t((uint32_t(dtMs) * pace_ + carry_) >> 8);
             carry_ = uint8_t((uint32_t(dtMs) * pace_ + carry_) & 0xFF);
             const int m = int(mode);
-            if (m != modeSeen_)
+            if (m != modeSeen_ || mirror != mirrorSeen_)
             {
                 modeSeen_ = m;
+                mirrorSeen_ = mirror;
                 fresh_ = true; // other dots, other places: no streak from the old ones
             }
             if (m == 1) frizzles(f, t, mirror);
@@ -89,7 +101,6 @@ namespace
 
     private:
         static constexpr core::Q8 kLo = core::q8(1);
-        static constexpr uint8_t kFade = 3;
 
         // Four blobs on the demo's beats (91, 109, 73, 123 BPM), each pair of
         // oscillators giving one blob's x and y, as in the original.
@@ -119,7 +130,10 @@ namespace
             const core::Q8 hiX = core::q8(f.width() - 2);
             const core::Q8 hiY = core::q8(f.height() - 2);
             const auto base = uint8_t(hue_[0].advance(t, 60) >> 8);
-            for (uint8_t i = 0; i < kDots; ++i)
+            // Mirrored, eight ribbons would be thirty-two and wash the lamp
+            // out: half of them, four times over, is still a busy knot.
+            const uint8_t n = mirror ? kDots / 2 : kDots;
+            for (uint8_t i = 0; i < n; ++i)
             {
                 const core::Q8 x = core::oscQ8(x_[i].advance(t, core::bpm(12 + i) * 2), kLo, hiX);
                 const core::Q8 y = core::oscQ8(y_[i].advance(t, core::bpm(15 + i) * 2), kLo, hiY);
@@ -181,10 +195,14 @@ namespace
         int16_t prevX_[kDots] = {}; // Q8, where each dot was a frame ago
         int16_t prevY_[kDots] = {};
         int modeSeen_ = -1;
+        bool mirrorSeen_ = false;
         bool fresh_ = true;
         uint16_t pace_ = 256; // Q8
         uint16_t blurMs_ = 0;
         int16_t speedSeen_ = -1;
+        int16_t blurSeen_ = -1;
+        uint8_t blurAmount_ = 38;
+        uint8_t fade_ = 4;
         uint8_t carry_ = 0;
     };
 }
