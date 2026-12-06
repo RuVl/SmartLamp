@@ -5,6 +5,8 @@
 // Motion is subpixel (Wu-drawn discs), headings wander smoothly, the lamp is a
 // cylinder (wrap left-right) with a floor and a ceiling to turn back from.
 
+#include <math.h>
+
 #include <FastLED.h>
 
 #include "core/Curve.h"
@@ -15,12 +17,12 @@
 
 namespace
 {
-    constexpr uint8_t kFlies = 12;
+    constexpr uint8_t kFlies = 16;
 
     struct Lighters final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(count, "Количество", 1, kFlies, 8);
+        PARAM(count, "Количество", 1, kFlies, 12);
         PARAM(trace, "Со шлейфом", core::Switch{false});
         PARAM(palette, "Палитра", core::Select{FSTR("Светлячки;Радуга"), 0});
 
@@ -47,21 +49,27 @@ namespace
             {
                 speedSeen_ = sp;
                 // Average flight, Q8 px/s: a crawl at 1, 8 px/s at 100.
-                fly_ = uint16_t(core::sliderMapF(sp, 0.3f, 8.0f) * 256.0f);
+                const float pxPerSec = core::sliderMapF(sp, 0.5f, 8.0f);
+                fly_ = uint16_t(pxPerSec * 256.0f);
+                // The trail is a length, not a time: it fades to a tenth over
+                // the ~5 px an average firefly covers, so it shows at a crawl
+                // as well as at full speed (a time would hide a slow fly's
+                // whole trail inside its own halo).
+                const float tenthMs = 5.0f / pxPerSec * 1000.0f;
+                const float k = 256.0f * (1.0f - powf(0.1f, float(kTraceStepMs) / tenthMs));
+                traceFade_ = uint8_t(k < 2.0f ? 2.0f : (k > 255.0f ? 255.0f : k));
             }
 
             if (trace.on())
             {
-                // The trail is a time (~3 s to a tenth), not a length: a slow
-                // firefly leaves a short glowing path, a fast one a long streak.
                 // Faded in steps of 64 ms, not every frame: fading a dim ember
                 // by 1 % a frame rounds down to a whole level a frame, and the
                 // trail would be gone in half a second.
                 fadeMs_ = uint16_t(fadeMs_ + dtMs);
-                while (fadeMs_ >= 64)
+                while (fadeMs_ >= kTraceStepMs)
                 {
-                    fadeMs_ = uint16_t(fadeMs_ - 64);
-                    f.fade(core::dtFade(64, 3));
+                    fadeMs_ = uint16_t(fadeMs_ - kTraceStepMs);
+                    f.fade(traceFade_);
                     core::blur2d(f, 10);
                 }
             }
@@ -94,11 +102,11 @@ namespace
                 // of the heading, which keeps the path smooth.
                 if ((y.y < yLo && vy < 0) || (y.y > yHi && vy > 0)) y.flip = !y.flip;
 
-                // Flash: a smooth rise and fall over the first half of the
+                // Flash: a smooth rise and fall over the first 60 % of the
                 // cycle, then a faint ember until the next one.
                 y.blink = uint16_t(y.blink + dtMs * y.rate);
                 const uint16_t p = y.blink;
-                const uint8_t glow = p < 32768 ? uint8_t(kEmber + scale8(flash(p), 255 - kEmber)) : kEmber;
+                const uint8_t glow = p < kFlashEnd ? uint8_t(kEmber + scale8(flash(p), 255 - kEmber)) : kEmber;
                 const CRGB c = rainbow ? CRGB(CHSV(y.hue, 230, glow)) : CRGB(CHSV(uint8_t(52 + (y.hue >> 3)), 220, glow));
                 draw(f, y.x, y.y, c, xMax);
             }
@@ -119,10 +127,16 @@ namespace
 
         // Between flashes a firefly is a faint ember, not gone: a lamp of
         // mostly dark pixels in a dark room still shows where they are.
-        static constexpr uint8_t kEmber = 40;
+        static constexpr uint8_t kEmber = 70;
+        static constexpr uint16_t kFlashEnd = 39322; // 60 % of the cycle
+        static constexpr uint16_t kTraceStepMs = 64;
 
-        // 0 at the start and end of the flash (first half of the cycle), 255 in the middle.
-        static uint8_t flash(uint16_t p) { return core::wave8(uint16_t((p << 1) - 16384)); }
+        // 0 at the start and end of the flash, 255 in the middle.
+        static uint8_t flash(uint16_t p)
+        {
+            const auto q = uint16_t(uint32_t(p) * 65536u / kFlashEnd);
+            return core::wave8(uint16_t(q - 16384));
+        }
 
         // Distance in Q8 px at `perSecond` Q8 px/s over dtMs, dithered so a
         // crawl of a few hundredths of a pixel a frame still moves.
@@ -146,14 +160,15 @@ namespace
         static void dot(core::Frame& f, int16_t x, int16_t y, CRGB c)
         {
             CRGB halo = c;
-            halo.nscale8_video(90);
-            core::discWu(f, x, y, core::q8(1.4), halo, core::Blend::Max);
+            halo.nscale8_video(120);
+            core::discWu(f, x, y, core::q8(1.6), halo, core::Blend::Max);
             core::discWu(f, x, y, core::q8(0.7), c, core::Blend::Max);
         }
 
         Fly flies_[kFlies] = {};
         uint16_t fly_ = 0;
         uint16_t fadeMs_ = 0;
+        uint8_t traceFade_ = 8;
         int16_t speedSeen_ = -1;
     };
 }
