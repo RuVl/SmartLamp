@@ -2,10 +2,15 @@
 // rainbow floods them breadth-first from the entrance, the shortest way out
 // lights up and a spark runs it; then the walls crumble and it starts over.
 // Own implementation (recursive backtracker, Aldous-Broder, layered BFS).
+//
+// The maze is drawn on the cylinder: the corridors go round the lamp, through
+// the joint like anywhere else, and the way out leads from the entrance at
+// the bottom of the back to the exit at the top of the front.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -18,10 +23,23 @@ namespace
     constexpr uint8_t kH = MATRIX_HEIGHT;
     static_assert(uint16_t(kW) * kH == 256, "Maze assumes a 16x16 matrix");
 
-    // Rooms sit on even pixels, walls between them on odd ones: an 8x8 maze
-    // in the 15x15 corner, the last row and column stay wall.
+    // Rooms sit on even pixels, walls between them on odd ones: an 8x8 maze.
+    // Round the lamp that is exact - column 15 is the wall between the last
+    // room and the first - and the top row stays wall. (On a flat panel the
+    // last column is the outer wall.)
     constexpr uint8_t kRooms = 8;
     constexpr uint8_t kRoomCount = kRooms * kRooms;
+    static_assert(kW == 2 * kRooms, "rooms and walls must close round the lamp");
+    // The exit: top row, half way round from the entrance (room 0, the
+    // bottom of column 0, by the joint) - on the front of the lamp.
+    constexpr uint8_t kExit = (kRooms - 1) * kRooms + (core::kWrapX ? kRooms / 2 : kRooms - 1);
+
+    // Column x + d, round the lamp; -1 off a flat panel's side.
+    int16_t sideX(uint8_t x, int8_t d)
+    {
+        const int32_t nx = core::wrapX(int32_t(x) + d);
+        return nx < 0 || nx >= kW ? int16_t(-1) : int16_t(nx);
+    }
 
     // What a pixel of the map is.
     constexpr uint8_t kWall = 0;
@@ -99,9 +117,11 @@ namespace
         {
             const uint8_t rx = room % kRooms;
             const uint8_t ry = room / kRooms;
+            const uint8_t row = uint8_t(ry * kRooms);
             uint8_t n = 0;
-            if (rx > 0) out[n++] = uint8_t(room - 1);
-            if (rx + 1 < kRooms) out[n++] = uint8_t(room + 1);
+            // Round the lamp the first and the last room of a row are neighbours.
+            if (rx > 0 || core::kWrapX) out[n++] = uint8_t(row + (rx + kRooms - 1) % kRooms);
+            if (rx + 1 < kRooms || core::kWrapX) out[n++] = uint8_t(row + (rx + 1) % kRooms);
             if (ry > 0) out[n++] = uint8_t(room - kRooms);
             if (ry + 1 < kRooms) out[n++] = uint8_t(room + kRooms);
             if (!onlyNew) return n;
@@ -113,7 +133,9 @@ namespace
 
         void knock(uint8_t a, uint8_t b, uint8_t code)
         {
-            at(uint8_t((px(a) + px(b)) / 2), uint8_t((py(a) + py(b)) / 2)) = code;
+            // Half way the short way round: rooms 7 and 0 share column 15.
+            const int32_t dx = core::dxWrap(int32_t(px(b)) - px(a)) / 2;
+            at(uint8_t(core::wrapX(px(a) + dx)), uint8_t((py(a) + py(b)) / 2)) = code;
         }
 
         void step()
@@ -220,9 +242,9 @@ namespace
                     const int8_t dy[4] = {0, 0, 1, -1};
                     for (uint8_t i = 0; i < 4; ++i)
                     {
-                        const int16_t nx = int16_t(x + dx[i]);
+                        const int16_t nx = sideX(x, dx[i]);
                         const int16_t ny = int16_t(y + dy[i]);
-                        if (nx < 0 || ny < 0 || nx >= kW || ny >= kH) continue;
+                        if (nx < 0 || ny < 0 || ny >= kH) continue;
                         uint8_t& m = at(uint8_t(nx), uint8_t(ny));
                         if (m == kOpen)
                         {
@@ -241,10 +263,10 @@ namespace
 
         void markPath()
         {
-            // The exit is the far corner room; walk back to the entrance by
-            // always stepping to a neighbour one closer.
-            uint8_t x = px(kRoomCount - 1);
-            uint8_t y = py(kRoomCount - 1);
+            // From the exit walk back to the entrance by always stepping to
+            // a neighbour one closer.
+            uint8_t x = px(kExit);
+            uint8_t y = py(kExit);
             exitDist_ = uint8_t(at(x, y) - kFlood);
             for (;;)
             {
@@ -252,8 +274,10 @@ namespace
                 path_[i >> 3] |= uint8_t(1 << (i & 7));
                 const uint8_t d = at(x, y);
                 if (d == kFlood) break;
-                if (x > 0 && at(uint8_t(x - 1), y) == d - 1) --x;
-                else if (x + 1 < kW && at(uint8_t(x + 1), y) == d - 1) ++x;
+                const int16_t l = sideX(x, -1);
+                const int16_t r = sideX(x, 1);
+                if (l >= 0 && at(uint8_t(l), y) == d - 1) x = uint8_t(l);
+                else if (r >= 0 && at(uint8_t(r), y) == d - 1) x = uint8_t(r);
                 else if (y > 0 && at(x, uint8_t(y - 1)) == d - 1) --y;
                 else if (y + 1 < kH && at(x, uint8_t(y + 1)) == d - 1) ++y;
                 else break; // cannot happen in a connected maze; never loop
@@ -344,6 +368,9 @@ namespace
                 pathPoint(uint8_t(s >> 8), x0, y0);
                 pathPoint(uint8_t((s >> 8) < exitDist_ ? (s >> 8) + 1 : exitDist_), x1, y1);
                 const auto t = uint16_t(s & 0xFF);
+                // Across the joint the next pixel is one step on, not the
+                // width of the lamp back (discWu wraps x).
+                x1 = x0 + core::dxWrapQ8(x1 - x0);
                 core::discWu(f, core::q8Lerp(x0, x1, t), core::q8Lerp(y0, y1, t), core::q8(0.8), CRGB(255, 255, 255), core::Blend::Max);
                 if (pos >= end + 256 * 4) nextStage(Stage::Crumble);
             }
