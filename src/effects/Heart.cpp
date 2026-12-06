@@ -17,15 +17,22 @@ namespace
     //
     // The textbook proportions leave a cleft a fraction of a pixel deep, which
     // a 16x16 heart loses: the discs sit further apart and lower here, and the
-    // square's top corner is cut off where they meet. 13.6 px wide, 11 tall.
+    // square's top corner is cut off where they meet. 14.2 px wide, 11 tall
+    // as designed; drawn at kSize of that (below).
     constexpr core::Q8 kSide = core::q8(7.6);
     constexpr core::Q8 kHalf = kSide / 2;
     constexpr core::Q8 kTip = core::q8(-5.8);     // bottom point, below the centre
-    constexpr core::Q8 kLobeX = core::q8(3.2);
+    constexpr core::Q8 kLobeX = core::q8(3.5);
     constexpr core::Q8 kLobeY = core::q8(1.6);
     constexpr core::Q8 kLobeR = core::q8(3.6);
-    constexpr core::Q8 kCleft = core::q8(3.25);   // where the discs cross at u = 0
+    constexpr core::Q8 kCleft = core::q8(2.44);   // where the discs cross at u = 0
     constexpr int32_t kInvSqrt2 = 181;            // 1/sqrt(2) in Q8
+    // The lamp is a cylinder: from any one side about ten columns face the
+    // eye, and a 13.6-px heart curved its lobes away round the sides. Drawn
+    // at 0.8 it is ~11.4 px wide and both lobes sit on the visible front;
+    // the lobes are set wider apart than before so the cleft between them
+    // stays two pixels deep at that size.
+    constexpr int32_t kSize = 205; // Q8
 
     core::Q8 heartDistance(core::Q8 u, core::Q8 v)
     {
@@ -118,8 +125,8 @@ namespace
             // The dub swells the heart but barely brightens it: one flash per
             // beat, not two.
             const float scale = 1.0f + 0.12f * (pulse + 0.6f * dub);
-            const auto inv = int32_t(256.0f / scale);  // Q8
-            const auto scl = int32_t(256.0f * scale);  // Q8
+            const auto inv = int32_t(256.0f / scale) * 256 / kSize; // Q8
+            const auto scl = int32_t(256.0f * scale) * kSize / 256; // Q8
             const auto level = uint8_t(pulse > 1.0f ? 255 : 165 + int(90.0f * pulse + 20.0f * dub));
             const auto bloom = uint8_t(pulse > 1.0f ? 110 : 25 + int(85.0f * pulse + 15.0f * dub));
 
