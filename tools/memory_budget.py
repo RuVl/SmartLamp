@@ -266,10 +266,16 @@ def page_model(root):
     zone = re.search(r'b\.Select\(app::keys::kTimeZone,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui)
     system = PAGE_SELECT + B(zone.group(1)) + B(zone.group(2)) + B(" · время не синхронизировано") + B(
         " · кадр эффекта 12,3 мс (макс 45,6)")
+    # The carousel on every effect page: the interval Select and the effect's
+    # own "in the carousel" Switch.
+    carousel = re.search(r'b\.Select\(app::keys::kCarousel,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui)
+    mark = re.search(r'b\.Switch\(kIdInCarousel,\s*F\("([^"]+)"\)', webui)
+    carousel_bytes = (PAGE_SELECT + B(carousel.group(1)) + B(carousel.group(2)) if carousel else 0) + (
+        48 + B(mark.group(1)) if mark else 0)
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
-        per_effect[name] = (PAGE_FIXED + system + cat_options + fx_options[cat] + 120 + widgets
+        per_effect[name] = (PAGE_FIXED + system + cat_options + fx_options[cat] + 120 + widgets + carousel_bytes
                             + log_total + log_widgets * 16)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # pushLog: journal + 2 status strings + 2 LEDs, then a copy in the WS queue

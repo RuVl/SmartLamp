@@ -86,6 +86,19 @@ namespace app
 
         void prevEffect();
 
+        // --- the carousel (core/Carousel.h): the lamp changes effect on a timer ---
+        // Interval as an index into core::carouselPeriodMs(), 0 = off. Stored.
+        void setCarousel(uint8_t index);
+
+        [[nodiscard]] uint8_t carousel() const { return carousel_.load(std::memory_order_relaxed); }
+
+        // Whether the owner put this effect into the carousel. Stored per
+        // effect under a key next to its parameters; an effect never marked
+        // has no entry at all, so the catalogue costs nothing until it is used.
+        [[nodiscard]] bool inCarousel(const core::EffectInfo* info) const;
+
+        void setInCarousel(const core::EffectInfo* info, bool on);
+
         // What the owner chose last. The matrix catches up after the fade.
         [[nodiscard]] const core::EffectInfo* selectedEffect() const
         {
@@ -177,6 +190,13 @@ namespace app
 
         void handle(hal::Gesture g, uint32_t nowMs);
 
+        // What selectEffect() does apart from storing the choice. The carousel
+        // goes through here: a change every few minutes must not wear the
+        // flash, and after a reboot the lamp comes back on the owner's pick.
+        void request(const core::EffectInfo* info);
+
+        void tickCarousel(uint32_t nowMs);
+
         void applyTransition(uint16_t dtMs, uint8_t& brightnessOut);
 
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
@@ -214,10 +234,18 @@ namespace app
         std::atomic<uint8_t> brightnessScaled_{0}; // both set by begin(), together
         std::atomic<Status> status_{Status::Ok};
         uint8_t brightnessPercent_ = 0;
+        // The carousel's interval, set from the panel; here it fills padding.
+        std::atomic<uint8_t> carousel_{0};
         uint16_t currentLimitMa_ = LED_CURRENT_LIMIT_MA;
         bool changed_ = false;
         int8_t holdDirection_ = 1;
         uint32_t lastHoldStepMs_ = 0;
+
+        // --- carousel timer, owned by tick() ---
+        // The effect the timer runs for: a different selection (a manual
+        // pick) restarts the timer.
+        const core::EffectInfo* carouselFrom_ = nullptr;
+        uint32_t carouselSinceMs_ = 0;
 
         // --- owned by render() ---
         // The active effect and its Param list live in the arena and are rebuilt

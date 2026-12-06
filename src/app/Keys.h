@@ -19,4 +19,7 @@ namespace app::keys
     constexpr uint32_t kText = 0x74657874; // 'text'
     // Time zone as an index into hal/Clock.h's list (МСК-1..МСК+9).
     constexpr uint32_t kTimeZone = 0x747a6f6e; // 'tzon'
+    // The carousel's interval as an index into core::carouselPeriodMs() (0 = off).
+    // Which effects take part is stored per effect, see Lamp::inCarousel().
+    constexpr uint32_t kCarousel = 0x6372736c; // 'crsl'
 }

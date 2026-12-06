@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "Keys.h"
+#include "core/Carousel.h"
 #include "core/PostFX.h"
 #include "hal/Clock.h"
 #include "hal/LedDriver.h"
@@ -51,6 +52,8 @@ namespace app
         hal::storage().initInt(app::keys::kTimeZone, hal::kZoneMoscow);
         hal::wallClock().begin(uint8_t(hal::storage().getInt(app::keys::kTimeZone, hal::kZoneMoscow)));
         hal::wallClock().now(core::envWritable().clock);
+        hal::storage().initInt(app::keys::kCarousel, 0);
+        carousel_.store(uint8_t(hal::storage().getInt(app::keys::kCarousel, 0)), std::memory_order_relaxed);
 
         const int32_t saved = hal::storage().getInt(app::keys::kEffect, 0);
         const core::EffectInfo* info = core::Registry::byId(uint32_t(saved));
@@ -68,6 +71,7 @@ namespace app
     void Lamp::tick(uint32_t nowMs)
     {
         handle(hal::button().poll(), nowMs);
+        tickCarousel(nowMs);
         if (textDirty_.load(std::memory_order_relaxed))
         {
             textDirty_.store(false, std::memory_order_relaxed);
@@ -369,6 +373,11 @@ namespace app
         // The id is a hash and may not fit a positive int32; the database
         // keeps the bits, and the cast back in begin() restores them.
         hal::storage().setInt(app::keys::kEffect, int32_t(info->id()));
+        request(info);
+    }
+
+    void Lamp::request(const core::EffectInfo* info)
+    {
         lastInCategory_[uint8_t(info->category())].store(info, std::memory_order_relaxed);
         markChanged();
         wantEffect_.store(info, std::memory_order_relaxed);
@@ -399,6 +408,54 @@ namespace app
     void Lamp::nextEffect() { selectEffect(core::Registry::next(selectedEffect())); }
 
     void Lamp::prevEffect() { selectEffect(core::Registry::prev(selectedEffect())); }
+
+    namespace
+    {
+        // Next to the effect's parameter keys; '@' is never part of a Param key.
+        uint32_t carouselKey(const core::EffectInfo* info) { return hal::paramKey(info->id(), FSTR("@carousel")); }
+    }
+
+    void Lamp::setCarousel(uint8_t index)
+    {
+        if (index >= core::kCarouselSteps) index = 0;
+        carousel_.store(index, std::memory_order_relaxed);
+        hal::storage().setInt(app::keys::kCarousel, index);
+    }
+
+    bool Lamp::inCarousel(const core::EffectInfo* info) const
+    {
+        return info != nullptr && hal::storage().getInt(carouselKey(info), 0) != 0;
+    }
+
+    void Lamp::setInCarousel(const core::EffectInfo* info, bool on)
+    {
+        if (info == nullptr || inCarousel(info) == on) return;
+        hal::storage().setInt(carouselKey(info), on ? 1 : 0);
+    }
+
+    void Lamp::tickCarousel(uint32_t nowMs)
+    {
+        const core::EffectInfo* selected = selectedEffect();
+        const uint32_t period = core::carouselPeriodMs(carousel());
+        // Off, dark or just picked by hand: the full interval starts over, so
+        // the lamp never changes effect right after being switched on or after
+        // the owner chose one.
+        if (period == 0 || !isOn() || selected != carouselFrom_)
+        {
+            carouselFrom_ = selected;
+            carouselSinceMs_ = nowMs;
+            return;
+        }
+        if (nowMs - carouselSinceMs_ < period) return;
+        carouselSinceMs_ = nowMs;
+        const core::EffectInfo* next = core::carouselNext(selected, [this](const core::EffectInfo* e)
+        {
+            return inCarousel(e);
+        });
+        if (next == nullptr) return;
+        carouselFrom_ = next;
+        request(next);
+    }
 
     void Lamp::setPower(bool on)
     {

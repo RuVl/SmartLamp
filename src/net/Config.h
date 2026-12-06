@@ -33,6 +33,7 @@ namespace net
     constexpr size_t kIdBrightness = "ui_brightness"_h;
     constexpr size_t kIdCategory = "ui_category"_h;
     constexpr size_t kIdEffect = "ui_effect"_h;
+    constexpr size_t kIdInCarousel = "ui_in_carousel"_h;
     constexpr size_t kIdWifiLed = "ui_wifi_led"_h;
     constexpr size_t kIdWifiState = "ui_wifi_state"_h;
     constexpr size_t kIdMqttLed = "ui_mqtt_led"_h;

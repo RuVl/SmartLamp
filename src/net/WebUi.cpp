@@ -224,6 +224,15 @@ namespace net::web
             // tick() reloads the panel once Lamp reports the activation.
             if (b.Select(kIdEffect, F("Эффект"), options, &g_uiEffect))
                 lamp.selectEffect(core::Registry::at(category, g_uiEffect));
+
+            // The interval is the lamp's; the mark below is the shown effect's,
+            // as of the page build (Settings has no database entry to bind it to:
+            // an effect never marked has none). The options follow
+            // core::carouselPeriodMs().
+            if (b.Select(app::keys::kCarousel, F("Карусель, мин"), F("Выкл;0,5;1;3;5;10;30;60")))
+                lamp.setCarousel(uint8_t(hal::database().get(app::keys::kCarousel).toInt()));
+            bool marked = lamp.inCarousel(current);
+            if (b.Switch(kIdInCarousel, F("В карусели"), &marked)) lamp.setInCarousel(current, marked);
         }
 
         void buildLampMenu(sets::Builder& b)
