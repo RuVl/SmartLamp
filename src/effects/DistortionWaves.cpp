@@ -66,12 +66,21 @@ namespace
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            if (dtMs > 1000) dtMs = 1000; // keeps the float steps below in range
-            // mHz -> 2^32 units of a cycle per ms, in float: rounding the slow
-            // rates to whole millihertz would make the bottom of the slider
-            // move in steps.
-            const float k = core::sliderMapF(speed, 0.25f, 4.0f) * 4294.967296f * float(dtMs);
-            for (uint8_t i = 0; i < kPhases; ++i) ph_[i].acc += uint32_t(float(CORE_READ_BYTE(&kRate[i])) * k);
+            if (speed != speedSeen_)
+            {
+                speedSeen_ = speed;
+                // Speed factor in Q8. Above ~2x the rings rush past (motion 4
+                // at 4x) and the colour film boils instead of flowing.
+                factor_ = uint16_t(core::sliderMapF(speedSeen_, 0.25f, 2.0f) * 256.0f + 0.5f);
+            }
+            // mHz x factor -> 2^32 units of a cycle per ms: 2^32 / 10^6 / 256
+            // = 16.777, in Q16. Kept fractional, or the bottom of the slider
+            // would move in steps.
+            for (uint8_t i = 0; i < kPhases; ++i)
+            {
+                const uint64_t milliHzQ8 = uint64_t(CORE_READ_BYTE(&kRate[i])) * factor_;
+                ph_[i].acc += uint32_t((milliHzQ8 * 1099512u) >> 16) * dtMs;
+            }
 
             switch (uint8_t(mode))
             {
@@ -81,10 +90,18 @@ namespace
         }
 
     private:
-        // A centre coordinate wandering over the matrix, in Q8 pixels.
+        // A centre's height, wandering up and down the lamp, in Q8 pixels.
         [[nodiscard]] core::Q8 centre(uint8_t i, uint8_t extent) const
         {
             return core::oscQ8(ph_[i].get(), core::q8(-1), core::q8(int(extent)));
+        }
+
+        // A centre's column, going round the lamp. Swinging to and fro across
+        // the front instead parked the far side, where the rings of a centre
+        // meet, on the joint on average: a standing mirror line there.
+        [[nodiscard]] core::Q8 around(uint8_t i, uint8_t width) const
+        {
+            return core::Q8((uint32_t(ph_[i].get()) * width) >> 8);
         }
 
         void waves(core::Frame& f) const
@@ -98,42 +115,62 @@ namespace
             const auto a2 = uint8_t(ph_[kA2].get() >> 8);
             const auto a3 = uint8_t(ph_[kA3].get() >> 8);
 
-            // Offsets from each centre in the Q4-scaled space, x the short
-            // way round the lamp: one row of them serves every row.
+            // Squared offsets from each centre in the Q4-scaled space, x the
+            // short way round the lamp: a row of them and a column of them
+            // serve every pixel.
             constexpr uint8_t kW = MATRIX_WIDTH;
+            constexpr uint8_t kH = MATRIX_HEIGHT;
             const uint8_t w = f.width() < kW ? f.width() : kW;
-            int16_t dxs[3][kW];
-            int32_t cy[3];
+            const uint8_t h = f.height() < kH ? f.height() : kH;
+            uint32_t dx2[3][kW];
+            uint32_t dy2[3][kH];
             for (uint8_t c = 0; c < 3; ++c)
             {
-                const core::Q8 cx = centre(uint8_t(kC0 + 2 * c), f.width());
-                for (uint8_t x = 0; x < w; ++x) dxs[c][x] = int16_t((core::dxWrapQ8(core::q8(x) - cx) * s) >> 8);
-                cy[c] = (centre(uint8_t(kC1 + 2 * c), f.height()) * s) >> 8;
-            }
-            // One wave of the distortion round the lamp: 256 / width a column.
-            constexpr uint8_t kRound = 256 / kW;
-
-            for (uint8_t y = 0; y < f.height(); ++y)
-            {
-                const int32_t yo = int32_t(y) * s;
+                const core::Q8 cx = around(uint8_t(kC0 + 2 * c), f.width());
                 for (uint8_t x = 0; x < w; ++x)
                 {
-                    const auto x8 = uint8_t(x * kRound);
-                    const auto y8 = uint8_t(y * 8);
+                    const int32_t dx = (core::dxWrapQ8(core::q8(x) - cx) * s) >> 8;
+                    dx2[c][x] = uint32_t(dx * dx);
+                }
+                const int32_t cy = (centre(uint8_t(kC1 + 2 * c), f.height()) * s) >> 8;
+                for (uint8_t y = 0; y < h; ++y)
+                {
+                    const int32_t dy = int32_t(y) * s - cy;
+                    dy2[c][y] = uint32_t(dy * dy);
+                }
+            }
+            // One wave of the distortion round the lamp: 256 / width a column.
+            // The inner cosines of the distortion depend on x or on y alone.
+            constexpr uint8_t kRound = 256 / kW;
+            uint8_t colA[kW], colB[kW], colC[kW];
+            for (uint8_t x = 0; x < w; ++x)
+            {
+                const auto x8 = uint8_t(x * kRound);
+                colA[x] = core::icos8(uint8_t(x8 + a));
+                colB[x] = core::icos8(uint8_t(x8 - a2));
+                colC[x] = core::icos8(uint8_t(x8 + a3));
+            }
+
+            for (uint8_t y = 0; y < h; ++y)
+            {
+                const auto y8 = uint8_t(y * 8);
+                const uint8_t rowA = core::icos8(uint8_t(y8 - a2));
+                const uint8_t rowB = core::icos8(uint8_t(y8 + a3));
+                const uint8_t rowC = core::icos8(uint8_t(y8 - a));
+                for (uint8_t x = 0; x < w; ++x)
+                {
                     // Each channel's own slowly folding distortion field; the
                     // signs and offsets differ so the three never coincide.
                     const uint8_t dist[3] = {
-                        uint8_t(core::icos8(uint8_t(core::icos8(uint8_t(x8 + a)) + core::icos8(uint8_t(y8 - a2)) + a3)) >> 1),
-                        uint8_t(core::icos8(uint8_t(core::icos8(uint8_t(x8 - a2)) + core::icos8(uint8_t(y8 + a3)) + a + 32)) >> 1),
-                        uint8_t(core::icos8(uint8_t(core::icos8(uint8_t(x8 + a3)) + core::icos8(uint8_t(y8 - a)) + a2 + 64)) >> 1),
+                        uint8_t(core::icos8(uint8_t(colA[x] + rowA + a3)) >> 1),
+                        uint8_t(core::icos8(uint8_t(colB[x] + rowB + a + 32)) >> 1),
+                        uint8_t(core::icos8(uint8_t(colC[x] + rowC + a2 + 64)) >> 1),
                     };
                     uint8_t out[3];
                     for (uint8_t c = 0; c < 3; ++c)
                     {
-                        const int32_t dx = dxs[c][x];
-                        const int32_t dy = yo - cy[c];
                         // (dx^2 + dy^2) in Q8 pixels^2 / 128, as in the 1:1 case.
-                        const auto d2 = uint32_t((dx * dx + dy * dy) >> 15);
+                        const uint32_t d2 = (dx2[c][x] + dy2[c][y]) >> 15;
                         // A third of a turn between the channels: where the
                         // centres meet, the rings cannot all peak together
                         // and wash out to white. Squared, so every channel
@@ -141,8 +178,8 @@ namespace
                         const uint8_t v = core::icos8(uint8_t(dist[c] + ((a - d2) << 1) + c * 85));
                         // Troughs pulled down to black before squaring, so
                         // a dark room is not flooded with a full-frame wash.
-                        const uint16_t w = uint16_t(qsub8(v, 96)) * 8 / 5;
-                        const auto w8 = uint8_t(w > 255 ? 255 : w);
+                        const uint16_t lift = uint16_t(qsub8(v, 96)) * 8 / 5;
+                        const auto w8 = uint8_t(lift > 255 ? 255 : lift);
                         out[c] = scale8(w8, w8);
                     }
                     f.at(x, y) = CRGB(out[0], out[1], out[2]);
@@ -158,23 +195,41 @@ namespace
             const uint8_t w = f.width();
             const uint8_t h = f.height();
 
-            core::Q8 cx[3];
-            core::Q8 cy[3];
+            // Offsets in Q4 pixels, squared once per column and per row: the
+            // sum stays under 2^17, so the root is a 9-step integer one. A
+            // sixteenth of a pixel is 1/45 of the densest ring.
+            constexpr uint8_t kW = MATRIX_WIDTH;
+            constexpr uint8_t kH = MATRIX_HEIGHT;
+            const uint8_t cw = w < kW ? w : kW;
+            const uint8_t ch = h < kH ? h : kH;
+            uint16_t dx2[3][kW];
+            uint32_t dy2[3][kH];
             for (uint8_t c = 0; c < 3; ++c)
             {
-                cx[c] = centre(uint8_t(kC0 + 2 * c), w);
-                cy[c] = centre(uint8_t(kC1 + 2 * c), h);
+                const core::Q8 cx = around(uint8_t(kC0 + 2 * c), w);
+                const core::Q8 cy = centre(uint8_t(kC1 + 2 * c), h);
+                for (uint8_t x = 0; x < cw; ++x)
+                {
+                    const int32_t dx = (core::dxWrapQ8(core::q8(x) - cx) + 8) >> 4;
+                    dx2[c][x] = uint16_t(dx * dx);
+                }
+                for (uint8_t y = 0; y < ch; ++y)
+                {
+                    const int32_t dy = (core::q8(y) - cy + 8) >> 4;
+                    dy2[c][y] = uint32_t(dy * dy);
+                }
             }
+            const auto perQ4 = uint32_t(density) << 4;
 
-            for (uint8_t y = 0; y < h; ++y)
-                for (uint8_t x = 0; x < w; ++x)
+            for (uint8_t y = 0; y < ch; ++y)
+                for (uint8_t x = 0; x < cw; ++x)
                 {
                     // Ring phase around each centre; rings run outwards.
                     uint8_t ring[3];
                     for (uint8_t c = 0; c < 3; ++c)
                     {
-                        const uint32_t d = core::hypot32(core::dxWrapQ8(core::q8(x) - cx[c]), core::q8(y) - cy[c]);
-                        ring[c] = core::wave8(uint16_t(d * uint32_t(density) - travel));
+                        const uint32_t d = isqrt17(dx2[c][x] + dy2[c][y]);
+                        ring[c] = core::wave8(uint16_t(d * perQ4 - travel));
                     }
                     // Each channel is the interference of two ring sets: where
                     // they agree it lights, where they cancel it goes dark -
@@ -190,6 +245,28 @@ namespace
                 }
         }
 
+        // core::isqrt32 for v < 2^18: starts at the top bit that can be set
+        // instead of walking down from 2^30.
+        static uint16_t isqrt17(uint32_t v)
+        {
+            uint32_t res = 0;
+            for (uint32_t bit = uint32_t(1) << 16; bit != 0; bit >>= 2)
+            {
+                if (v >= res + bit)
+                {
+                    v -= res + bit;
+                    res = (res >> 1) + bit;
+                }
+                else
+                {
+                    res >>= 1;
+                }
+            }
+            return uint16_t(res);
+        }
+
+        int16_t speedSeen_ = -1;
+        uint16_t factor_ = 256;
         core::Phase ph_[kPhases];
     };
 }
