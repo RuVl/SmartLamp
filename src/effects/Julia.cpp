@@ -2,6 +2,12 @@
 // set, so the fractal keeps morphing between dust, spirals and filaments,
 // while the view slowly breathes and turns. On 16x16 it reads as glowing,
 // organic shapes that never repeat exactly.
+//
+// The lamp is a cylinder, and a picture of the set centred on the front was
+// cut at the back as soon as it was zoomed in. So the set is unrolled round
+// the lamp instead (polar: the way round is the angle, the height the
+// distance from the middle): seamless at every zoom, and every side of the
+// lamp has fractal on it.
 // Own implementation; the maths is public, the "animated Julia" idea is WLED's.
 
 #include <FastLED.h>
@@ -20,6 +26,7 @@ namespace
     constexpr int32_t kOne = int32_t(1) << kFrac;
     constexpr int32_t kBail = 16 * kOne; // |z|^2 > 16 escapes
     constexpr int32_t kSafe = 45000; // |component| at which squaring would overflow
+    constexpr uint8_t kW = MATRIX_WIDTH;
 
     // log2(v) in Q8 for v > 0, with a linear mantissa: off by at most 0.09,
     // but continuous and monotonic, which is all smooth colouring needs.
@@ -86,21 +93,14 @@ namespace
             }
             const int32_t base = base_;
             const int32_t half = base + int32_t((int64_t(base) * 13 * core::sinFull(breath)) >> 21); // +-20 %
-            // One pixel's step in z, rotated by `turn`: per pixel only adds.
-            const int32_t step = half * 2 / 15;
-            const int32_t ux = int32_t((int64_t(step) * core::sinFull(uint16_t(turn + 16384))) >> 15);
-            const int32_t uy = int32_t((int64_t(step) * core::sinFull(turn)) >> 15);
 
             const int32_t maxIter = 8 + (int32_t(iter) - 1) * 24 / 99;
             const core::PaletteRef pal = core::palette(uint8_t(palette));
             const uint8_t hue = uint8_t(hue_.advance(dtMs, 20) >> 8);
             const uint8_t blendAmt = core::dtFade(dtMs, 36);
 
-            const uint8_t w = f.width();
+            const uint8_t w = f.width() < kW ? f.width() : kW;
             const uint8_t h = f.height();
-            // Top-left of the view relative to the centre, in pixel steps.
-            const int32_t hx = (w - 1) * 128; // Q8 of half the width minus half a pixel
-            const int32_t hy = (h - 1) * 128;
             // Temporal supersampling: each frame samples the pixels at a
             // different subpixel offset (a 4x4 ordered pattern) and blends in
             // a fraction of the result, so the picture converges to the
@@ -110,15 +110,37 @@ namespace
             const uint8_t j = jitterAt(uint8_t(jitter_ & 15));
             const int32_t jx = int32_t((j & 3) * 64) - 96; // -3/8 .. 3/8 px, Q8
             const int32_t jy = int32_t((j >> 2) * 64) - 96;
-            const int32_t x0 = -int32_t((int64_t(ux) * (hx - jx) - int64_t(uy) * (hy - jy)) >> 8);
-            const int32_t y0 = -int32_t((int64_t(uy) * (hx - jx) + int64_t(ux) * (hy - jy)) >> 8);
+
+            // The set unrolled round the lamp: the way round is the angle
+            // about z = 0, the height is the distance from it. A Julia set is
+            // the same turned by half a turn (z and -z escape alike), so half
+            // a turn round the plane makes one round the lamp and the picture
+            // closes on itself at the joint. The bottom row is the middle of
+            // the set, the top reaches out towards the dim far field; the slow
+            // turn of the view becomes a drift round the lamp, the breathing
+            // zoom a rise and fall.
+            constexpr int32_t kHalfTurnPerCol = 32768 / kW;
+            int32_t cosA[kW];
+            int32_t sinA[kW];
+            for (uint8_t x = 0; x < w; ++x)
+            {
+                const auto a = uint16_t(turn + ((int32_t(x) * 256 + jx) * kHalfTurnPerCol >> 8));
+                cosA[x] = core::sinFull(uint16_t(a + 16384));
+                sinA[x] = core::sinFull(a);
+            }
+            // Radius from near 0 at the bottom to 1.25 x `half` at the top:
+            // out towards where the corners of the flat view were, so the top
+            // rows are the dim far field (and cheap: it escapes at once).
+            const int32_t r0 = half / 8;
+            const int32_t dr = (half * 5 / 4 - r0) / (h - 1);
 
             for (uint8_t y = 0; y < h; ++y)
             {
-                int32_t zx0 = x0 - uy * y;
-                int32_t zy0 = y0 + ux * y;
-                for (uint8_t x = 0; x < w; ++x, zx0 += ux, zy0 += uy)
+                const int32_t r = r0 + ((dr * (int32_t(y) * 256 + jy)) >> 8);
+                for (uint8_t x = 0; x < w; ++x)
                 {
+                    const int32_t zx0 = (r * cosA[x]) >> 15;
+                    const int32_t zy0 = (r * sinA[x]) >> 15;
                     const int32_t nu = escape(zx0, zy0, maxIter);
                     CRGB c = CRGB::Black;
                     if (nu >= 0)

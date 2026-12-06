@@ -10,11 +10,17 @@
 // film goes to mud in seconds, while a palette position blended with its
 // neighbour is still a pure palette colour.
 //
+// The lamp is a cylinder: the rows were already dragged round it, and every
+// field that varies along x - the column drags, the pump, the thickness, the
+// first paint - is noise on a ring (core::CylNoise), so nothing changes
+// abruptly at the joint.
+//
 // Idea: WLED's Soap, FireLamp's EffectFlower (Stepko). Own implementation.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Flash.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
@@ -42,13 +48,23 @@ namespace
 
     // FastLED's blur1d (what core::blur2d does to each line): a pixel keeps
     // 255 - amount and seeps amount/2 into each neighbour, in place. Inline
-    // colour maths over any line accessor.
+    // colour maths over any line accessor. `ring`: the line closes on itself,
+    // as a row does round the lamp.
     // TODO(helpers): core::blur2d makes three at() calls and two out-of-line
     // CRGB calls per pixel; this effect spent a third of its frame there.
     template <typename At>
-    void blurLine(uint8_t n, uint8_t keep, uint8_t seep, At at)
+    void blurLine(uint8_t n, uint8_t keep, uint8_t seep, At at, bool ring = false)
     {
+        // Round a ring pixel 0 has the last pixel as its previous one.
         uint8_t cr = 0, cg = 0, cb = 0; // what the previous pixel seeps on
+        if (ring)
+        {
+            const CRGB& last = at(uint8_t(n - 1));
+            cr = scale8(last.r, seep);
+            cg = scale8(last.g, seep);
+            cb = scale8(last.b, seep);
+        }
+        CRGB wrap; // what pixel 0 seeps back into the last one
         for (uint8_t i = 0; i < n; ++i)
         {
             CRGB& p = at(i);
@@ -60,12 +76,20 @@ namespace
                 q.g = qadd8(q.g, sg);
                 q.b = qadd8(q.b, sb);
             }
+            else wrap = CRGB(sr, sg, sb);
             p.r = qadd8(scale8(p.r, keep), cr);
             p.g = qadd8(scale8(p.g, keep), cg);
             p.b = qadd8(scale8(p.b, keep), cb);
             cr = sr;
             cg = sg;
             cb = sb;
+        }
+        if (ring)
+        {
+            CRGB& q = at(uint8_t(n - 1));
+            q.r = qadd8(q.r, wrap.r);
+            q.g = qadd8(q.g, wrap.g);
+            q.b = qadd8(q.b, wrap.b);
         }
     }
 
@@ -121,11 +145,17 @@ namespace
 
             const uint8_t w = f.width() < kSide ? f.width() : kSide;
             const uint8_t h = f.height() < kSide ? f.height() : kSide;
+            // Every field along x is noise on a ring round the lamp: x on
+            // the ring, the height (or time, for the column drags) on the
+            // third axis. Where a field also changes with time, the ring's
+            // centre moves instead. The offsets keep the fields unrelated.
+            core::CylNoise ring;
             if (fresh_)
             {
+                ring.setup(40, 0, t);
                 for (uint8_t y = 0; y < h; ++y)
                     for (uint8_t x = 0; x < w; ++x)
-                        idx_[y][x] = uint16_t(inoise8(uint16_t(x * 40), uint16_t(y * 40), t) * 3 << 8);
+                        idx_[y][x] = uint16_t(inoise8(ring.u(x), ring.v(x), uint16_t(y * 40)) * 3 << 8);
             }
 
             const int32_t scale = int32_t(drag_) * step; // / (16 * 64) below
@@ -135,9 +165,10 @@ namespace
                 const auto d = core::Q8((int32_t(n) - 128) * scale / (16 * 64));
                 drag(w, d, [&](uint8_t x) -> uint16_t& { return idx_[y][x]; });
             }
+            ring.setup(70, 0, 21000);
             for (uint8_t x = 0; x < w; ++x)
             {
-                const uint8_t n = inoise8(uint16_t(x * 70), t, 21000);
+                const uint8_t n = inoise8(ring.u(x), ring.v(x), t);
                 const auto d = core::Q8((int32_t(n) - 128) * scale / (16 * 64));
                 drag(h, d, [&](uint8_t y) -> uint16_t& { return idx_[y][x]; });
             }
@@ -159,14 +190,25 @@ namespace
             // Both fields are smooth over a few pixels, so they are sampled on
             // a coarse grid and filled in between: 3-D noise for every pixel
             // of two fields would cost the lamp 2 ms a frame.
+            //
+            // The grids keep their far column: round the lamp it is column 0
+            // again, so it is a copy of it rather than a sample of its own.
             uint8_t pumpAt[kPumpGrid][kPumpGrid];
             uint8_t thickAt[kThickGrid][kThickGrid];
+            ring.setup(120 / 4, 0, uint16_t(t + 30000)); // 120 noise units a grid step of 4 px
             for (uint8_t gy = 0; gy < kPumpGrid; ++gy)
                 for (uint8_t gx = 0; gx < kPumpGrid; ++gx)
-                    pumpAt[gy][gx] = inoise8(uint16_t(gx * 120), uint16_t(gy * 120), uint16_t(t + 30000));
+                {
+                    const auto x = uint8_t((gx * 4) & (kSide - 1));
+                    pumpAt[gy][gx] = inoise8(ring.u(x), ring.v(x), uint16_t(gy * 120));
+                }
+            ring.setup(150 / 2, 0, uint16_t(t + 47000), 20000);
             for (uint8_t gy = 0; gy < kThickGrid; ++gy)
                 for (uint8_t gx = 0; gx < kThickGrid; ++gx)
-                    thickAt[gy][gx] = inoise8(uint16_t(gx * 150), uint16_t(gy * 150), uint16_t(t + 47000));
+                {
+                    const auto x = uint8_t((gx * 2) & (kSide - 1));
+                    thickAt[gy][gx] = inoise8(ring.u(x), ring.v(x), uint16_t(gy * 150));
+                }
             const auto pump = int32_t(step) * drag_ / 128; // more drag blurs more, so it needs more pump
             const auto shift = uint8_t(hue >> 8); // the whole film drifts slowly through the palette
             CRGB pal[16];
@@ -194,7 +236,7 @@ namespace
                     c.nscale8_video(uint8_t(lit > 255 ? 255 : lit));
                     row[x] = c;
                 }
-                blurLine(w, kKeep, kSeep, [&](uint8_t x) -> CRGB& { return row[x]; });
+                blurLine(w, kKeep, kSeep, [&](uint8_t x) -> CRGB& { return row[x]; }, core::kWrapX);
                 for (uint8_t x = 0; x < w; ++x) f.at(x, y) = row[x];
             }
             CRGB* px = f.raw();

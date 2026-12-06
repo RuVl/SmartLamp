@@ -7,15 +7,18 @@
 // small change of the noise value into a black/colour flip. So z moves at most
 // ~1/10 of a cell per frame, most of the motion is a sideways drift (which the
 // eye reads as movement), and the field is low-passed in time at every speed.
+//
+// The lamp is a cylinder, so the field is sampled on a ring (core::CylNoise):
+// the sideways drift turns the ring, and the morph that a flat panel took
+// from z comes from sliding the ring's centre - the third axis is the height.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
-
-static_assert(MATRIX_WIDTH == MATRIX_HEIGHT, "Шум 3D samples its noise field transposed for the brightness");
 
 namespace
 {
@@ -28,9 +31,10 @@ namespace
 
         void begin(core::Frame&) override
         {
-            x_ = uint32_t(random16()) << 8;
+            turn_ = uint32_t(random16()) << 8;
             y_ = uint32_t(random16()) << 8;
-            z_ = uint32_t(random16()) << 8;
+            cu_ = uint32_t(random16()) << 8;
+            cv_ = uint32_t(random16()) << 8;
             primed_ = false;
         }
 
@@ -151,25 +155,34 @@ namespace
 
             // Drift sideways at about the pace of the morph: in noise units,
             // so a coarse field (small sc) slides by more pixels than a fine one.
-            const uint32_t dz = uint32_t(zRate_) * dtMs;
+            const uint32_t dz = uint32_t(zRate_) * (dtMs > 1000 ? 1000 : dtMs);
             // Stripes turn every change of shape into a black/colour edge
             // sweeping past: they morph at half the pace and keep the drift.
-            z_ += loaded_ == Peacock || loaded_ == Zebra ? dz / 2 : dz;
-            x_ += dz * 3 / 4;
+            const uint32_t dm = loaded_ == Peacock || loaded_ == Zebra ? dz / 2 : dz;
+            // The centre slides along a fixed direction: on two sides of the
+            // ring that moves the samples along it (a drift), on the other two
+            // through new noise (the morph). The turn below carries those
+            // sides round the lamp, so no side keeps the faster drift.
+            cu_ += dm * 7 / 8;
+            cv_ += dm / 2;
+            // 3/4 dz noise units sideways, sc of them a column, 4096 turn
+            // units a column; Q8.
+            turn_ += dz * (3 * 4096 / 4) / sc;
             y_ -= dz / 2;
 
-            const auto x0 = uint16_t(x_ >> 8);
+            core::CylNoise ring;
+            ring.setup(sc, uint16_t(turn_ >> 8), uint16_t(cu_ >> 8), uint16_t(cv_ >> 8));
             const auto y0 = uint16_t(y_ >> 8);
-            const auto z0 = uint16_t(z_ >> 8);
             // Temporal low-pass: what the eye would call motion blur. Keeps
             // what remains of z flicker under the visible threshold at any speed.
             const uint8_t keep = primed_ ? uint8_t(255 - core::dtFade(dtMs, 110)) : 0;
             for (uint8_t i = 0; i < f.width(); ++i)
             {
-                const auto io = uint16_t(x0 + sc * i);
+                const uint16_t u = ring.u(i);
+                const uint16_t v = ring.v(i);
                 for (uint8_t j = 0; j < f.height(); ++j)
                 {
-                    uint8_t data = inoise8(io, uint16_t(y0 + sc * j), z0);
+                    uint8_t data = inoise8(u, v, uint16_t(y0 + sc * j));
                     // Stretch the middling noise range towards the ends.
                     data = qsub8(data, 16);
                     data = qadd8(data, scale8(data, 39));
@@ -183,12 +196,17 @@ namespace
         {
             const uint8_t hue = cycles(which) ? uint8_t(hue_.advance(dtMs, hueRate_) >> 8) : 0;
             const uint8_t span = spread(which);
-            for (uint8_t x = 0; x < f.width(); ++x)
-                for (uint8_t y = 0; y < f.height(); ++y)
+            const uint8_t w = f.width();
+            const uint8_t h = f.height();
+            for (uint8_t x = 0; x < w; ++x)
+                for (uint8_t y = 0; y < h; ++y)
                 {
-                    // The transposed sample as brightness: a second, unrelated
-                    // field for free, so dark and bright do not follow hue.
-                    const uint8_t index = uint8_t(scale8(noise_[y][x], span) + hue);
+                    // The hue is the same field turned half round the lamp
+                    // and upside down: a second field for free, so dark and
+                    // bright do not follow hue. It is as seamless as the
+                    // first, and it drifts the other way up.
+                    const uint8_t back = uint8_t(x + w / 2 < w ? x + w / 2 : x + w / 2 - w);
+                    const uint8_t index = uint8_t(scale8(noise_[back][h - 1 - y], span) + hue);
                     uint8_t bri = noise_[x][y];
                     // Palettes carry their own light/dark range; only dim the low half.
                     bri = bri > 127 ? 255 : dim8_raw(uint8_t(bri * 2));
@@ -198,9 +216,10 @@ namespace
 
         uint8_t noise_[MATRIX_WIDTH][MATRIX_HEIGHT] = {};
         CRGBPalette16 pal_{PartyColors_p};
-        uint32_t x_ = 0; // noise coordinates, 1/256 units
-        uint32_t y_ = 0;
-        uint32_t z_ = 0;
+        uint32_t turn_ = 0; // the ring's turn, Q8 (65536 << 8 = once round)
+        uint32_t y_ = 0; // noise coordinates, 1/256 units: the height axis
+        uint32_t cu_ = 0; // and the ring's centre
+        uint32_t cv_ = 0;
         core::Phase hue_;
         core::Phase breath_;
         uint16_t zRate_ = 0;

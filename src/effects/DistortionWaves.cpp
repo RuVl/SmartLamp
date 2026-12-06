@@ -4,12 +4,18 @@
 // same "sum of waves" idea: Синусоид (rings from three wandering centres,
 // one per channel, moiré where they cross). Palette plasma is «Шум 3D»'s.
 //
+// On the cylinder the rings spread round the lamp: a pixel's distance to a
+// centre goes the short way round, so the rings of a centre meet again on
+// the far side of the lamp instead of being cut at the joint, and the
+// distortion makes a whole number of waves round it.
+//
 // Idea: WLED "Distortion Waves" (ldirko), Stefan Petrick's Sinusoid. Own
 // implementation.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
 #include "core/Osc.h"
@@ -92,22 +98,27 @@ namespace
             const auto a2 = uint8_t(ph_[kA2].get() >> 8);
             const auto a3 = uint8_t(ph_[kA3].get() >> 8);
 
-            int32_t cx[3];
+            // Offsets from each centre in the Q4-scaled space, x the short
+            // way round the lamp: one row of them serves every row.
+            constexpr uint8_t kW = MATRIX_WIDTH;
+            const uint8_t w = f.width() < kW ? f.width() : kW;
+            int16_t dxs[3][kW];
             int32_t cy[3];
             for (uint8_t c = 0; c < 3; ++c)
             {
-                // Q8 pixels -> the same Q4-scaled space as the pixel offsets.
-                cx[c] = (centre(uint8_t(kC0 + 2 * c), f.width()) * s) >> 8;
+                const core::Q8 cx = centre(uint8_t(kC0 + 2 * c), f.width());
+                for (uint8_t x = 0; x < w; ++x) dxs[c][x] = int16_t((core::dxWrapQ8(core::q8(x) - cx) * s) >> 8);
                 cy[c] = (centre(uint8_t(kC1 + 2 * c), f.height()) * s) >> 8;
             }
+            // One wave of the distortion round the lamp: 256 / width a column.
+            constexpr uint8_t kRound = 256 / kW;
 
             for (uint8_t y = 0; y < f.height(); ++y)
             {
                 const int32_t yo = int32_t(y) * s;
-                for (uint8_t x = 0; x < f.width(); ++x)
+                for (uint8_t x = 0; x < w; ++x)
                 {
-                    const int32_t xo = int32_t(x) * s;
-                    const auto x8 = uint8_t(x * 8);
+                    const auto x8 = uint8_t(x * kRound);
                     const auto y8 = uint8_t(y * 8);
                     // Each channel's own slowly folding distortion field; the
                     // signs and offsets differ so the three never coincide.
@@ -119,7 +130,7 @@ namespace
                     uint8_t out[3];
                     for (uint8_t c = 0; c < 3; ++c)
                     {
-                        const int32_t dx = xo - cx[c];
+                        const int32_t dx = dxs[c][x];
                         const int32_t dy = yo - cy[c];
                         // (dx^2 + dy^2) in Q8 pixels^2 / 128, as in the 1:1 case.
                         const auto d2 = uint32_t((dx * dx + dy * dy) >> 15);
@@ -162,7 +173,7 @@ namespace
                     uint8_t ring[3];
                     for (uint8_t c = 0; c < 3; ++c)
                     {
-                        const uint32_t d = core::hypot32(core::q8(x) - cx[c], core::q8(y) - cy[c]);
+                        const uint32_t d = core::hypot32(core::dxWrapQ8(core::q8(x) - cx[c]), core::q8(y) - cy[c]);
                         ring[c] = core::wave8(uint16_t(d * uint32_t(density) - travel));
                     }
                     // Each channel is the interference of two ring sets: where

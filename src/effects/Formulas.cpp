@@ -2,10 +2,19 @@
 // function of time and its coordinates in -1..1: positive glows in one
 // colour, negative in the other. "Авто" walks through them with a crossfade.
 //
+// The lamp is a cylinder, and every formula closes round it. Those centred
+// on the front (rings, pulse, diamonds) are mirror images about the front,
+// so they are mirrors about the back too and meet themselves at the joint.
+// Waves along x make a whole number of periods in 16 columns (a phase of
+// 4096 a column is one wave round the lamp), the turning arms and the
+// diagonal are wound round the lamp as helices, and the interfering sources
+// measure x the short way round.
+//
 // Idea: tixy.land by Martin Kleppe. Own formulas and implementation.
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/Osc.h"
 #include "core/Polar.h"
@@ -21,6 +30,8 @@ namespace
     constexpr uint32_t kShowMs = 20000;
     constexpr uint32_t kFadeMs = 1500;
     constexpr uint16_t kRadPerPx = 652; // one radian per pixel of polar radius (16 per px): 10430 / 16
+    // One period round the lamp, as a phase step per column.
+    constexpr uint16_t kRound = uint16_t(65536u / MATRIX_WIDTH);
 
     // sin in -256..256 of a 16-bit angle (65536 = one turn).
     int16_t s(uint16_t a) { return int16_t(core::isin16(a) >> 7); }
@@ -92,6 +103,12 @@ namespace
             s1y_ = core::q8(7.5) + ry;
             s2x_ = core::q8(7.5) - rx;
             s2y_ = core::q8(7.5) - ry;
+            // Their x offsets from each column, the short way round.
+            for (uint8_t x = 0; x < MATRIX_WIDTH; ++x)
+            {
+                d1x_[x] = int16_t(core::dxWrapQ8(core::q8(int(x)) - s1x_));
+                d2x_[x] = int16_t(core::dxWrapQ8(core::q8(int(x)) - s2x_));
+            }
         }
 
         int16_t value(uint8_t which, uint8_t x, uint8_t y) const
@@ -104,24 +121,30 @@ namespace
             case 2:
             {
                 // A water line: liquid below in +, air above in -.
-                const int32_t h = 1920 + 2 * s(uint16_t(x * 5215 - p)) + s(uint16_t(x * 9387 + 2 * p));
+                // One wave and two round the lamp (16 and 8 px long).
+                const int32_t h = 1920 + 2 * s(uint16_t(x * kRound - p)) + s(uint16_t(x * 2 * kRound + 2 * p));
                 return clampV((h - int32_t(y) * 256) >> 1);
             }
-            case 3: // three arms turning, fading in from the centre
-            {
-                const uint8_t r = core::polarRadius(x, y);
-                const int32_t v = s(uint16_t(core::polarAngle(x, y) * 256 * 3 - 3 * p));
-                return int16_t(r < 40 ? (v * r) / 40 : v);
-            }
+            case 3:
+                // Three arms turning: on the lamp the angle is the way round
+                // it, so they are a three-start helix, a barber's pole, each
+                // arm climbing half a column a row.
+                return s(uint16_t(x * 3 * kRound + y * 3 * kRound / 2 - 3 * p));
             case 4: // a checkerboard that waves
                 return int16_t((int32_t(s(uint16_t(x * 8192 + p))) * s(uint16_t(y * 8192 - p))) >> 8); // 8 px period
             case 5:
             {
                 // Sierpinski's triangle climbing up, crossfaded between rows.
+                // Two of them back to back, mirrored about the front: the
+                // edge of one triangle next to the sparse far side of the
+                // other was a seam round the lamp. Folded this way column 0
+                // is the mirror at the back, and 8 | 7 is a step the
+                // triangle has inside it anyway.
                 const auto row = uint8_t(travel_ >> 8);
                 const auto frac = uint8_t(travel_);
-                const int32_t a = ((x & uint8_t(y - row)) & 15) == 0 ? 256 : -40;
-                const int32_t b = ((x & uint8_t(y - row - 1)) & 15) == 0 ? 256 : -40;
+                const auto fx = uint8_t(x > 8 ? x - 8 : 8 - x);
+                const int32_t a = ((fx & uint8_t(y - row)) & 15) == 0 ? 256 : -40;
+                const int32_t b = ((fx & uint8_t(y - row - 1)) & 15) == 0 ? 256 : -40;
                 return int16_t(a + (((b - a) * frac) >> 8));
             }
             case 6:
@@ -146,15 +169,23 @@ namespace
                 const uint32_t u = (uint32_t(y) * 256 + fall + uint32_t(h) * 16) & 4095;
                 return int16_t(u < 1280 ? 256 - int32_t(u) / 5 : -24);
             }
-            case 9: // a diagonal sweeping to and fro
-                return clampV(((int32_t(x) - int32_t(y)) * 256 - 6 * s(p)) * 3 / 8);
+            case 9:
+            {
+                // A diagonal sweeping to and fro. Round the lamp a 45 degree
+                // line is a helix that comes back a whole lamp-height
+                // higher, so the two colours are bands 8 px wide wound
+                // round it, a triangle wave across them with the dark edge
+                // where it crosses zero; up to 6 px of sweep.
+                const auto q = uint16_t((int32_t(x) - int32_t(y)) * kRound - 96 * s(p));
+                const int32_t tri = int32_t(q < 32768 ? q : 65535 - q) / 64 - 256; // -256..255
+                return clampV(tri * 3 / 2);
+            }
             case 10:
             {
                 // Two circling sources, their ripples adding and cancelling.
-                const core::Q8 px = core::q8(int(x));
                 const core::Q8 py = core::q8(int(y));
-                const auto d1 = uint32_t(core::hypot32(px - s1x_, py - s1y_));
-                const auto d2 = uint32_t(core::hypot32(px - s2x_, py - s2y_));
+                const auto d1 = uint32_t(core::hypot32(d1x_[x], py - s1y_));
+                const auto d2 = uint32_t(core::hypot32(d2x_[x], py - s2y_));
                 // One radian a pixel (d is Q8): 10430 / 256 = 41.
                 return int16_t((s(uint16_t(d1 * 41 - 3 * p)) + s(uint16_t(d2 * 41 - 3 * p))) >> 1);
             }
@@ -175,6 +206,8 @@ namespace
         core::Q8 s1y_ = 0;
         core::Q8 s2x_ = 0;
         core::Q8 s2y_ = 0;
+        int16_t d1x_[MATRIX_WIDTH] = {};
+        int16_t d2x_[MATRIX_WIDTH] = {};
         uint32_t travel_ = 0;
         uint32_t autoMs_ = 0;
         uint16_t p_ = 0;
