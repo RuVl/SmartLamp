@@ -9,6 +9,11 @@
 // true exponential rather than a rounding staircase, and the stars under it
 // are never smeared.
 //
+// The lamp is a tube: a comet comes in over the top or the bottom edge and
+// flies round the lamp on a slant, once or twice, until it leaves over the
+// other edge. Its x is not folded back - the drawing wraps it - so the path
+// and the tail stay continuous across the joint.
+//
 // Idea: FireLamp's EffectComet and SottNick's comets, as a calm sky scene.
 // Own implementation.
 
@@ -160,23 +165,15 @@ namespace
 
         void spawn(Comet& c) const
         {
-            // From a random point just outside one edge towards a random
-            // point near the centre, so passes cross the lamp at every angle
-            // and rarely through its exact middle, and none of the pass is
-            // spent off screen.
-            const auto along = core::Q8(random16(uint16_t(core::q8(15)))); // 0..15 px
-            core::Q8 sx = along;
-            core::Q8 sy = along;
-            switch (random8(4))
-            {
-            case 0: sx = -kOutside; break;
-            case 1: sx = core::q8(15) + kOutside; break;
-            case 2: sy = -kOutside; break;
-            default: sy = core::q8(15) + kOutside; break;
-            }
-            const core::Q8 tx = core::q8(4) + core::Q8(random16(uint16_t(core::q8(7))));
-            const core::Q8 ty = core::q8(4) + core::Q8(random16(uint16_t(core::q8(7))));
-            const uint16_t dir = core::angle16(tx - sx, ty - sy);
+            // From just past the top or the bottom, anywhere round the lamp,
+            // 25..60 degrees off the horizontal: it goes round the tube 0.6
+            // to 2 times on its way across.
+            const bool fromBottom = random8(2) != 0;
+            const auto sx = core::Q8(random16(uint16_t(core::q8(16))));
+            const core::Q8 sy = fromBottom ? -kOutside : core::q8(15) + kOutside;
+            const auto slant = uint16_t(4551 + random16(10923 - 4551)); // 25..60 deg, 65536 = a turn
+            uint16_t dir = random8(2) != 0 ? slant : uint16_t(32768 - slant); // rightwards or leftwards
+            if (!fromBottom) dir = uint16_t(-dir); // mirror: heading down
             c.x = sx << 8;
             c.y = sy << 8;
             // Unit direction in Q15; the speed multiplies it in move().
@@ -186,19 +183,18 @@ namespace
             c.travelled = 0;
         }
 
-        // Off the matrix with the whole tail: the head and the far end of
-        // the path both outside. The comet flies straight out, so nothing in
-        // between can still be on it.
-        static bool outside(core::Q8 x, core::Q8 y)
+        // Off the lamp with the whole tail: above the top or below the
+        // bottom. Round the lamp there is no outside.
+        static bool outside(core::Q8 y)
         {
-            return x < -kOutside || y < -kOutside || x > core::q8(15) + kOutside || y > core::q8(15) + kOutside;
+            return y < -kOutside || y > core::q8(15) + kOutside;
         }
 
         bool gone(const Comet& c) const
         {
             if (c.travelled < (uint32_t(core::q8(3)) << 8)) return false; // still coming in
-            if (!outside(c.x >> 8, c.y >> 8) || c.n == 0) return false;
-            return outside(c.px[c.n - 1], c.py[c.n - 1]) && (c.n == kSamples || c.travelled > (uint32_t(core::q8(40)) << 8));
+            if (!outside(c.y >> 8) || c.n == 0) return false;
+            return outside(c.py[c.n - 1]) && (c.n == kSamples || c.travelled > (uint32_t(core::q8(80)) << 8));
         }
 
         void move(Comet& c, uint16_t dt)
