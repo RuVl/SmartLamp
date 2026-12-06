@@ -16,7 +16,6 @@
 
 #include "core/Curve.h"
 #include "core/Flash.h"
-#include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 
@@ -40,6 +39,49 @@ namespace
     const TProgmemRGBPalette16 kOil FL_PROGMEM = {
         0x0C0418, 0x0C0418, 0x3A0870, 0x1830C0, 0x0070A0, 0x0C0820, 0x0C0820, 0x00804A,
         0x907800, 0xC04010, 0x140410, 0x140410, 0x900848, 0x00A0A0, 0x60A000, 0x0C0418};
+
+    // FastLED's blur1d (what core::blur2d does to each line): a pixel keeps
+    // 255 - amount and seeps amount/2 into each neighbour, in place. Inline
+    // colour maths over any line accessor.
+    // TODO(helpers): core::blur2d makes three at() calls and two out-of-line
+    // CRGB calls per pixel; this effect spent a third of its frame there.
+    template <typename At>
+    void blurLine(uint8_t n, uint8_t keep, uint8_t seep, At at)
+    {
+        uint8_t cr = 0, cg = 0, cb = 0; // what the previous pixel seeps on
+        for (uint8_t i = 0; i < n; ++i)
+        {
+            CRGB& p = at(i);
+            const uint8_t sr = scale8(p.r, seep), sg = scale8(p.g, seep), sb = scale8(p.b, seep);
+            if (i > 0)
+            {
+                CRGB& q = at(uint8_t(i - 1));
+                q.r = qadd8(q.r, sr);
+                q.g = qadd8(q.g, sg);
+                q.b = qadd8(q.b, sb);
+            }
+            p.r = qadd8(scale8(p.r, keep), cr);
+            p.g = qadd8(scale8(p.g, keep), cg);
+            p.b = qadd8(scale8(p.b, keep), cb);
+            cr = sr;
+            cg = sg;
+            cb = sb;
+        }
+    }
+
+    // ColorFromPalette(pal, index, 255, LINEARBLEND) over a palette copied
+    // to RAM: the same arithmetic, inline, without a flash read per pixel.
+    CRGB fromPalette(const CRGB (&pal)[16], uint8_t index)
+    {
+        const uint8_t hi = index >> 4;
+        const uint8_t f2 = uint8_t((index & 15) << 4);
+        const CRGB& a = pal[hi];
+        if (f2 == 0) return a;
+        const CRGB& b = pal[(hi + 1) & 15];
+        const uint8_t f1 = uint8_t(255 - f2);
+        return {uint8_t(scale8(a.r, f1) + scale8(b.r, f2)), uint8_t(scale8(a.g, f1) + scale8(b.g, f2)),
+                uint8_t(scale8(a.b, f1) + scale8(b.b, f2))};
+    }
 
     struct Soap final : core::Effect
     {
@@ -127,47 +169,74 @@ namespace
                     thickAt[gy][gx] = inoise8(uint16_t(gx * 150), uint16_t(gy * 150), uint16_t(t + 47000));
             const auto pump = int32_t(step) * drag_ / 128; // more drag blurs more, so it needs more pump
             const auto shift = uint8_t(hue >> 8); // the whole film drifts slowly through the palette
+            CRGB pal[16];
+            loadPalette(pal);
+            // Soften the staircase where a row was dragged past its
+            // neighbour: core::blur2d(f, 48), rows then columns. A row is
+            // blurred while it is still in a local buffer.
+            constexpr uint8_t kKeep = 255 - 48, kSeep = 48 / 2;
+            CRGB row[kSide];
             for (uint8_t y = 0; y < h; ++y)
+            {
+                // Both fields are bilinear, which separates: down the grid
+                // columns once per row, then across per pixel.
+                uint16_t pumpRow[kPumpGrid];
+                uint16_t thickRow[kThickGrid];
+                columnsAt<2>(pumpAt, y, pumpRow);
+                columnsAt<1>(thickAt, y, thickRow);
                 for (uint8_t x = 0; x < w; ++x)
                 {
-                    const int32_t n = between<2>(pumpAt, x, y);
+                    const int32_t n = across<2>(pumpRow, x);
                     idx_[y][x] = uint16_t(idx_[y][x] + (n - 128) * pump);
-                    const int32_t thick = between<1>(thickAt, x, y);
-                    const int32_t lit = thick > kThin ? (thick - kThin) * 5 / 2 : 0;
-                    CRGB c = colour(uint8_t((idx_[y][x] >> 8) + shift));
+                    const int32_t thick = across<1>(thickRow, x);
+                    const int32_t lit = thick > kThin ? ((thick - kThin) * 5) >> 1 : 0;
+                    CRGB c = fromPalette(pal, uint8_t((idx_[y][x] >> 8) + shift));
                     c.nscale8_video(uint8_t(lit > 255 ? 255 : lit));
-                    f.at(x, y) = c;
+                    row[x] = c;
                 }
-            // Soften the staircase where a row was dragged past its neighbour.
-            core::blur2d(f, 48);
+                blurLine(w, kKeep, kSeep, [&](uint8_t x) -> CRGB& { return row[x]; });
+                for (uint8_t x = 0; x < w; ++x) f.at(x, y) = row[x];
+            }
+            CRGB* px = f.raw();
+            uint16_t col[kSide];
+            for (uint8_t x = 0; x < w; ++x)
+            {
+                for (uint8_t y = 0; y < h; ++y) col[y] = f.xy(x, y);
+                blurLine(h, kKeep, kSeep, [&](uint8_t y) -> CRGB& { return px[col[y]]; });
+            }
         }
 
     private:
-        // A field sampled every 2^k pixels, at pixel (x, y): bilinear
-        // between the four samples around it.
+        // A field sampled every 2^k pixels, bilinear between the four
+        // samples around a pixel. First down the grid columns for row y
+        // (weights sum to 2^k)...
         template <uint8_t k, uint8_t n>
-        static int32_t between(const uint8_t (&g)[n][n], uint8_t x, uint8_t y)
+        static void columnsAt(const uint8_t (&g)[n][n], uint8_t y, uint16_t (&out)[n])
+        {
+            constexpr uint8_t step = 1 << k;
+            const uint8_t gy = y >> k;
+            const uint8_t fy = y & (step - 1);
+            const uint8_t gy1 = fy ? gy + 1 : gy;
+            for (uint8_t i = 0; i < n; ++i) out[i] = uint16_t(g[gy][i] * (step - fy) + g[gy1][i] * fy);
+        }
+
+        // ...then across at pixel x, rounded back to the field's 0..255.
+        template <uint8_t k, uint8_t n>
+        static int32_t across(const uint16_t (&col)[n], uint8_t x)
         {
             constexpr uint8_t step = 1 << k;
             const uint8_t gx = x >> k;
-            const uint8_t gy = y >> k;
             const int32_t fx = x & (step - 1);
-            const int32_t fy = y & (step - 1);
             const uint8_t gx1 = fx ? gx + 1 : gx;
-            const uint8_t gy1 = fy ? gy + 1 : gy;
-            const int32_t top = int32_t(g[gy][gx]) * (step - fx) + int32_t(g[gy][gx1]) * fx;
-            const int32_t bottom = int32_t(g[gy1][gx]) * (step - fx) + int32_t(g[gy1][gx1]) * fx;
-            return (top * (step - fy) + bottom * fy + (step * step / 2)) >> (2 * k);
+            return (int32_t(col[gx]) * (step - fx) + int32_t(col[gx1]) * fx + (step * step / 2)) >> (2 * k);
         }
 
-        CRGB colour(uint8_t index) const
+        void loadPalette(CRGB (&pal)[16]) const
         {
-            switch (uint8_t(palette))
-            {
-            case 1: return ColorFromPalette(kPearl, index, 255, LINEARBLEND);
-            case 2: return ColorFromPalette(kOil, index, 255, LINEARBLEND);
-            default: return ColorFromPalette(RainbowColors_p, index, 255, LINEARBLEND);
-            }
+            const TProgmemRGBPalette16* src = &RainbowColors_p;
+            if (uint8_t(palette) == 1) src = &kPearl;
+            if (uint8_t(palette) == 2) src = &kOil;
+            for (uint8_t i = 0; i < 16; ++i) pal[i] = CRGB(FL_PGM_READ_DWORD_NEAR(&(*src)[0] + i));
         }
 
         // Moves a line of palette positions (Q8.8) by d (Q8 px) round a
@@ -182,9 +251,11 @@ namespace
             const int32_t whole = core::q8Floor(d);
             const int32_t frac = core::q8Frac(d);
             // Source index of pixel 0, wrapped once: a modulo per pixel is a
-            // ROM division on the lamp, 512 of them a frame.
-            int32_t s = (-whole) % n;
-            if (s < 0) s += n;
+            // ROM division on the lamp, 512 of them a frame. A drag is a few
+            // pixels, so even the one modulo per line is a loop of compares.
+            int32_t s = -whole;
+            while (s < 0) s += n;
+            while (s >= n) s -= n;
             for (uint8_t i = 0; i < n; ++i)
             {
                 const uint16_t a = tmp[s];
