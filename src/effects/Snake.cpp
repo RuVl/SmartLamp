@@ -1,0 +1,317 @@
+// A snake that plays itself: it chases apples, cuts corners when it is safe,
+// grows, never dies, and fills the whole matrix. Then the body runs with a
+// rainbow, bursts into confetti and a new snake hatches.
+//
+// Never dying comes from a Hamiltonian cycle - a closed path through every
+// cell. A snake that only moves forward along it can never bite itself; one
+// that takes shortcuts stays safe as long as each shortcut lands in the free
+// stretch ahead of its head and short of its tail (John Tapsell's rule).
+// Own implementation.
+
+#include <FastLED.h>
+
+#include "core/Curve.h"
+#include "core/FrameOps.h"
+#include "core/Osc.h"
+#include "core/Palettes.h"
+#include "core/Registry.h"
+
+namespace
+{
+    constexpr uint8_t kW = MATRIX_WIDTH;
+    constexpr uint8_t kH = MATRIX_HEIGHT;
+    constexpr uint16_t kCells = uint16_t(kW) * kH;
+    // A uint8_t cell index and a 256-entry ring whose index wraps by itself.
+    static_assert(kCells == 256, "Snake assumes a 16x16 matrix");
+    // The cycle below snakes through rows in pairs; it closes only for an even height.
+    static_assert(kH % 2 == 0, "Snake's Hamiltonian cycle needs an even height");
+
+    constexpr uint8_t cellOf(uint8_t x, uint8_t y) { return uint8_t(y * kW + x); }
+    constexpr uint8_t cellX(uint8_t c) { return uint8_t(c % kW); }
+    constexpr uint8_t cellY(uint8_t c) { return uint8_t(c / kW); }
+
+    // Position of a cell along the cycle: up column 0, then row by row from
+    // the top down through columns 1..15, alternating direction, ending next
+    // to where it began. A formula, so the cycle costs no RAM.
+    uint8_t orderOf(uint8_t c)
+    {
+        const uint8_t x = cellX(c);
+        const uint8_t y = cellY(c);
+        if (x == 0) return y;
+        const uint8_t r = uint8_t(kH - 1 - y);
+        const uint8_t along = (r & 1) == 0 ? uint8_t(x - 1) : uint8_t(kW - 1 - x);
+        return uint8_t(kH + r * (kW - 1) + along);
+    }
+
+    uint8_t cellAt(uint8_t order)
+    {
+        if (order < kH) return cellOf(0, order);
+        const uint8_t k = uint8_t(order - kH);
+        const uint8_t r = uint8_t(k / (kW - 1));
+        const uint8_t j = uint8_t(k % (kW - 1));
+        const uint8_t x = (r & 1) == 0 ? uint8_t(1 + j) : uint8_t(kW - 1 - j);
+        return cellOf(x, uint8_t(kH - 1 - r));
+    }
+
+    // Steps forward along the cycle from a to b.
+    uint8_t ahead(uint8_t a, uint8_t b) { return uint8_t(orderOf(b) - orderOf(a)); }
+
+    struct Snake final : core::Effect
+    {
+        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(shortcuts, "Срезать углы", core::Switch{true});
+        PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
+
+        void begin(core::Frame& f) override
+        {
+            f.clear();
+            hatch();
+        }
+
+        void render(core::Frame& f, uint16_t dtMs) override
+        {
+            if (int16_t(speed) != speedSeen_)
+            {
+                speedSeen_ = speed;
+                stepMs_ = core::sliderMap(speedSeen_, 300, 22); // 3.3 .. 45 moves a second
+            }
+            const uint8_t hue = uint8_t(hue_.advance(dtMs, 40) >> 8);
+
+            switch (stage_)
+            {
+            case Stage::Play:
+                // A stall of a second must not become 40 moves in one frame
+                // of visible teleporting; the game just runs a bit behind.
+                acc_ = uint16_t(acc_ + (dtMs > 250 ? 250 : dtMs));
+                while (acc_ >= stepMs_ && stage_ == Stage::Play)
+                {
+                    acc_ = uint16_t(acc_ - stepMs_);
+                    step();
+                }
+                if (stage_ == Stage::Play) drawGame(f, hue, dtMs);
+                break;
+            case Stage::Wave:
+                timer_ = uint16_t(timer_ + dtMs);
+                drawWave(f, hue);
+                if (timer_ > kWaveMs) startBurst(f);
+                break;
+            case Stage::Burst:
+                timer_ = uint16_t(timer_ + dtMs);
+                drawBurst(f, dtMs);
+                if (timer_ > kBurstMs) hatch();
+                break;
+            }
+        }
+
+    private:
+        enum class Stage : uint8_t { Play, Wave, Burst };
+
+        static constexpr uint16_t kWaveMs = 3500;
+        static constexpr uint16_t kBurstMs = 2500;
+        static constexpr uint8_t kStartLength = 5;
+        // Two cells per apple: one is the classic, but then filling the
+        // matrix takes half an hour and the finale is never seen.
+        static constexpr uint8_t kGrowth = 2;
+
+        [[nodiscard]] bool occupied(uint8_t c) const { return (occ_[c >> 3] >> (c & 7)) & 1; }
+        void occupy(uint8_t c) { occ_[c >> 3] |= uint8_t(1 << (c & 7)); }
+        void vacate(uint8_t c) { occ_[c >> 3] &= uint8_t(~(1 << (c & 7))); }
+
+        [[nodiscard]] uint8_t head() const { return body_[head_]; }
+        [[nodiscard]] uint8_t tail() const { return body_[uint8_t(head_ - (len_ - 1))]; }
+
+        void hatch()
+        {
+            for (auto& b : occ_) b = 0;
+            const uint8_t start = random8();
+            len_ = kStartLength;
+            head_ = uint8_t(kStartLength - 1);
+            for (uint8_t i = 0; i < kStartLength; ++i)
+            {
+                body_[i] = cellAt(uint8_t(start + i));
+                occupy(body_[i]);
+            }
+            grow_ = 0;
+            acc_ = 0;
+            stage_ = Stage::Play;
+            placeApple();
+            next_ = decide();
+        }
+
+        void placeApple()
+        {
+            // A random free cell: pick its rank among the free ones and count
+            // up to it, so the end game (one free cell left) costs no retries.
+            const uint16_t free = uint16_t(kCells - len_);
+            if (free == 0) return;
+            uint16_t k = random16(free);
+            for (uint16_t c = 0; c < kCells; ++c)
+            {
+                if (occupied(uint8_t(c))) continue;
+                if (k-- == 0)
+                {
+                    apple_ = uint8_t(c);
+                    return;
+                }
+            }
+        }
+
+        // The cell the head moves to next.
+        uint8_t decide() const
+        {
+            const uint8_t h = head();
+            const uint8_t follow = cellAt(uint8_t(orderOf(h) + 1));
+            if (!shortcuts.on()) return follow;
+
+            // How far ahead along the cycle the head may jump: never past its
+            // own tail (with room to grow), never past the apple, and not at
+            // all in the last few dozen cells - there a shortcut
+            // would leave holes it has to crawl the whole cycle to fill.
+            const int16_t toTail = len_ == 1 ? 256 : int16_t(ahead(h, tail()));
+            const int16_t toApple = int16_t(ahead(h, apple_));
+            const int16_t freeCells = int16_t(kCells - len_);
+            int16_t reach = int16_t(toTail - 4 - grow_);
+            if (freeCells < int16_t(kCells / 8)) reach = 0;
+            if (toApple < toTail && toApple < reach) reach = toApple;
+            if (reach < 1) return follow;
+
+            int16_t best = 0;
+            uint8_t bestCell = follow;
+            const uint8_t x = cellX(h);
+            const uint8_t y = cellY(h);
+            const int8_t dx[4] = {1, -1, 0, 0};
+            const int8_t dy[4] = {0, 0, 1, -1};
+            for (uint8_t i = 0; i < 4; ++i)
+            {
+                const int16_t nx = int16_t(x + dx[i]);
+                const int16_t ny = int16_t(y + dy[i]);
+                if (nx < 0 || ny < 0 || nx >= kW || ny >= kH) continue;
+                const uint8_t n = cellOf(uint8_t(nx), uint8_t(ny));
+                if (occupied(n)) continue;
+                const int16_t d = int16_t(ahead(h, n));
+                if (d >= 1 && d <= reach && d > best)
+                {
+                    best = d;
+                    bestCell = n;
+                }
+            }
+            return bestCell;
+        }
+
+        void step()
+        {
+            const uint8_t n = next_;
+            const bool eat = n == apple_;
+            if (eat) grow_ = uint8_t(grow_ + kGrowth);
+
+            // The tail leaves first: moving into the cell it is leaving is legal.
+            if (grow_ > 0) --grow_;
+            else
+            {
+                vacate(tail());
+                --len_;
+            }
+            head_ = uint8_t(head_ + 1);
+            body_[head_] = n;
+            occupy(n);
+            ++len_;
+
+            if (len_ >= kCells)
+            {
+                stage_ = Stage::Wave;
+                timer_ = 0;
+                return;
+            }
+            if (eat) placeApple();
+            next_ = decide();
+        }
+
+        void drawGame(core::Frame& f, uint8_t hue, uint16_t dtMs)
+        {
+            const core::PaletteRef p = core::palette(uint8_t(palette));
+            // A faint, slowly drifting field in the opposite colour: the
+            // board reads as a place, and a young snake does not leave the
+            // lamp dark.
+            const uint16_t z = field_.advance(dtMs, 2); // half a noise cell a second
+            for (uint8_t y = 0; y < kH; ++y)
+                for (uint8_t x = 0; x < kW; ++x)
+                    f.at(x, y) = p(uint8_t(hue + 128 + (x + y) * 3), uint8_t(5 + (inoise8(x * 40, y * 40, z) >> 4)));
+            // Progress through the current move, 0..255: the next cell fades
+            // in and the tail fades out, so a slow snake glides, not hops.
+            const auto t = uint8_t((uint32_t(acc_) * 255) / stepMs_);
+            const bool tailLeaves = grow_ == 0 && next_ != apple_;
+
+            // The apple pulses, about once a second.
+            // The apple pulses between red and white, about once a second:
+            // whatever the palette, it never looks like a piece of the body.
+            const uint8_t pulse = core::wave8(applePulse_.advance(dtMs, 900));
+            f.at(cellX(apple_), cellY(apple_)) = blend(CRGB(255, 20, 10), CRGB(255, 220, 200), pulse);
+
+            for (uint16_t i = 0; i < len_; ++i)
+            {
+                const uint8_t c = body_[uint8_t(head_ - i)];
+                // Head to tail through the palette, a little dimmer towards
+                // the end, so the direction of travel reads at a glance.
+                const auto along = uint8_t((i * 255) / (len_ > 1 ? len_ - 1 : 1));
+                CRGB col = p(uint8_t(hue + scale8(along, 160)), uint8_t(255 - scale8(along, 140)));
+                if (i == len_ - 1 && tailLeaves && len_ > 1) col.nscale8(uint8_t(255 - t));
+                if (i == 0) col = blend(col, CRGB::White, 70);
+                f.at(cellX(c), cellY(c)) = col;
+            }
+            // The cell the head is about to enter.
+            CRGB nh = blend(p(hue), CRGB::White, 70);
+            nh.nscale8(t);
+            CRGB& px = f.at(cellX(next_), cellY(next_));
+            px = CRGB(qadd8(px.r, nh.r), qadd8(px.g, nh.g), qadd8(px.b, nh.b));
+        }
+
+        void drawWave(core::Frame& f, uint8_t hue)
+        {
+            // The finished snake fills the matrix; a rainbow runs from its
+            // tail to its head, faster and brighter as the moment builds.
+            const auto shift = uint8_t((uint32_t(timer_) * timer_) >> 14);
+            for (uint16_t i = 0; i < len_; ++i)
+            {
+                const uint8_t c = body_[uint8_t(head_ - i)];
+                const auto phase = uint8_t(i * 3 - shift);
+                f.at(cellX(c), cellY(c)) = CHSV(uint8_t(hue + i * 2 - shift), 230, uint8_t(150 + scale8(sin8(phase), 105)));
+            }
+        }
+
+        void startBurst(core::Frame& f)
+        {
+            // Every cell gets a random colour and a random fade rate; the
+            // ring buffer is free now and holds the rates.
+            for (uint16_t i = 0; i < kCells; ++i)
+            {
+                f[i] = CHSV(random8(), 200, 255);
+                body_[i] = uint8_t(4 + random8(10));
+            }
+            stage_ = Stage::Burst;
+            timer_ = 0;
+        }
+
+        void drawBurst(core::Frame& f, uint16_t dtMs)
+        {
+            for (uint16_t i = 0; i < kCells; ++i) f[i].fadeToBlackBy(core::dtFade(dtMs, body_[i]));
+        }
+
+        uint8_t body_[kCells] = {};
+        uint8_t occ_[kCells / 8] = {};
+        core::Phase hue_;
+        core::Phase applePulse_;
+        core::Phase field_;
+        uint16_t len_ = 0;
+        uint16_t acc_ = 0;
+        uint16_t stepMs_ = 100;
+        uint16_t timer_ = 0;
+        int16_t speedSeen_ = -1;
+        uint8_t head_ = 0;
+        uint8_t next_ = 0;
+        uint8_t apple_ = 0;
+        uint8_t grow_ = 0;
+        Stage stage_ = Stage::Play;
+    };
+}
+
+REGISTER_EFFECT(Snake, "Змейка", Simulation)
