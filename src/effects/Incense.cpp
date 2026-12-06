@@ -7,10 +7,15 @@
 // divergence-free, so the particles swirl like a fluid instead of jittering.
 // Each is a Wu dot on a slowly fading frame, so their trails merge into
 // ribbons. Own implementation.
+//
+// The lamp is a cylinder: the noise field closes round it (columns on a
+// circle in the noise plane) and particles drift through the joint, so smoke
+// and ink that reach the back carry on round instead of vanishing.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Registry.h"
@@ -121,7 +126,8 @@ namespace
             dropClock_ += dtMs;
             if (dropClock_ < dropEvery_) return;
             dropClock_ = 0;
-            const auto x0 = int16_t(core::q8(3) + random16(uint16_t(core::q8(10))));
+            // Anywhere round the lamp: there is no edge for a drop to miss.
+            const auto x0 = int16_t(random16(uint16_t(core::q8(MATRIX_WIDTH))));
             dropHue_ = uint8_t(uint8_t(hue) + random8(80) - 40);
             for (uint8_t i = 0; i < 20; ++i)
             {
@@ -139,7 +145,6 @@ namespace
         void move(core::Frame& f, uint16_t dtMs, bool ink)
         {
             const auto t = uint16_t(flow_ >> 2);
-            const uint8_t w = f.width();
             const uint8_t h = f.height();
             // Age per frame, with the remainder carried: smoke lives ~4.5 s,
             // ink ~8 s.
@@ -150,13 +155,15 @@ namespace
             {
                 if (p.age == 255) continue;
                 // Curl of a noise field: the derivative of the stream function
-                // across the flow. Samples half a pixel either side.
-                constexpr uint16_t kScale = 40; // noise units per px
-                const auto nx = uint16_t((int32_t(p.x) * kScale) >> 8);
+                // across the flow. Samples one pixel either side. Across the
+                // lamp the field is read on a ring, so it closes at the joint;
+                // time moves the ring's centre, as the third axis did before.
                 const auto ny = uint16_t((int32_t(p.y) * kScale) >> 8);
                 constexpr uint16_t kHalf = kScale; // one pixel either side
-                const int16_t dpdy = int16_t(inoise8(nx, uint16_t(ny + kHalf), t)) - inoise8(nx, uint16_t(ny - kHalf), t);
-                const int16_t dpdx = int16_t(inoise8(uint16_t(nx + kHalf), ny, t)) - inoise8(uint16_t(nx - kHalf), ny, t);
+                Ring left, here, right;
+                ring(p.x, t, left, here, right);
+                const int16_t dpdy = int16_t(inoise8(here.u, here.v, uint16_t(ny + kHalf))) - inoise8(here.u, here.v, uint16_t(ny - kHalf));
+                const int16_t dpdx = int16_t(inoise8(right.u, right.v, ny)) - inoise8(left.u, left.v, ny);
 
                 // Laminar near the source, turbulent from ~2 px above it and
                 // fully so by 7 px: a smoothstep of the distance travelled.
@@ -179,10 +186,10 @@ namespace
                     p.vx = int8_t(p.vx - p.vx * int16_t(dtMs) / 200);
                     p.vy = int8_t(p.vy - (p.vy + 14) * int16_t(dtMs) / 300);
                 }
-                p.x = int16_t(p.x + (vx * dtMs) / 1000);
+                p.x = int16_t(core::wrapQ8(p.x + (vx * dtMs) / 1000));
                 p.y = int16_t(p.y + (vy * dtMs) / 1000);
                 p.age = p.age + ageStep >= 255 ? 255 : uint8_t(p.age + ageStep);
-                if (p.x < -256 || p.x > int16_t(core::q8(w)) || p.y < -256 || p.y > int16_t(core::q8(h))) p.age = 255;
+                if (p.y < -256 || p.y > int16_t(core::q8(h))) p.age = 255;
                 if (p.age == 255) continue;
 
                 // Brightness falls as 1 - age^2: a particle stays bright for
@@ -196,6 +203,38 @@ namespace
                 // fade behind it is what draws the ribbon.
                 core::pointWu(f, p.x, p.y, CRGB(c).nscale8(bri), core::Blend::Max);
             }
+        }
+
+        static constexpr uint16_t kScale = 40; // noise units per px
+
+        struct Ring
+        {
+            uint16_t u, v;
+        };
+
+        // A column (Q8, fractional) and its neighbours a pixel either side on
+        // the noise ring: kScale noise units apart, like the flat field had,
+        // with the centre moving with time. The neighbours are the column
+        // turned by one pixel's angle, by the angle-sum formulas: two table
+        // lookups per particle instead of six.
+        static void ring(int32_t xQ8, uint16_t t, Ring& left, Ring& here, Ring& right)
+        {
+            // Circumference 16 * kScale, radius = that / 2pi.
+            constexpr int32_t kRadius = (int32_t(MATRIX_WIDTH) * kScale * 10430) >> 16;
+            constexpr int32_t kCosStep = 30274; // cos(2pi / 16) x32768
+            constexpr int32_t kSinStep = 12540; // sin(2pi / 16) x32768
+            static_assert(MATRIX_WIDTH == 16, "kCosStep/kSinStep are one column of 16");
+            const auto a = uint16_t(xQ8 * (65536 / (MATRIX_WIDTH * 256)));
+            const int32_t c = core::icos16(a);
+            const int32_t s = core::isin16(a);
+            const auto cu = uint16_t(32768 + t);
+            const auto cv = uint16_t(32768 + (t >> 1));
+            auto at = [&](int32_t cc, int32_t ss) {
+                return Ring{uint16_t(cu + ((kRadius * cc) >> 15)), uint16_t(cv + ((kRadius * ss) >> 15))};
+            };
+            here = at(c, s);
+            right = at((c * kCosStep - s * kSinStep) >> 15, (s * kCosStep + c * kSinStep) >> 15);
+            left = at((c * kCosStep + s * kSinStep) >> 15, (s * kCosStep - c * kSinStep) >> 15);
         }
 
         // The stick and its tip, which breathes as the ember is fed by air.
