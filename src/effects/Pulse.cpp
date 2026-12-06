@@ -1,11 +1,13 @@
-// Pulse: discs swell from random points on the lamp, bright and flat in the
-// middle and soft at the rim, and fade away once they reach their size, while
-// the next one is already growing somewhere else.
+// Pulse: rings swell from random points on the lamp, brightest at the rim
+// with a faint glow inside that dies first, and fade away once they reach
+// their size, while the next one is already growing somewhere else.
 //
 // Idea: SottNick's «Пульс», «Радужный пульс» and «Белый пульс» (after Stefan
 // Petrick's PULSE, mod by PalPalych) - three variants of one effect, here a
 // «Режим». Own implementation: the originals drew whole-pixel rings one radius
-// per tick; these discs grow continuously and are shaded per pixel by distance.
+// per tick; these rings grow continuously and are shaded per pixel by
+// distance. Flat filled discs, tried first, read as blobs: the originals'
+// pulse is a ring.
 //
 // The lamp is a cylinder: a pulse may start anywhere round it, and its
 // distances across the lamp go the short way (core::dxWrapQ8), so a disc near
@@ -61,9 +63,12 @@ namespace
             const auto grow = core::Q8(core::sliderMapF(speed, 2.0f, 36.0f) * 256.0f);
             const uint16_t spin = spin_.advance(dtMs, 900);
 
-            // The old discs fade as the new ones grow: a short afterglow, the
-            // originals' dimAll(248) per tick.
-            f.fade(core::dtFade(dtMs, 9));
+            // The afterglow halves over half a pixel of growth whatever the
+            // speed: a longer one fills a ring into a disc behind its rim.
+            // 57 a frame at the default 8.4 px/s, 16 at speed 1. Capped, so a
+            // fast ring still leaves a short trail and does not blink.
+            const uint32_t glow = uint32_t(grow) / 40 + 3;
+            f.fade(core::dtFade(dtMs, uint8_t(glow > 96 ? 96 : glow)));
 
             const int m = int(mode);
             for (uint8_t i = 0; i < n_; ++i)
@@ -114,6 +119,12 @@ namespace
             // division per pixel.
             const uint32_t inv = (uint32_t(1) << 24) / uint32_t(r);
             const uint32_t r2 = uint32_t(r) * uint32_t(r);
+            // How far the pulse has grown, 0..255. The glow inside the ring
+            // goes out as it grows - the middle dies first - and the ring
+            // itself fades over the last half, so it does not stop dead.
+            const auto age = uint8_t((uint32_t(r) * 255) / uint32_t(d.size));
+            const uint8_t inside = scale8(22, uint8_t(255 - age)); // 9 % at the start: a third to the eye
+            const uint8_t life = age < 128 ? 255 : uint8_t((255 - age) * 2);
             const CRGB solid = CHSV(d.hue, 255, 255);
             const int32_t y0 = core::q8Floor(d.y - r) + 1;
             const int32_t y1 = core::q8Floor(d.y + r);
@@ -131,25 +142,34 @@ namespace
                     if (d2 >= r2) continue; // the bounding box's corners, before the root
                     const uint32_t dist = core::isqrt32(d2);
                     const auto t = uint8_t((dist * inv) >> 16); // 0 centre .. 255 rim
-                    // Flat in the middle, then a cosine down to the rim: one
-                    // and a half times the cosine of 0..pi, clipped. The
-                    // originals' twice made a flat plate that reads square
-                    // on 16 pixels.
-                    const uint8_t c = core::icos8(uint8_t(t >> 1));
-                    const uint8_t bri = qadd8(c, uint8_t(c >> 1));
+                    // In from the rim, Q8 px: a ring a pixel and a half wide
+                    // whatever the radius - wider, and a pulse of radius 3 is
+                    // all rim. Its outer edge is soft over 3/4 px, so it
+                    // slides through the pixels instead of stepping.
+                    const uint32_t in = uint32_t(r) - dist;
+                    uint8_t ring;
+                    if (in < 192)
+                        ring = uint8_t(in * 4 / 3);
+                    else if (in < 192 + 192)
+                        ring = uint8_t(255 - ((in - 192) * (255 - inside)) / 192);
+                    else
+                        ring = inside;
+                    const uint8_t bri = scale8(ring, life);
+                    if (bri == 0) continue;
+                    // Full colour, laid over what is there as much as the
+                    // ring is bright there: over black that is the ring's
+                    // brightness, over an older pulse the new ring covers it
+                    // and melts into it inside. Adding or taking the maximum
+                    // would mix two colours into a whitish one.
                     CRGB px;
                     if (m == 1)
                         // Rainbow: rings of colour from the centre out, turning.
-                        px = CHSV(uint8_t(d.hue + spin - (dist >> 3)), 255, bri);
+                        px = CHSV(uint8_t(d.hue + spin - (dist >> 3)), 255, 255);
                     else if (m == 2)
-                        // White: a white heart and a coloured rim.
-                        px = CHSV(d.hue, uint8_t(255 - c), bri);
+                        // White: a white rim fading to colour inside.
+                        px = CHSV(d.hue, uint8_t(255 - t), 255);
                     else
-                        px = solid.scale8(bri);
-                    // Painted over what is there, as much as it is bright:
-                    // the new disc covers the old ones in the middle and
-                    // melts into them at its rim. Adding or taking the
-                    // maximum mixes two colours into a whitish one.
+                        px = solid;
                     nblend(f.at(x, uint8_t(y)), px, bri);
                 }
             }
