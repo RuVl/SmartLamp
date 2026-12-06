@@ -158,7 +158,11 @@ namespace
         }
         else
         {
-            for (char ch : {'-', '-', ':', '-', '-'}) o.put(ch);
+            o.put('-');
+            o.put('-');
+            o.put(':');
+            o.put('-');
+            o.put('-');
         }
         *o.p = 0;
     }
@@ -176,16 +180,22 @@ namespace
     };
 
     // Обычный 6x10, Мелкий 5x8, Крупный 7x13 bold, Высокий 5x8 stretched x2.
-    // A switch rather than a table: a table of pointers would sit in RAM.
+    // The numbers in flash and the font picked by a conditional: a switch
+    // returning Faces compiles to a 48-byte table in DRAM.
+    const uint8_t kFaces[4][5] CORE_PROGMEM = {
+        {1, 12, 11, 8, 3},   // scaleY, top, capTop, lift, fireDrop
+        {1, 11, 10, 8, 3},
+        {1, 13, 11, 5, 2},
+        {2, 15, 13, 2, 0},
+    };
+
     Face faceOf(uint8_t i)
     {
-        switch (i)
-        {
-        case 1: return {&core::kFont5x8, 1, 11, 10, 8, 3};
-        case 2: return {&core::kFont7x13B, 1, 13, 11, 5, 2};
-        case 3: return {&core::kFont5x8, 2, 15, 13, 2, 0};
-        default: return {&core::kFont6x10, 1, 12, 11, 8, 3};
-        }
+        if (i > 3) i = 0;
+        const uint8_t* r = kFaces[i];
+        const core::Font* font = i == 2 ? &core::kFont7x13B : (i == 0 ? &core::kFont6x10 : &core::kFont5x8);
+        return {font, CORE_READ_BYTE(r), int8_t(CORE_READ_BYTE(r + 1)), int8_t(CORE_READ_BYTE(r + 2)),
+                CORE_READ_BYTE(r + 3), CORE_READ_BYTE(r + 4)};
     }
 
     struct RunningText final : core::Effect
