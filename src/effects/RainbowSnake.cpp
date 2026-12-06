@@ -5,16 +5,23 @@
 // emitter paints is pulled out into wriggling rainbow ribbons; a fade keeps
 // the ribbons short or lets them wind across the whole lamp.
 //
-// Modes are the emitters: a lattice of colour blocks (the snake), one comet
-// in the middle (rainbow or one colour), two or three comets circling, a row
-// of flame-coloured emitters across the middle (soaring fire) or along the
-// top, dragged downwards (crown fire).
+// Modes are the emitters: six points of turning colour that the whole
+// picture streams away from round the lamp (the snake), one comet in the
+// middle (rainbow or one colour), two or three comets circling, a row of
+// flame-coloured emitters across the middle (soaring fire) or along the top,
+// dragged downwards (crown fire).
+//
+// The snake is Petrick's MultipleStream8: there the picture also scrolls a
+// fixed distance every frame and keeps 230/256 of itself, so each dot of the
+// grid draws a ribbon that the noise bends. Without the scroll, and fading to
+// 96/256 a frame, the dots stayed a lattice of confetti that never made a
+// ribbon.
 //
 // The lamp is a tube: rows are dragged round it (what leaves column 15 comes
 // back at column 0), and the column drags come from noise sampled on a ring,
 // so the joint is just another column. Columns are not wrapped - top and
 // bottom are real edges, and paint dragged over them is gone. The snake's
-// lattice repeats every 8 columns, so it closes round the lamp.
+// emitters repeat every 8 columns, so they close round the lamp.
 //
 // Idea: Stefan Petrick's NoiseSmearing as SottNick's «Радужный змей»,
 // «Комета», «Две/Три кометы», «Парящий/Верховой огонь». Own implementation.
@@ -56,7 +63,7 @@ namespace
     enum Mode : uint8_t { Snake, Comet, MonoComet, TwoComets, ThreeComets, SoaringFire, CrownFire, kModes };
 
     const ModeDef kModesDef[kModes] CORE_PROGMEM = {
-        {60, 96, 3, 3, 0, 0, 255, 0},     // snake: short, lively ribbons
+        {60, 230, 1, 2, 280, 0, 255, 0},  // snake: ribbons streaming round the lamp, wriggling up and down
         {36, 254, 7, 7, 0, 0, 128, 0},    // comet: one long streak whirled round
         {40, 254, 7, 7, 0, 0, 128, 0},    // one-colour comet
         {55, 218, 3, 3, -84, 0, 255, 0},  // two comets, drifting round the lamp
@@ -154,7 +161,7 @@ namespace
         PARAM(speed, "Скорость", 1, 100, 50);
         PARAM(tail, "Шлейф", 1, 100, 50);
         PARAM(amp, "Размах", 1, 100, 50);
-        PARAM(color, "Цвет", core::Color{0x4000FF});
+        PARAM(color, "Цвет кометы", core::Color{0x4000FF}); // «Одноцветная комета» only
 
         void begin(core::Frame& f) override
         {
@@ -189,7 +196,11 @@ namespace
 
             f.scale(uint8_t(255.0f * expf(logKeep_ * sd) + 0.5f));
             if (def_.blur) blur(f, w, h, uint8_t(def_.blur * sd + 0.5f));
-            emit(f, dragMs_, w, h);
+            // Pixels the flow carries paint past in one step, beyond the
+            // first: at high speed the snake's emitters lay a dash this long,
+            // or their ribbons break up into dots.
+            const auto run = uint8_t(def_.biasX > 0 ? int32_t(def_.biasX * sd) >> 8 : 0);
+            emit(f, dragMs_, w, h, run);
             dragMs_ = 0;
 
             const auto adv = uint32_t(kNoisePerFrameQ8 * def_.pace / 255 * sd * 256.0f);
@@ -261,7 +272,7 @@ namespace
             add(f, x + 1, y + 1, c);
         }
 
-        void emit(const core::Frame& f, uint16_t dtMs, uint8_t w, uint8_t h)
+        void emit(const core::Frame& f, uint16_t dtMs, uint8_t w, uint8_t h, uint8_t run)
         {
             const auto dt = uint16_t(dtMs * time_ + 0.5f);
             const uint8_t cx = uint8_t(w / 2 - 1), cy = uint8_t(h / 2 - 1);
@@ -270,21 +281,18 @@ namespace
             const int16_t m = modeSeen_;
             if (m == Snake)
             {
-                // A staggered lattice of 2x2 blocks, every 8 columns (closes
-                // round the lamp) and every 4 rows; each block's four pixels
-                // are four hues that turn slowly.
-                const auto hue = uint8_t(hue_.advance(dt, 60) >> 8);
-                for (uint8_t row = 0; row < 4; ++row)
+                // Three rows of two points, staggered, every 8 columns. Each
+                // turns through the rainbow in 2.5 s, so a ribbon is a
+                // rainbow along its length.
+                const auto hue = uint8_t(hue_.advance(dt, 400) >> 8);
+                for (uint8_t row = 0; row < 3; ++row)
                 {
-                    const int32_t y = 1 + row * 4;
+                    const int32_t y = 3 + row * 5;
                     for (uint8_t k = 0; k < 2; ++k)
                     {
                         const int32_t x = 1 + k * 8 + (row & 1) * 4;
-                        const auto base = uint8_t(hue + row * 61 + k * 113);
-                        add(f, x, y, CHSV(base, 255, 255));
-                        add(f, x + 1, y, CHSV(uint8_t(base + 40), 255, 255));
-                        add(f, x, y + 1, CHSV(uint8_t(base + 80), 255, 255));
-                        add(f, x + 1, y + 1, CHSV(uint8_t(base + 120), 255, 255));
+                        const CRGB c = CHSV(uint8_t(hue + row * 61 + k * 113), 255, 255);
+                        for (uint8_t j = 0; j <= run; ++j) add(f, x + j, y, c);
                     }
                 }
             }
