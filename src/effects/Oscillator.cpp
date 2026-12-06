@@ -2,8 +2,9 @@
 // the colour wheel and pulls its neighbours towards its own phase. From
 // random noise they self-organise into rotating spirals around "defects" -
 // points the phase winds around - like the Belousov-Zhabotinsky reaction in
-// a dish. Pairs of defects drift, meet and annihilate; when the dish has all
-// but synchronised, a drop of fresh noise lands and new spirals are born.
+// a dish. Pairs of defects drift, meet and annihilate; when the dish has
+// largely synchronised, a fresh pair of defects is planted and new spirals
+// are born.
 //
 // This is a Kuramoto lattice rather than the discrete cyclic automaton the
 // idea came from: on 16x16 the discrete one is either frozen or pixel noise,
@@ -18,16 +19,19 @@
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
     constexpr uint8_t kN = 16;
     static_assert(MATRIX_WIDTH == kN && MATRIX_HEIGHT == kN, "Oscillator assumes a 16x16 matrix");
 
-    // A dish this synchronised for this long gets a drop; and one anyway now
-    // and then, so a long-lived pattern does not run for ever.
-    constexpr uint16_t kSyncOrder = 220; // of 256
-    constexpr uint16_t kSyncMs = 2500;
+    // A dish this synchronised for this long gets a new vortex pair; and one
+    // anyway now and then, so a long-lived pattern does not run for ever.
+    // 150 of 256 already catches one big uniform domain with a small pair
+    // of spirals left in a corner.
+    constexpr uint16_t kSyncOrder = 150; // of 256
+    constexpr uint16_t kSyncMs = 3000;
     constexpr uint16_t kLifetimeMs = 45000;
 
     // Diffusion of phase per step: 0.13 of a neighbour's difference (the
@@ -41,7 +45,7 @@ namespace
     struct Oscillator final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(twist, "Закрутка", 1, 100, 25);
+        PARAM(twist, "Закрутка", 1, 100, 48);
         PARAM(mode, "Режим", core::Select{FSTR("Спирали;Волны"), 0});
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
 
@@ -59,18 +63,28 @@ namespace
             life_ = 0;
         }
 
-        // A drop of noise in a small disc: new defects are born there and
-        // their spirals grow into whatever is around, instead of the whole
-        // picture being replaced.
+        // Plant a pair of opposite defects 4 px apart: the phase winds once
+        // round one and back round the other, which is guaranteed to emit
+        // spirals (random noise mostly just re-synchronises). Far from the
+        // pair the two windings cancel, so the field is set on a disc and
+        // grows into whatever is around instead of replacing the picture.
         void drop()
         {
             const uint8_t cx = random8(kN);
             const uint8_t cy = random8(kN);
-            for (int8_t dy = -4; dy <= 4; ++dy)
-                for (int8_t dx = -4; dx <= 4; ++dx)
+            const bool across = random8() & 1;
+            const int8_t ox = across ? 2 : 0;
+            const int8_t oy = across ? 0 : 2;
+            const uint16_t base = phase_[cy * kN + cx];
+            for (int8_t dy = -5; dy <= 5; ++dy)
+                for (int8_t dx = -5; dx <= 5; ++dx)
                 {
-                    if (dx * dx + dy * dy > 16) continue;
-                    phase_[((cy + dy) & 15) * kN + ((cx + dx) & 15)] = random16();
+                    if (dx * dx + dy * dy > 25) continue;
+                    // Half-pixel offset: no lattice point sits on a defect.
+                    const int32_t x2 = 2 * dx + 1;
+                    const int32_t y2 = 2 * dy + 1;
+                    const auto wind = uint16_t(core::angle16(x2 - 2 * ox, y2 - 2 * oy) - core::angle16(x2 + 2 * ox, y2 + 2 * oy));
+                    phase_[((cy + dy) & 15) * kN + ((cx + dx) & 15)] = uint16_t(base + wind);
                 }
             sync_ = 0;
             life_ = 0;
@@ -92,7 +106,14 @@ namespace
 
             // Advance in sub-steps of at most one simulation step, so a
             // stalled frame does not blow the integration up.
-            uint32_t todo = (uint32_t(dtMs > 200 ? 200 : dtMs) * rate_) >> 8; // Q8 steps
+            // The remainder below a Q8 step is kept, so slow speeds do not
+            // round down.
+            // «Волны» runs at 5/8 of the speed: a crest then passes any pixel
+            // at most ~0.7 times a second, well under the 3 Hz flash limit.
+            const uint32_t rate = int(mode) == 1 ? uint32_t(rate_) * 5 / 8 : rate_;
+            const uint32_t q16 = uint32_t(dtMs > 200 ? 200 : dtMs) * rate + carry_; // Q16 steps
+            carry_ = uint8_t(q16);
+            uint32_t todo = q16 >> 8; // Q8 steps
             while (todo > 0)
             {
                 const auto s = uint16_t(todo > 256 ? 256 : todo);
@@ -118,8 +139,9 @@ namespace
 
         // One explicit Euler step of `s`/256 of a simulation step: each phase
         // moves at its natural frequency plus the sum of sin(neighbour - self
-        // + lag) over its four neighbours (Sakaguchi-Kuramoto). Rows needed in their old form are
-        // copied: the one above (already overwritten) and the first (wrap).
+        // + lag) over its four neighbours (Sakaguchi-Kuramoto). Rows needed
+        // in their old form are copied: the one above (already overwritten)
+        // and the first (wrap).
         void step(uint16_t s, uint16_t lag)
         {
             constexpr int32_t kOmega = 65536 / kStepsPerTurn;
@@ -138,8 +160,8 @@ namespace
                 for (uint8_t x = 0; x < kN; ++x)
                 {
                     const uint16_t p = here[x];
-                    const int32_t pull = int32_t(sin16(uint16_t(above[x] - p + lag))) + sin16(uint16_t(below[x] - p + lag)) +
-                                         sin16(uint16_t(here[(x + 15) & 15] - p + lag)) + sin16(uint16_t(here[(x + 1) & 15] - p + lag));
+                    const int32_t pull = int32_t(core::isin16(uint16_t(above[x] - p + lag))) + core::isin16(uint16_t(below[x] - p + lag)) +
+                                         core::isin16(uint16_t(here[(x + 15) & 15] - p + lag)) + core::isin16(uint16_t(here[(x + 1) & 15] - p + lag));
                     const auto i = uint8_t(y * kN + x);
                     const int32_t d = kOmega + ((kOmega * detune(i)) >> 11) + ((pull * kCouple) >> 15);
                     phase_[i] = uint16_t(p + ((d * s) >> 8));
@@ -156,8 +178,8 @@ namespace
             int32_t sy = 0;
             for (const uint16_t p : phase_)
             {
-                sx += cos16(p) >> 8;
-                sy += sin16(p) >> 8;
+                sx += core::icos16(p) >> 8;
+                sy += core::isin16(p) >> 8;
             }
             return uint16_t(core::hypot32(sx, sy) >> 7); // at most 128 x 256, -> 0..256
         }
@@ -179,10 +201,15 @@ namespace
                         // Only a narrow band of the cycle glows: thin bright
                         // wave fronts turning on a dark medium, the classic
                         // look of the reaction.
-                        uint8_t b = cos8(ph);
+                        uint8_t b = core::icos8(ph);
                         b = scale8(b, b);
                         b = scale8(b, b);
                         b = scale8(b, b);
+                        // A crest glows only where the phase changes from
+                        // pixel to pixel, i.e. where there is a wave front.
+                        // A synchronised patch would otherwise light up all
+                        // at once, once a turn: a whole-panel flash.
+                        b = scale8(b, front(x, y));
                         c = p(uint8_t(hue + (ph >> 2)), qadd8(b, 12));
                         // The very crest burns pale.
                         if (b > 200) c = blend(c, CRGB::White, uint8_t((b - 200) * 2));
@@ -191,12 +218,27 @@ namespace
                 }
         }
 
+        // 0..255: how steep the phase is here. A spiral arm 8 px wide is
+        // ~8000 per pixel across both axes and counts as fully steep; a
+        // nearly flat patch, whose crest would sweep it in a blink, stays dark.
+        uint8_t front(uint8_t x, uint8_t y) const
+        {
+            const uint16_t p = phase_[y * kN + x];
+            const auto gx = int16_t(phase_[y * kN + ((x + 1) & 15)] - p);
+            const auto gy = int16_t(phase_[((y + 1) & 15) * kN + x] - p);
+            const uint32_t g = uint32_t(gx < 0 ? -gx : gx) + uint32_t(gy < 0 ? -gy : gy);
+            if (g <= 2560) return 0;
+            const uint32_t v = (g - 2560) >> 4;
+            return v > 255 ? 255 : uint8_t(v);
+        }
+
         uint16_t phase_[kN * kN] = {};
         core::Phase hue_;
         uint16_t rate_ = 0;
         uint16_t sync_ = 0;
         uint16_t life_ = 0;
         int16_t speedSeen_ = -1;
+        uint8_t carry_ = 0;
     };
 }
 
