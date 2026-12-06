@@ -32,6 +32,7 @@ namespace
         int8_t vx; // 1/65536 px per ms: 30 is about half a pixel a second
         int8_t vy;
         uint8_t bri;
+        uint8_t hold; // 2 ms units the echo stays at full after a hit
     };
 
     struct Radar final : core::Effect
@@ -39,14 +40,8 @@ namespace
         PARAM(speed, "Скорость", 1, 100, 35);
         PARAM(trail, "Послесвечение", 1, 100, 35);
         PARAM(targets, "Цели", 0, kMaxTargets, 3);
-        PARAM(phosphor, "Фосфор", core::Select{FSTR("Зелёный;Янтарный;Синий"), 0});
-
-        // Retrofit hook for a colour picker (B9): a phosphor of any colour.
-        void customColor(CRGB c)
-        {
-            custom_ = c;
-            useCustom_ = true;
-        }
+        PARAM(phosphor, "Фосфор", core::Select{FSTR("Зелёный;Янтарный;Синий;Свой"), 0});
+        PARAM(custom, "Свой цвет", core::Color{0xFF40C0});
 
         void begin(core::Frame& f) override
         {
@@ -105,9 +100,9 @@ namespace
     private:
         [[nodiscard]] CRGB colour() const
         {
-            if (useCustom_) return custom_;
             switch (uint8_t(phosphor))
             {
+                case 3: return custom.rgb();
                 case 1: return CRGB(255, 120, 0);
                 case 2: return CRGB(40, 110, 255);
                 default: return CRGB(40, 255, 70);
@@ -138,11 +133,16 @@ namespace
             t.vx = int8_t(int8_t(random8(61)) - 30);
             t.vy = int8_t(int8_t(random8(61)) - 30);
             t.bri = 0;
+            t.hold = 0;
         }
 
         void drawTargets(core::Frame& f, uint16_t dtMs, uint16_t beam, uint16_t swept, CRGB tint)
         {
             const auto n = uint8_t(targets);
+            // Targets switched back on must not flash up with the echo they
+            // had when they were hidden.
+            for (uint8_t i = shownN_; i < n; ++i) spawn(t_[i]);
+            shownN_ = n;
             // An echo fades to about a third in two seconds, whatever dtMs.
             const uint8_t keep = uint8_t(255 - ((dtMs > 600 ? 600 : dtMs) + 3) / 6);
             for (uint8_t i = 0; i < n; ++i)
@@ -157,19 +157,36 @@ namespace
 
                 // The beam crossed the target's bearing this frame: echo.
                 const uint16_t bearing = core::angle16(x, y);
-                if (uint16_t(uint16_t(beam + swept) - bearing) <= swept) t.bri = 255;
-                else t.bri = scale8(t.bri, keep);
+                // It stays at full for 300 ms, so it stands out once the
+                // beam has moved on, then fades with the afterglow.
+                if (uint16_t(uint16_t(beam + swept) - bearing) <= swept)
+                {
+                    t.bri = 255;
+                    t.hold = 150;
+                }
+                else if (t.hold > 0)
+                {
+                    const uint16_t step = (dtMs + 1) >> 1;
+                    t.hold = step >= t.hold ? 0 : uint8_t(t.hold - step);
+                }
+                else
+                {
+                    t.bri = scale8(t.bri, keep);
+                }
 
                 if (t.bri < 4) continue;
+                // White-hot while fresh, cooling to the phosphor colour as
+                // it fades, so an echo never looks like more trail.
                 CRGB c = phos(tint, t.bri);
-                core::discWu(f, core::q8(7.5) + x, core::q8(7.5) + y, core::q8(0.7), c, core::Blend::Max);
+                const uint8_t w = scale8(scale8(t.bri, t.bri), 200);
+                c += CRGB(w, w, w);
+                core::discWu(f, core::q8(7.5) + x, core::q8(7.5) + y, core::q8(0.9), c, core::Blend::Max);
             }
         }
 
         Target t_[kMaxTargets] = {};
         core::Phase beam_;
-        CRGB custom_ = CRGB::White;
-        bool useCustom_ = false;
+        uint8_t shownN_ = 0; // targets drawn last frame
     };
 }
 
