@@ -8,8 +8,8 @@
 //
 // The lamp is a cylinder, so every pattern closes round it. Across the lamp a
 // gradient goes a whole number of times round the hue wheel; the diagonal is
-// a helix; the spiral is the barber pole of a cylinder: colour by the angle
-// round the lamp, twisting up it one way, then the other. Rings stay centred
+// a helix; the swirl is colour by the angle round the lamp, wrung into arcs
+// that bend one way, then the other. Rings stay centred
 // on the front: they are the same on both sides of the joint.
 //
 // Shadows: idea from vvip-68's «Тени» (GyverPanelWiFi) as SottNick's lamp
@@ -72,12 +72,17 @@ namespace
                         h = core::polarRadius(x, y) * step / (core::kPolarRadiusPerPixel / 2);
                         break;
                     case Swirl:
-                        // Angle round the lamp, one turn of the wheel; the
-                        // height plays the radius the flat spiral had, twice
-                        // as strongly: a third of a turn of twist up a tube
-                        // hardly reads as a twist.
-                        h = x * kOneTurn + ((y * step) * (wind >> 4) >> 10);
+                    {
+                        // Angle round the lamp, one turn of the wheel, and a
+                        // twist that grows with the square of the distance
+                        // from the middle row: the bands bend into arcs,
+                        // like a cloth wrung from both ends. A twist linear
+                        // in the height was just a steeper helix - the same
+                        // straight slanted stripes as «По диагонали».
+                        const int32_t dy2 = (2 * y - 15) * (2 * y - 15); // (y - 7.5)^2 x4
+                        h = x * kOneTurn + ((((dy2 * step) >> 2) * (wind >> 4) >> 11) * 3 >> 3);
                         break;
+                    }
                     default: h = y * step; break;
                     }
                     f.at(x, y) = CHSV(uint8_t((base + h) >> 8), 255, 255);
