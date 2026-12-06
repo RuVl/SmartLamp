@@ -39,7 +39,7 @@ namespace
     {
         PARAM(wax, "Воск", core::Color{0xFF6000});
         PARAM(liquid, "Жидкость", core::Color{0x300018});
-        PARAM(speed, "Скорость", 1, 100, 30);
+        PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(count, "Капли", 3, kMaxBlobs, 5);
         PARAM(size, "Размер", core::Range{12, 26, 15, 21});
 
@@ -55,8 +55,9 @@ namespace
             if (int16_t(size) != sizeSeen_) resize();
 
             // A real lamp takes a minute for a round trip; 1 is near that, 100
-            // about ten times quicker.
-            float dt = float(dtMs) * 0.001f * core::sliderMapF(speed, 0.4f, 4.0f);
+            // about ten times quicker. On 16 LEDs real-lamp pace looks paused,
+            // so the default runs about twice as fast as a real one.
+            float dt = float(dtMs) * 0.001f * core::sliderMapF(speed, 0.6f, 6.0f);
             clock_ += uint32_t(dt * 1000.0f + 0.5f);
             // Small steps keep the springs and drag stable after a long frame.
             while (dt > 0.0f)
@@ -80,9 +81,14 @@ namespace
                 Blob& b = blobs_[i];
                 b.x = 2.0f + float(random8(120)) * 0.1f;
                 b.y = float(random8(150)) * 0.1f;
+                // Clearly warm low down and clearly cool up high, already at
+                // its drift speed, so blobs pass each other from the first
+                // second: one at the neutral heat would hang still for half a
+                // minute, and the lamp would look paused.
+                const float tint = float(random8(50)) * 0.004f;
+                b.heat = b.y < 7.5f ? 0.75f + tint : 0.05f + tint;
                 b.vx = 0;
-                b.vy = 0;
-                b.heat = float(random8()) / 255.0f;
+                b.vy = (b.heat - 0.5f) * 1.6f;
                 b.rate = 0.7f + float(random8(60)) * 0.01f;
                 b.pick = random8();
             }
