@@ -11,6 +11,7 @@
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Osc.h"
@@ -346,8 +347,10 @@ namespace
                 k.phase = uint16_t(k.phase + dtMs * 256u / (k.kind == Leaf ? 5u : 9u));
                 const int16_t swing = int16_t(core::isin8(uint8_t(k.phase >> 8))) - 128;   // -128..127
                 const int32_t drift = int32_t(windQ) * 2 + swing * (k.kind == Leaf ? 3 : 1);
-                k.x = int16_t(k.x + drift * int32_t(dtMs) / 1000);
-                if (k.y < core::q8(1) || k.x < -core::q8(2) || k.x > core::q8(18))
+                // The lamp is a cylinder: what the wind blows past the joint
+                // comes round, it does not vanish at a side edge.
+                k.x = int16_t(core::wrapQ8(k.x + drift * int32_t(dtMs) / 1000));
+                if (k.y < core::q8(1))
                 {
                     k.kind = None;
                     continue;
