@@ -10,6 +10,10 @@
 // comes back on the other side. Motes enter and leave only at the top and
 // the bottom; one that has to start elsewhere fades in.
 //
+// «Вихри пламени» and «Разноцветные вихри» are SottNick's whirls on the same
+// field: faster motes with shorter streaks, born on the bottom rim, in flame
+// colours or coloured by the way they fly.
+//
 // After Aurora's PatternFlowField (MIT), rewritten.
 
 #include <FastLED.h>
@@ -17,6 +21,7 @@
 #include "core/Curve.h"
 #include "core/Cylinder.h"
 #include "core/Draw.h"
+#include "core/Flash.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Palettes.h"
@@ -26,7 +31,8 @@
 namespace
 {
     constexpr uint8_t kMaxParticles = 32;
-    constexpr int32_t kMargin = 2 * 256; // noise is sampled at y + margin, so a mote just off the edge reads its own field
+    constexpr int32_t kMargin = 2 * 256;
+    constexpr uint8_t kFirePalette = 6; // «Огонь» in core/Palettes // noise is sampled at y + margin, so a mote just off the edge reads its own field
 
     struct Mote
     {
@@ -43,6 +49,7 @@ namespace
         PARAM(change, "Изменчивость", 1, 100, 40);
         PARAM(tail, "Шлейф", 1, 100, 85);
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
+        PARAM(mode, "Режим", core::Select{FSTR("Поток;Вихри пламени;Разноцветные вихри"), 0});
 
         void begin(core::Frame& f) override
         {
@@ -72,10 +79,15 @@ namespace
             const uint8_t hue = uint8_t(hue_.advance(dtMs, 30) >> 8);
             const uint8_t w = f.width();
             const uint8_t h = f.height();
+            const uint8_t md = uint8_t(mode);
+            const bool whirl = md != 0;
+            // Whirls: motes four times as fast, streaks fading six times as
+            // fast, so a streak is about as long as a flow's, but lively.
+            const int32_t pace = whirl ? pxPerSec_ * 4 : pxPerSec_;
 
             // The fade accumulates in sixteenths of a level, so a long trail
             // fades by one level every few frames instead of not at all.
-            fadeAcc_ += uint32_t(fadeQ4_) * dtMs / 16;
+            fadeAcc_ += uint32_t(fadeQ4_) * (whirl ? 6u : 1u) * dtMs / 16;
             if (fadeAcc_ >= 16)
             {
                 const uint32_t whole = fadeAcc_ >> 4;
@@ -83,7 +95,8 @@ namespace
                 fadeAcc_ &= 15;
             }
 
-            const core::PaletteRef p = core::palette(uint8_t(palette));
+            // Flame whirls draw from the fire palette, whatever is chosen.
+            const core::PaletteRef p = core::palette(md == 1 ? kFirePalette : uint8_t(palette));
             const uint8_t n = uint8_t(count);
             const uint16_t sim = dtMs > 50 ? 50 : dtMs;
             for (uint8_t i = 0; i < n && i < kMaxParticles; ++i)
@@ -91,16 +104,16 @@ namespace
                 Mote& m = motes_[i];
                 if (fresh_ || m.life == 0)
                 {
-                    respawn(m, w, h);
+                    respawn(m, w, h, whirl);
                     continue;
                 }
-                const uint8_t a = angle(m.x, m.y, sc, z);
+                const uint8_t a = angle(m.x, m.y, sc, z, whirl);
                 const int16_t ox = m.x;
                 const int16_t oy = m.y;
                 // One expression, so a slow mote keeps its exact heading
                 // instead of being rounded to a few directions.
-                m.x = int16_t(core::wrapQ8(m.x + (int32_t(core::icos8(a)) - 128) * pxPerSec_ * sim / 128000));
-                m.y = int16_t(m.y + (int32_t(core::isin8(a)) - 128) * pxPerSec_ * sim / 128000);
+                m.x = int16_t(core::wrapQ8(m.x + (int32_t(core::icos8(a)) - 128) * pace * sim / 128000));
+                m.y = int16_t(m.y + (int32_t(core::isin8(a)) - 128) * pace * sim / 128000);
 
                 const bool off = m.y < -256 || m.y > h * 256;
                 if (off || m.life <= dtMs)
@@ -116,7 +129,11 @@ namespace
                 m.in = uint8_t(m.in > 255 - dtMs / 2 ? 255 : m.in + dtMs / 2); // ~0.5 s
                 if (m.in < out) out = m.in;
                 // Skip the dark end of a linear palette: an invisible mote.
-                const uint8_t idx = uint8_t(48 + scale8(uint8_t(i * 21 + hue), 207));
+                uint8_t idx = uint8_t(48 + scale8(uint8_t(i * 21 + hue), 207));
+                // Whirls are coloured by the way they fly: flame from deep
+                // red to yellow, the multicoloured ones round the palette.
+                if (md == 1) idx = uint8_t(90 + scale8(a, 150));
+                if (md == 2) idx = uint8_t(a + hue);
                 const CRGB c = p(idx, out);
                 // From where it was, the short way round the joint.
                 const int16_t sx = int16_t(m.x - core::dxWrapQ8(m.x - ox));
@@ -136,25 +153,30 @@ namespace
         // neighbouring columns are sc apart as on a flat field, and the
         // circle's centre drifts with time instead of a third axis.
         // (core::CylNoise does the same per whole column; a mote needs it at
-        // its subpixel x.)
-        static uint8_t angle(int32_t x, int32_t y, uint16_t sc, uint16_t z)
+        // its subpixel x.) A whirl takes the noise once, turned so that its
+        // middle points up: inoise8 crowds round 128, so whirls mostly rise
+        // and curl, as the original's flames did.
+        static uint8_t angle(int32_t x, int32_t y, uint16_t sc, uint16_t z, bool whirl)
         {
             const auto turn = uint16_t(core::wrapQ8(x) << 4); // 16 columns = 65536
             const int32_t radius = int32_t(uint32_t(core::kCylWidth) * sc * 10430u >> 16);
             const auto nu = uint16_t(32768 + z + ((radius * core::icos16(turn)) >> 15));
             const auto nv = uint16_t(32768 + (z >> 1) + ((radius * core::isin16(turn)) >> 15));
             const auto ny = uint16_t((y + kMargin) * sc / 256);
-            return uint8_t(inoise8(nu, nv, ny) * 2);
+            const uint8_t n = inoise8(nu, nv, ny);
+            return whirl ? uint8_t(n - 64) : uint8_t(n * 2);
         }
 
         // Anywhere round the lamp, faded in: a tube has no side for the
         // current to come in from, and edge births only at the top and the
-        // bottom crowd the rims with motes crawling along them.
-        static void respawn(Mote& m, uint8_t w, uint8_t h)
+        // bottom crowd the rims with motes crawling along them. Whirls are
+        // the exception: born on the bottom rim, as the original's were, fast
+        // enough to leave it at once, and faded in quicker.
+        static void respawn(Mote& m, uint8_t w, uint8_t h, bool whirl)
         {
             m.x = int16_t(random16(uint16_t(w * 256)));
-            m.y = int16_t(random16(uint16_t(h * 256)));
-            m.in = 0;
+            m.y = whirl ? int16_t(0) : int16_t(random16(uint16_t(h * 256)));
+            m.in = whirl ? 160 : 0;
             m.life = uint16_t(kLifeMin + random16(kLifeSpan));
         }
 
