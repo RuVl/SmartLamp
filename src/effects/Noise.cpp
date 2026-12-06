@@ -15,6 +15,8 @@
 #include "core/Osc.h"
 #include "core/Registry.h"
 
+static_assert(MATRIX_WIDTH == MATRIX_HEIGHT, "Шум 3D samples its noise field transposed for the brightness");
+
 namespace
 {
     struct Noise final : core::Effect
@@ -138,7 +140,7 @@ namespace
                 zRate_ = uint16_t(core::sliderMapF(sp, 5.0f, 360.0f) + 0.5f);
                 // Noise units per pixel: 1 is one lattice cell across the
                 // lamp (a single slow blob), 100 eight cells (fine grain).
-                sc_ = core::sliderMap(sv, 16, 128);
+                sc_ = core::sliderMap(sv, 16, 80);
                 // The rainbow family turns once in ~50 s at speed 1, ~13 s at
                 // the default and ~5 s at 100.
                 hueRate_ = uint16_t(core::sliderMapF(sp, 20.0f, 200.0f) + 0.5f);
