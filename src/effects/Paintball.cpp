@@ -1,13 +1,19 @@
-// Paintball: coloured dots on sine paths, blurred into each other and faded
-// together with the blur. After FastLED's "light balls" demo.
-// Фризлы: eight dots whose x and y frequencies all differ a little, so they
-// drift in and out of phase - a glowing ribbon tying itself in knots.
+// Paintball: coloured dots blurred into each other and faded together with
+// the blur. After FastLED's "light balls" demo.
+// Фризлы: eight dots whose rates all differ a little, so they drift in and out
+// of phase - a glowing ribbon tying itself in knots.
 // Idea of both: FastLED demo sketches. Own implementation on the effect's
 // clock: every oscillator is an accumulated Phase, never millis() x rate.
+//
+// The lamp is a tube, so the demos' Lissajous figures are rolled round it:
+// a dot's x is an angle that goes round the lamp (one phase cycle = all 16
+// columns, so the figure closes on itself), its y a sine. A dot never turns
+// back at a side - there is none - it circles while it bobs.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -45,8 +51,15 @@ namespace
             if (sp != speedSeen_)
             {
                 speedSeen_ = sp;
-                // Pace of every oscillator, x the demo's: 0.25x at 1, 2x at 100.
-                pace_ = uint16_t(core::sliderMapF(sp, 0.25f, 2.0f) * 256.0f);
+                // Pace of every oscillator. At the default, 1.7x: a blob goes
+                // round the lamp in about five seconds and bobs once in three
+                // or four, quick enough to leave a streak of paint. At 100, 5x:
+                // busy, still a dot you can follow. At 1, 0.3x: a slow drift.
+                // Two exponential halves, so the default sits where it looks
+                // best rather than at the geometric middle of the ends.
+                const float pace = sp <= 50 ? core::expMapF(sp, 1, 50, 0.3f, 1.7f)
+                                            : core::expMapF(sp, 50, 100, 1.7f, 5.0f);
+                pace_ = uint16_t(pace * 256.0f);
             }
             const int16_t bl = blur;
             if (bl != blurSeen_)
@@ -65,7 +78,7 @@ namespace
             // spreads it like the dots' own trails.
             if (splash.pressed())
             {
-                const core::Q8 cx = core::q8(1) + core::Q8(random16(uint16_t((f.width() - 3) << 8)));
+                const core::Q8 cx = core::Q8(random16(uint16_t(f.width() << 8)));
                 const core::Q8 cy = core::q8(1) + core::Q8(random16(uint16_t((f.height() - 3) << 8)));
                 const CRGB paint = CHSV(random8(), 220, 255);
                 put(f, cx, cy, paint, mirror, true);
@@ -102,32 +115,34 @@ namespace
     private:
         static constexpr core::Q8 kLo = core::q8(1);
 
-        // Four blobs on the demo's beats (91, 109, 73, 123 BPM), each pair of
-        // oscillators giving one blob's x and y, as in the original.
+        // A phase as a column round the lamp, Q8: one cycle is all 16 columns.
+        static core::Q8 column(uint16_t phase) { return core::Q8(phase >> 4); }
+
+        // Four blobs. Their vertical rates keep the demo's ratios (91, 109,
+        // 73, 123 BPM) at a fraction of its pace - the demo's dots crossed the
+        // matrix twice a second, a dash, not a lamp. Two go round one way and
+        // two the other, so they meet and mix their paint.
         void balls(core::Frame& f, uint16_t t, bool mirror)
         {
-            const core::Q8 hiX = core::q8(f.width() - 2);
+            static constexpr int16_t kRound[4] = {113, -97, 83, -131}; // mHz
+            static constexpr int16_t kBob[4] = {121, 145, 97, 164};    // mHz
             const core::Q8 hiY = core::q8(f.height() - 2);
-            const core::Q8 i = core::oscQ8(x_[0].advance(t, core::bpm(91)), kLo, hiX);
-            const core::Q8 j = core::oscQ8(x_[1].advance(t, core::bpm(109)), kLo, hiY);
-            const core::Q8 k = core::oscQ8(x_[2].advance(t, core::bpm(73)), kLo, hiX);
-            const core::Q8 m = core::oscQ8(x_[3].advance(t, core::bpm(123)), kLo, hiY);
             // Each blob's hue drifts at its own pace.
-            const auto h0 = uint8_t(hue_[0].advance(t, 134) >> 8);
-            const auto h1 = uint8_t(hue_[1].advance(t, 95) >> 8);
-            const auto h2 = uint8_t(hue_[2].advance(t, 53) >> 8);
-            const auto h3 = uint8_t(hue_[3].advance(t, 40) >> 8);
-            dot(f, 0, i, j, CHSV(h0, 200, 255), mirror);
-            dot(f, 1, j, k, CHSV(h1, 200, 255), mirror);
-            dot(f, 2, k, m, CHSV(h2, 200, 255), mirror);
-            dot(f, 3, m, i, CHSV(h3, 200, 255), mirror);
+            static constexpr uint8_t kHue[4] = {134, 95, 53, 40};
+            for (uint8_t b = 0; b < 4; ++b)
+            {
+                const core::Q8 x = column(x_[2 * b].advance(t, kRound[b]));
+                const core::Q8 y = core::oscQ8(y_[2 * b].advance(t, kBob[b]), kLo, hiY);
+                const auto h = uint8_t(hue_[b].advance(t, kHue[b]) >> 8);
+                dot(f, b, x, y, CHSV(h, 200, 255), mirror);
+            }
         }
 
-        // Dot i runs at 2 x (12 + i) BPM across and 2 x (15 + i) up, x the pace: the
-        // ratios are all a little off, so the eight never repeat a figure.
+        // Dot i goes round at (12 + i) x 6.7 mHz and bobs at (15 + i) x 6.7,
+        // x the pace: the ratios are all a little off, so the eight never
+        // repeat a figure.
         void frizzles(core::Frame& f, uint16_t t, bool mirror)
         {
-            const core::Q8 hiX = core::q8(f.width() - 2);
             const core::Q8 hiY = core::q8(f.height() - 2);
             const auto base = uint8_t(hue_[0].advance(t, 60) >> 8);
             // Mirrored, eight ribbons would be thirty-two and wash the lamp
@@ -135,8 +150,8 @@ namespace
             const uint8_t n = mirror ? kDots / 2 : kDots;
             for (uint8_t i = 0; i < n; ++i)
             {
-                const core::Q8 x = core::oscQ8(x_[i].advance(t, core::bpm(12 + i) * 2), kLo, hiX);
-                const core::Q8 y = core::oscQ8(y_[i].advance(t, core::bpm(15 + i) * 2), kLo, hiY);
+                const core::Q8 x = column(x_[i].advance(t, (12 + i) * 20 / 3));
+                const core::Q8 y = core::oscQ8(y_[i].advance(t, (15 + i) * 20 / 3), kLo, hiY);
                 dot(f, i, x, y, CHSV(uint8_t(base + i * 32), 220, 255), mirror);
             }
         }
@@ -149,7 +164,9 @@ namespace
             // Four copies of every dot would be four times the light: a
             // mirrored lamp floods to white without this.
             if (mirror) c.nscale8(80);
-            const core::Q8 x0 = prevX_[n];
+            // Where the dot was, the short way round: across the joint the
+            // streak is a step back, not the whole lamp.
+            const core::Q8 x0 = x - core::dxWrapQ8(x - prevX_[n]);
             const core::Q8 y0 = prevY_[n];
             prevX_[n] = int16_t(x);
             prevY_[n] = int16_t(y);
@@ -172,6 +189,9 @@ namespace
         }
 
         // A dot of paint, or a splat (a disc), once or in all four quadrants.
+        // x -> 15 - x is a mirror of the tube too: its axes are the front's
+        // middle and the joint at the back, so both are symmetric and the
+        // copies meet there instead of on a seam.
         static void put(core::Frame& f, core::Q8 x, core::Q8 y, CRGB c, bool mirror, bool big = false)
         {
             const core::Q8 w = core::q8(f.width() - 1);
