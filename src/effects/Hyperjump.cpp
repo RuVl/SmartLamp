@@ -4,6 +4,11 @@
 // is drawn as a line from where it was a moment ago, so at low speed they are
 // dots and at high speed warp streaks. «Прыжок» throws the ship into warp,
 // and the stick steers the flight.
+//
+// The lamp is a tube, and this is a view: the vanishing point stays on the
+// front and the stars rush out round both sides. They fade over the last
+// 3 px before the joint, so the back of the lamp, where the two sides meet,
+// is quiet sky instead of streaks cut off against each other.
 
 #include <FastLED.h>
 
@@ -63,7 +68,9 @@ namespace
             if (speed != speedSeen_)
             {
                 speedSeen_ = speed;
-                zPerSec_ = core::sliderMapF(speedSeen_, 150.0f, 3000.0f);
+                // 3000 at 100 was close to a strobe (0.018): streaks a
+                // third of the lamp long, redrawn every frame.
+                zPerSec_ = core::sliderMapF(speedSeen_, 150.0f, 2400.0f);
             }
             if (jumpButton.pressed()) jump();
             steer(dtMs);
@@ -111,8 +118,10 @@ namespace
                 // Tinted stars keep a pale core and stay in the blue-violet-pink
                 // band of a nebula: full-saturation rainbow stars read as
                 // confetti and look half as bright.
-                const CRGB c = tint ? CRGB(CHSV(uint8_t(150 + (i * 37) % 90), 140, qadd8(bri, bri >> 1)))
+                CRGB c = tint ? CRGB(CHSV(uint8_t(150 + (i * 37) % 90), 140, qadd8(bri, bri >> 1)))
                                     : starColour(i, bri);
+                const uint8_t rim = backFade(x1, f.width());
+                if (rim != 255) c.nscale8_video(rim);
                 core::lineWu(f, x0, y0, x1, y1, c);
                 core::pointWu(f, x1, y1, c);
             }
@@ -146,6 +155,19 @@ namespace
             steerQ4Y_ = int16_t(steerQ4Y_ + (ty * 16 - steerQ4Y_) * k / 256);
             steerX = int8_t(steerQ4X_ / 16);
             steerY = int8_t(steerQ4Y_ / 16);
+        }
+
+        // 255 on the front, falling to 0 at the joint (x = -0.5, the same
+        // place as x = width - 0.5) over the last kBackFade.
+        static uint8_t backFade(core::Q8 x, uint8_t w)
+        {
+            constexpr core::Q8 kBackFade = core::q8(3);
+            const core::Q8 left = x + core::q8(0.5);
+            const core::Q8 right = core::q8(w) - core::q8(0.5) - x;
+            const core::Q8 d = left < right ? left : right;
+            if (d <= 0) return 0;
+            if (d >= kBackFade) return 255;
+            return uint8_t(d * 255 / kBackFade);
         }
 
         // White, pale blue or pale yellow, as real stars are.
