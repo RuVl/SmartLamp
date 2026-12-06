@@ -8,9 +8,8 @@
 //
 // Повтор on: work, rest, work again, round and round, amber and green; a rest
 // of 0 minutes goes straight on to the next work phase. Повтор off: one work
-// phase, then the alarm. «Режим» is the older switch for the same thing
-// (Таймер = off, Помидор = on), kept so saved settings and automations still
-// work: whichever of the two was changed last decides.
+// phase, then the alarm. Повтор is read every frame: switched off during a
+// rest, the timer stops when that rest ends.
 //
 // Every setting takes effect at once: new minutes restart the phase they
 // belong to if it is the one counting (or show up straight away when idle or
@@ -61,7 +60,6 @@ namespace
     {
         PARAM(start, "Старт / пауза", core::Button{});
         PARAM(reset, "Сброс", core::Button{});
-        PARAM(mode, "Режим", core::Select{FSTR("Таймер;Помидор"), 0});
         PARAM(repeat, "Повтор", core::Switch{false});
         PARAM(minutes, "Минут", 1, 90, 25);
         PARAM(rest, "Отдых, минут", 0, 30, 5);
@@ -72,10 +70,6 @@ namespace
             f.clear();
             state_ = State::Idle;
             phase_ = 0;
-            // Saved before Повтор existed, Помидор still means a cycle.
-            cycling_ = repeat.on() || uint8_t(mode) == 1;
-            modeSeen_ = uint8_t(mode);
-            repeatSeen_ = repeat.on();
             minutesSeen_ = minutes;
             restSeen_ = rest;
         }
@@ -124,18 +118,6 @@ namespace
         // Applies whatever the panel changed since the last frame.
         void settings()
         {
-            // Two switches for one setting: the one moved last wins.
-            if (uint8_t(mode) != modeSeen_)
-            {
-                modeSeen_ = uint8_t(mode);
-                cycling_ = modeSeen_ == 1;
-            }
-            if (repeat.on() != repeatSeen_)
-            {
-                repeatSeen_ = repeat.on();
-                cycling_ = repeatSeen_;
-            }
-
             if (int16_t(minutes) != minutesSeen_)
             {
                 minutesSeen_ = minutes;
@@ -177,7 +159,7 @@ namespace
             const bool twice = sincePress_ < kDoublePressMs;
             const bool counting = state_ == State::Running || state_ == State::Paused;
             sincePress_ = 0;
-            if (twice && cycling_ && counting && wasCounting_)
+            if (twice && repeat.on() && counting && wasCounting_)
             {
                 // The first press of the two paused; this one skips instead.
                 nextPhase();
@@ -208,7 +190,7 @@ namespace
         // The phase ran out: on to the next one, or the alarm.
         void endPhase()
         {
-            if (cycling_)
+            if (repeat.on())
             {
                 nextPhase();
                 return;
@@ -301,9 +283,6 @@ namespace
         State state_ = State::Idle;
         uint8_t phase_ = 0;
         uint8_t peekPhase_ = 0;
-        uint8_t modeSeen_ = 0;
-        bool repeatSeen_ = false;
-        bool cycling_ = false;
         bool wasCounting_ = false;   // counting before the last single press
     };
 }
