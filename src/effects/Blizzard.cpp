@@ -28,7 +28,9 @@ namespace
     {
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(density, "Плотность", 1, 100, 50);
-        PARAM(tail, "Шлейф", 0, 100, 50);
+        // 25: at 50 the tails merged into grey clumps that read as drifting
+        // fog, not streaking flakes.
+        PARAM(tail, "Шлейф", 0, 100, 25);
         // Where the wind blows from, and stays: sideways drift and an up- or
         // down-draft on top of the gusts. Centre leaves the wind to wander on its own.
         // The default is a strong slanting wind with a downdraft: at a centred
@@ -120,9 +122,12 @@ namespace
                 Flake& k = flakes_[i];
                 const int16_t x0 = k.x;
                 const int16_t y0 = k.y;
-                // Own drift +-1 px/s, light flakes (dim) blown harder.
-                const int32_t vx = blow * (384 - k.bri) / 256 + int32_t(k.drift) * 26;
-                k.y = int16_t(k.y - move((vy * (192 + (k.bri >> 2))) >> 8, dtMs));
+                // Own drift +-1.5 px/s, light flakes (dim) blown harder and
+                // falling slower. Flakes need to move apart: moving alike,
+                // the ones that happen to start close stay together for
+                // seconds and read as a drifting clump.
+                const int32_t vx = blow * (384 - k.bri) / 256 + int32_t(k.drift) * 40;
+                k.y = int16_t(k.y - move((vy * (128 + (k.bri >> 1))) >> 8, dtMs));
                 // The streak runs to the unwrapped end; lineWu wraps it across
                 // the joint, so a flake leaves no gap there.
                 const int32_t x1 = int32_t(x0) + move(vx, dtMs);
@@ -133,11 +138,14 @@ namespace
                     continue;
                 }
 
-                const CRGB c = CHSV(k.hue, 40, k.bri);
+                const CRGB c = CHSV(k.hue, 40, scale8(k.bri, 200));
                 core::lineWu(f, x0, y0, x1, k.y, c, core::Blend::Max);
                 // A small soft disc, not a Wu dot: a dot between pixels is four
-                // grey quarters, a flake should read as a speck of snow.
-                core::discWu(f, k.x, k.y, kHead, c, core::Blend::Max);
+                // grey quarters, a flake should read as a speck of snow. The
+                // head is brighter than its streak (215..255 against 110..200),
+                // so each flake reads as a flake with a tail.
+                const CRGB head = CHSV(k.hue, 30, uint8_t(160 + scale8(k.bri, 95)));
+                core::discWu(f, k.x, k.y, kHead, head, core::Blend::Max);
             }
         }
 
