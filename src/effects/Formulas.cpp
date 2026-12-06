@@ -1,0 +1,176 @@
+// Formulas: a gallery of tiny maths animations. Every pixel's value is a
+// function of time and its coordinates in -1..1: positive glows in one
+// colour, negative in the other. "Авто" walks through them with a crossfade.
+//
+// Idea: tixy.land by Martin Kleppe. Own formulas and implementation.
+#include <FastLED.h>
+
+#include "core/Curve.h"
+#include "core/Fixed.h"
+#include "core/Osc.h"
+#include "core/Polar.h"
+#include "core/Registry.h"
+
+namespace
+{
+    constexpr uint8_t kFormulas = 12;
+    constexpr uint32_t kShowMs = 20000;
+    constexpr uint32_t kFadeMs = 1500;
+    constexpr uint16_t kRadPerPx = 652; // one radian per pixel of polar radius (16 per px): 10430 / 16
+
+    // sin in -256..256 of a 16-bit angle (65536 = one turn).
+    int16_t s(uint16_t a) { return int16_t(sin16(a) >> 7); }
+
+    int16_t clampV(int32_t v) { return int16_t(v > 256 ? 256 : (v < -256 ? -256 : v)); }
+
+    // A small hash for per-column and per-pixel variety.
+    uint8_t hash8(uint16_t i) { return uint8_t(((i * 157U + 89U) * 31U) >> 3); }
+
+    struct Formulas final : core::Effect
+    {
+        PARAM(formula, "Формула",
+              core::Select{FSTR("Авто;Кольца;Волны;Вращение;Шахматы;Серпинский;Пульс;Ромбы;Дождь;Диагональ;"
+                                "Интерференция;Спираль;Мерцание"),
+                           0});
+        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(pos, "Цвет +", core::Color{0x40D0FF});
+        PARAM(neg, "Цвет −", core::Color{0xFF2060});
+
+        void render(core::Frame& f, uint16_t dtMs) override
+        {
+            // Time in radians, as a 16-bit angle: one turn is 2 pi seconds at 1x.
+            const float rate = core::sliderMapF(speed, 0.2f, 3.0f);
+            const auto milliHz = int32_t(159.155f * rate);
+            p_ = t_.advance(dtMs, milliHz);
+            // Rows of travel for the scrolling ones: 2.5 rows a radian, Q8.
+            travel_ += uint32_t(float(dtMs) * rate * 0.64f + 0.5f); // 2.5 rows/rad * 256 / 1000 ms
+
+            uint8_t a = uint8_t(formula);
+            uint8_t b = a;
+            uint8_t mix = 0;
+            if (a == 0)
+            {
+                // Auto: each formula for 20 s, crossfading into the next.
+                autoMs_ = (autoMs_ + dtMs) % (kShowMs * kFormulas);
+                const uint32_t slot = autoMs_ / kShowMs;
+                const uint32_t into = autoMs_ % kShowMs;
+                a = uint8_t(1 + slot);
+                b = uint8_t(1 + (slot + 1) % kFormulas);
+                if (into > kShowMs - kFadeMs) mix = uint8_t(((into - (kShowMs - kFadeMs)) * 255) / kFadeMs);
+            }
+            prepare();
+
+            const CRGB plus = pos.rgb();
+            const CRGB minus = neg.rgb();
+            for (uint8_t y = 0; y < f.height(); ++y)
+                for (uint8_t x = 0; x < f.width(); ++x)
+                {
+                    int32_t v = value(a, x, y);
+                    if (mix > 0) v += ((value(b, x, y) - v) * mix) >> 8;
+                    CRGB c = v >= 0 ? plus : minus;
+                    const int32_t m = v >= 0 ? v : -v;
+                    c.nscale8_video(uint8_t(m > 255 ? 255 : m));
+                    f.at(x, y) = c;
+                }
+        }
+
+    private:
+        // Per frame, for the formulas that need it.
+        void prepare()
+        {
+            // Two wave sources circling the centre, opposite each other.
+            const core::Q8 rx = core::q8Cos(p_, core::q8(3.5));
+            const core::Q8 ry = core::q8Sin(p_, core::q8(3.5));
+            s1x_ = core::q8(7.5) + rx;
+            s1y_ = core::q8(7.5) + ry;
+            s2x_ = core::q8(7.5) - rx;
+            s2y_ = core::q8(7.5) - ry;
+        }
+
+        int16_t value(uint8_t which, uint8_t x, uint8_t y) const
+        {
+            const uint16_t p = p_;
+            switch (which)
+            {
+            case 1: // rings from the centre
+                return s(uint16_t(core::polarRadius(x, y) * kRadPerPx * 6 / 5 - 2 * p)); // 5 px apart
+            case 2:
+            {
+                // A water line: liquid below in +, air above in -.
+                const int32_t h = 1920 + 2 * s(uint16_t(x * 5215 - p)) + s(uint16_t(x * 9387 + 2 * p));
+                return clampV((h - int32_t(y) * 256) >> 1);
+            }
+            case 3: // three arms turning, fading in from the centre
+            {
+                const uint8_t r = core::polarRadius(x, y);
+                const int32_t v = s(uint16_t(core::polarAngle(x, y) * 256 * 3 - 3 * p));
+                return int16_t(r < 40 ? (v * r) / 40 : v);
+            }
+            case 4: // a checkerboard that waves
+                return int16_t((int32_t(s(uint16_t(x * 8192 + p))) * s(uint16_t(y * 8192 - p))) >> 8); // 8 px period
+            case 5:
+            {
+                // Sierpinski's triangle climbing up, crossfaded between rows.
+                const auto row = uint8_t(travel_ >> 8);
+                const auto frac = uint8_t(travel_);
+                const int32_t a = ((x & uint8_t(y - row)) & 15) == 0 ? 256 : -40;
+                const int32_t b = ((x & uint8_t(y - row - 1)) & 15) == 0 ? 256 : -40;
+                return int16_t(a + (((b - a) * frac) >> 8));
+            }
+            case 6:
+            {
+                // A disc swelling and shrinking, with a dark halo of the other colour.
+                // In 1/256 px: a slow swell must not move in 1/16 px steps.
+                const int32_t radius = 896 + ((s(uint16_t(2 * p)) * 3) >> 1); // 2..5 px
+                const int32_t r = int32_t(core::polarRadius(x, y)) * 16;
+                if (r < radius) return clampV((radius - r) * 2);
+                return clampV(-((1536 - (r - radius)) * 3) / 16);
+            }
+            case 7: // diamonds: rings in the taxicab metric
+            {
+                const int32_t md = (x > 7 ? 2 * x - 15 : 15 - 2 * x) + (y > 7 ? 2 * y - 15 : 15 - 2 * y);
+                return s(uint16_t(md * 6553 - 2 * p));
+            }
+            case 8:
+            {
+                // Rain: a falling streak per column, each at its own speed.
+                const uint8_t h = hash8(x);
+                const uint32_t fall = (travel_ * (3 + (h & 3))) >> 1;
+                const uint32_t u = (uint32_t(y) * 256 + fall + uint32_t(h) * 16) & 4095;
+                return int16_t(u < 1280 ? 256 - int32_t(u) / 5 : -24);
+            }
+            case 9: // a diagonal sweeping to and fro
+                return clampV(((int32_t(x) - int32_t(y)) * 256 - 6 * s(p)) * 3 / 8);
+            case 10:
+            {
+                // Two circling sources, their ripples adding and cancelling.
+                const core::Q8 px = core::q8(int(x));
+                const core::Q8 py = core::q8(int(y));
+                const auto d1 = uint32_t(core::hypot32(px - s1x_, py - s1y_));
+                const auto d2 = uint32_t(core::hypot32(px - s2x_, py - s2y_));
+                // One radian a pixel (d is Q8): 10430 / 256 = 41.
+                return int16_t((s(uint16_t(d1 * 41 - 3 * p)) + s(uint16_t(d2 * 41 - 3 * p))) >> 1);
+            }
+            case 11: // one spiral arm, winding outwards
+                return s(uint16_t(core::polarAngle(x, y) * 256 + core::polarRadius(x, y) * kRadPerPx - 3 * p));
+            default:
+            {
+                // Twinkle: every pixel its own phase and pace.
+                const uint8_t h = hash8(uint16_t(y * 16 + x));
+                return s(uint16_t(h * 256 + p * (1 + (h & 3))));
+            }
+            }
+        }
+
+        core::Phase t_;
+        core::Q8 s1x_ = 0;
+        core::Q8 s1y_ = 0;
+        core::Q8 s2x_ = 0;
+        core::Q8 s2y_ = 0;
+        uint32_t travel_ = 0;
+        uint32_t autoMs_ = 0;
+        uint16_t p_ = 0;
+    };
+}
+
+REGISTER_EFFECT(Formulas, "Формулы", Patterns)
