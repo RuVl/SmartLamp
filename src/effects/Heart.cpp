@@ -58,7 +58,9 @@ namespace
 
     struct Heart final : core::Effect
     {
-        PARAM(bpm, "Пульс", 40, 140, 64);
+        // Up to 120: faster, the lub and dub become red flashes several times a
+        // second over most of the lamp - too much for a photosensitive eye.
+        PARAM(bpm, "Пульс", 40, 120, 64);
         PARAM(halo, "Ореол", core::Switch{true});
         PARAM(color, "Цвет", core::Color{0xFF0020});
         PARAM(knock, "Тук-тук", core::Button{});
@@ -70,6 +72,7 @@ namespace
             if (knock.pressed() && knockMs_ == 0) knockMs_ = 1;
 
             float pulse = 0.0f;
+            float dub = 0.0f;
             bool beat = false;
             if (knockMs_ > 0)
             {
@@ -97,25 +100,28 @@ namespace
                 // Lub, then a softer dub a quarter of a beat later. The bumps
                 // straddle the wrap so the lub swells in rather than snapping.
                 const float p = float(ph) / 65536.0f;
-                pulse = bump(p, 0.05f, 0.09f) + bump(p, 1.05f, 0.09f) + 0.6f * bump(p, 0.27f, 0.08f);
+                pulse = bump(p, 0.05f, 0.09f) + bump(p, 1.05f, 0.09f);
+                dub = bump(p, 0.27f, 0.08f);
                 if (beat) strong_ = false;
             }
             if (beat) haloMs_ = 0;
             else if (haloMs_ < kHaloMs) haloMs_ = uint16_t(haloMs_ + dtMs);
 
-            draw(f, pulse);
+            draw(f, pulse, dub);
         }
 
     private:
-        void draw(core::Frame& f, float pulse)
+        void draw(core::Frame& f, float pulse, float dub)
         {
             const CRGB base = color.rgb();
             // Scale and brightness swell with the beat.
-            const float scale = 1.0f + 0.12f * pulse;
+            // The dub swells the heart but barely brightens it: one flash per
+            // beat, not two.
+            const float scale = 1.0f + 0.12f * (pulse + 0.6f * dub);
             const auto inv = int32_t(256.0f / scale);  // Q8
             const auto scl = int32_t(256.0f * scale);  // Q8
-            const auto level = uint8_t(pulse > 1.0f ? 255 : 165 + int(90.0f * pulse));
-            const auto bloom = uint8_t(pulse > 1.0f ? 110 : 25 + int(85.0f * pulse));
+            const auto level = uint8_t(pulse > 1.0f ? 255 : 165 + int(90.0f * pulse + 20.0f * dub));
+            const auto bloom = uint8_t(pulse > 1.0f ? 110 : 25 + int(85.0f * pulse + 15.0f * dub));
 
             // The halo: a ring spreading 7 px out from the edge, fading.
             const bool ring = halo.on() && haloMs_ < kHaloMs;
