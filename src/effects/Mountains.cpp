@@ -6,8 +6,17 @@
 // Idea: s-macke/VoxelSpace (MIT). Own implementation: for each screen column
 // march a ray over a noise height map front to back, project each sample's
 // height to a screen row and fill only what the nearer terrain left visible.
+//
+// The lamp is a cylinder, so the view is a full 360-degree panorama from the
+// cockpit: column x looks along heading + view(x), which goes once round the
+// lamp. A plain 22.5 degrees a column would squeeze the mountains into
+// spikes, so the panorama is a fish-eye: the front columns look ~4.5 degrees
+// apart, about the old 60-degree window, and the step widens smoothly to
+// ~40 degrees at the back, where the flight recedes. The angle is
+// theta - k sin(theta), which is periodic, so the joint is invisible.
 #include <FastLED.h>
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
@@ -18,6 +27,17 @@ namespace
     constexpr int32_t kUnit = 40;          // noise units per world unit: a mountain is ~6 units
     constexpr int32_t kHorizon = 10 * 256; // horizon row, Q8 from the bottom
     constexpr int32_t kFocal = 8;          // rows per height unit at distance 1
+    // k of the fish-eye, times 65536 / 2pi: 0.8 gives 1 - k = 1/5 of the
+    // even 22.5-degree step at the front and 1 + k = 9/5 of it at the back.
+    constexpr int32_t kSquash = 8344;
+
+    // Direction column x looks in, relative to the heading. Column 7.5 is
+    // straight ahead; the joint, between 15 and 0, straight behind.
+    uint16_t viewAngle(uint8_t x)
+    {
+        const auto th = uint16_t((int32_t(x) * 2 - 15) * (32768 / MATRIX_WIDTH));
+        return uint16_t(th - ((kSquash * core::isin16(th)) >> 15));
+    }
 
     enum Look : uint8_t { Earth, Desert, Snow, Retro };
 
@@ -68,6 +88,7 @@ namespace
             camH_ += ((target - camH_) * follow) / 900;
 
             const auto look = uint8_t(palette);
+            if (look == Retro) sunX_ = sunColumn();
             for (uint8_t x = 0; x < f.width(); ++x) column(f, x, look, rel);
         }
 
@@ -84,16 +105,42 @@ namespace
             return (h * rel) >> 8;
         }
 
+        // Where the retro sun - due "north", the heading the flight started
+        // with - sits on the panorama: Q8 column, found between the two
+        // columns whose view angles straddle it.
+        [[nodiscard]] int32_t sunColumn() const
+        {
+            const int32_t want = int32_t(int16_t(uint16_t(0 - heading_)));
+            int32_t prev = int16_t(viewAngle(0));
+            const int32_t first = prev;
+            for (uint8_t x = 1; x <= MATRIX_WIDTH; ++x)
+            {
+                // Past the last column the panorama closes onto column 0, a
+                // full turn on.
+                const int32_t next = x < MATRIX_WIDTH ? int16_t(viewAngle(x)) : first + 65536;
+                int32_t w = want;
+                if (w < first) w += 65536;
+                if (w >= prev && w < next)
+                    return core::wrapQ8(int32_t(x - 1) * 256 + ((w - prev) * 256) / (next - prev));
+                prev = next;
+            }
+            return 0;
+        }
+
         void column(core::Frame& f, uint8_t x, uint8_t look, int32_t rel) const
         {
-            // 60-degree field of view across the 16 columns.
-            const auto a = uint16_t(heading_ + (int32_t(x) * 2 - 15) * 341);
+            const uint16_t view = viewAngle(x);
+            const auto a = uint16_t(heading_ + view);
+            // The rear half of the panorama is a few coarse columns over
+            // receding terrain: march it with longer steps, which keeps the
+            // full circle within the old 60-degree window's budget.
+            const uint8_t stride = uint16_t(view + 16384) < 32768 ? 3 : 2;
             const int32_t dx = core::icos16(a), dy = core::isin16(a);
             const auto cx = uint16_t(camX_ >> 8), cy = uint16_t(camY_ >> 8);
             const int32_t h = camH_;
             int32_t filled = 0; // Q8 rows from the bottom already painted
             int32_t prevH = -1;
-            for (uint8_t z = 1; z <= kMaxZ; z = uint8_t(z + 1 + (z >> 3)))
+            for (uint8_t z = 1; z <= kMaxZ; z = uint8_t(z + 1 + (z >> stride)))
             {
                 const auto nx = uint16_t(cx + ((dx * z * kUnit) >> 15));
                 const auto ny = uint16_t(cy + ((dy * z * kUnit) >> 15));
@@ -203,10 +250,10 @@ namespace
             case Retro:
             {
                 // A striped sun sitting on the horizon, straight ahead of where
-                // the flight started; it slides as the heading turns.
+                // the flight started; it goes round the lamp as the heading
+                // turns.
                 CRGB c = blend(CRGB(90, 10, 70), CRGB(8, 0, 25), k);
-                const int32_t sunX = 7 * 256 + 128 - int32_t(int16_t(heading_)) / 12;
-                const int32_t ddx = int32_t(x) * 256 - sunX, ddy = (int32_t(y) - 12) * 256;
+                const int32_t ddx = core::dxWrapQ8(int32_t(x) * 256 - sunX_), ddy = (int32_t(y) - 12) * 256;
                 const int32_t r2 = (ddx * ddx + ddy * ddy) >> 8;
                 // Yellow at the top to pink at the bottom, the lower half cut
                 // by dark bands.
@@ -221,6 +268,7 @@ namespace
         core::Drift steer_;
         uint32_t camX_ = 0, camY_ = 0; // Q8 noise units, wrapping
         int32_t camH_ = 20 << 8;      // Q8 world units
+        int32_t sunX_ = 0;            // retro sun, Q8 column
         uint16_t heading_ = 0;
     };
 }
