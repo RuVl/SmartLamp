@@ -3,16 +3,19 @@
 // The tubes are drawn twice: once in their pure colour and blurred - the glow
 // they throw on the bricks around them - and once on top with nearly white
 // cores. The glow is kept faint and a scrolling text gets 2-px letter gaps:
-// a 5x8 letter has 1-px counters, and a strong glow fills them in. On start the letters strike one after another with the stutter of a
-// cold tube; later, now and then, one letter misbehaves: it buzzes, flickers
-// or dies for a moment. Text that fits the matrix stands still, longer text
-// creeps past. «Размер» picks the letters; «Авто» is 5x8 for a text that
-// fits and 6x10 for one that scrolls.
+// a 5x8 letter has 1-px counters, and a strong glow fills them in. On start
+// the letters strike one after another with the stutter of a cold tube;
+// later, now and then, one letter misbehaves: it buzzes, flickers or dies for
+// a moment. Text that fits the front stands still, longer text creeps past.
+// «Размер» picks the letters; «Авто» is 5x8 for a text that fits and 6x10
+// for one that scrolls. There is no bold 7x13: in the glow its counters fill
+// in and the letters turn into blocks.
 //
-// The lamp is a cylinder: a still sign stands centred on the front, a
-// scrolling one runs from the joint at the back round the front and back
-// into it (core/Font clips text there), and the brick wall closes round the
-// lamp.
+// The lamp is a cylinder and a viewer sees about ten columns of it. A still
+// sign must fit those, centred on the front - a wider one would wrap round
+// the tube and meet itself at the back - so anything wider scrolls: it runs
+// from the joint at the back round the front and back into it (core/Font
+// clips text there). The brick wall closes round the lamp.
 
 #include <FastLED.h>
 
@@ -32,8 +35,8 @@ namespace
     // open. The tops put every font's capitals round the middle row.
     constexpr int16_t kTopSmall = 11;     // 5x8 capitals on rows 5..10
     constexpr int16_t kTopLarge = 12;     // 6x10 capitals on rows 5..11
-    constexpr int16_t kTopHuge = 14;      // 7x13B capitals on rows 4..12
-    enum Size : uint8_t { kAuto, kSmall, kMedium, kLarge };
+    enum Size : uint8_t { kAuto, kSmall, kMedium };
+    constexpr uint8_t kFront = 10;        // columns a viewer sees: the widest still sign
     constexpr uint8_t kGap = 10;          // between repeats of a scrolling text
     constexpr uint16_t kStrikeMs = 260;   // one letter's ignition stutter
 
@@ -69,7 +72,7 @@ namespace
         PARAM(glitch, "Капризность", 1, 100, 30);
         PARAM(speed, "Скорость", 1, 100, 25);
         PARAM(wall, "Стена", core::Switch{true});
-        PARAM(size, "Размер", core::Select{FSTR("Авто;Мелкий;Средний;Крупный"), kAuto});
+        PARAM(size, "Размер", core::Select{FSTR("Авто;Мелкий;Средний"), kAuto});
 
         void begin(core::Frame& f) override
         {
@@ -88,16 +91,16 @@ namespace
                     placeholder[i] = char(CORE_READ_BYTE(&kPlaceholder[i]));
                 s = placeholder;
             }
-            const uint16_t width = layout(s, f.width());
+            const uint16_t width = layout(s, kFront);
 
             if (age_ < 60000) age_ = uint16_t(age_ + dtMs);
             hum_ += dtMs;
             misbehave(dtMs);
 
-            // Fits: centred and still. Longer: a slow ribbon.
+            // Fits the front: centred and still. Longer: a slow ribbon.
             Q8 x0;
             uint32_t period = core::q8(int(width) + kGap);
-            if (width <= f.width())
+            if (width <= kFront)
             {
                 x0 = core::q8((f.width() - width) / 2);
                 period = 0;
@@ -143,8 +146,8 @@ namespace
                 spacing_ = 2;
                 return core::textWidth(*font_, s, spacing_);
             }
-            font_ = sz == kSmall ? &core::kFont5x8 : (sz == kMedium ? &core::kFont6x10 : &core::kFont7x13B);
-            top_ = sz == kSmall ? kTopSmall : (sz == kMedium ? kTopLarge : kTopHuge);
+            font_ = sz == kSmall ? &core::kFont5x8 : &core::kFont6x10;
+            top_ = sz == kSmall ? kTopSmall : kTopLarge;
             spacing_ = 2;
             const uint16_t loose = core::textWidth(*font_, s, spacing_);
             if (loose <= w) return loose;
