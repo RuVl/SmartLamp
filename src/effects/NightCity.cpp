@@ -285,4 +285,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(NightCity, "Ночной город", Sky)
+REGISTER_EFFECT(NightCity, "Ночной город", Light)
