@@ -263,8 +263,18 @@ def page_model(root):
     extra = {**PAGE_KIND_EXTRA, "Text": PAGE_KIND_EXTRA["Text"] + text_max}
     # The time zone Select in "Система"; the time and the effect's render cost
     # in its status line.
-    zone = re.search(r'b\.Select\(app::keys::kTimeZone,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui)
-    system = PAGE_SELECT + B(zone.group(1)) + B(zone.group(2)) + B(" · время не синхронизировано") + B(
+    # Its options are built from the quarter-hour table as "+5:30;-3;0;...".
+    zone_label = re.search(r'b\.Select\(kIdZone,\s*F\("([^"]+)"\)', webui).group(1)
+    quarters = [int(q) for q in re.search(r"kZoneQuarters\[\]\s*PROGMEM\s*=\s*\{([^}]*)\}", webui)
+                .group(1).replace("\n", " ").split(",") if q.strip()]
+
+    def zone_text(minutes):
+        sign = "" if minutes == 0 else ("-" if minutes < 0 else "+")
+        h, m = divmod(abs(minutes), 60)
+        return sign + str(h) + (":%d" % m if m else "")
+
+    zone_options = ";".join(zone_text(q * 15) for q in quarters)
+    system = PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
         " · кадр эффекта 12,3 мс (макс 45,6)")
     # The carousel on every effect page: the interval Select and the effect's
     # own "in the carousel" Switch.

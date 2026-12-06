@@ -27,18 +27,18 @@ namespace hal
         class NtpClock final : public WallClock
         {
         public:
-            void begin(uint8_t zone) override
+            void begin(int16_t utcMinutes) override
             {
-                setZone(zone);
+                setUtcOffset(utcMinutes);
                 sntp_stop();
                 sntp_setservername(0, const_cast<char*>(kServer));
                 sntp_init();
             }
 
-            void setZone(uint8_t zone) override
+            void setUtcOffset(int16_t utcMinutes) override
             {
-                if (zone >= kZoneCount) zone = kZoneMoscow;
-                offsetSec_ = int32_t(zoneUtcHours(zone)) * 3600;
+                if (!validUtcOffset(utcMinutes)) utcMinutes = kUtcDefaultMinutes;
+                offsetSec_ = int32_t(utcMinutes) * 60;
                 lastSec_ = 0; // the cached breakdown is in the old zone
             }
 

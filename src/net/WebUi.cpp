@@ -48,6 +48,29 @@ namespace net::web
         // database: their value is a position in a list built for one page.
         uint8_t g_uiCategory = 0;
         uint8_t g_uiEffect = 0;
+        uint8_t g_uiZone = 0;
+
+        // The UTC offsets in use somewhere, in quarter hours, west to east.
+        // The panel offers these; the lamp stores minutes, so the list can grow
+        // without touching saved settings. In flash: indexed at run time.
+        const int8_t kZoneQuarters[] PROGMEM = {
+            -48, -44, -40, -38, -36, -32, -28, -24, -20, -16, -14, -12, -8, -4, 0,
+            4, 8, 12, 14, 16, 18, 20, 22, 23, 24, 26, 28, 32, 35, 36, 38, 40, 42, 44, 48, 51, 52, 56
+        };
+        constexpr uint8_t kZoneCount = sizeof(kZoneQuarters);
+
+        int16_t zoneMinutes(uint8_t i) { return int16_t(int8_t(pgm_read_byte(&kZoneQuarters[i])) * 15); }
+
+        // "+5:30", "-3", "0" - the label says it is UTC.
+        void appendZone(String& s, int16_t minutes)
+        {
+            if (minutes != 0) s += minutes < 0 ? '-' : '+';
+            const uint16_t m = uint16_t(minutes < 0 ? -minutes : minutes);
+            s += m / 60;
+            if (m % 60 == 0) return;
+            s += ':';
+            s += m % 60;
+        }
 
         // The build callbacks run inside the WebSocket receive callback, i.e. in
         // the SDK's sys context. A flash write, a WiFi mode change or a reset
@@ -58,8 +81,7 @@ namespace net::web
             None,
             WifiReconnect,
             MqttReconnect,
-            Restart,
-            TimeZone // setenv() allocates; not from the sys context
+            Restart
         };
         Pending g_pending = Pending::None;
 
@@ -333,11 +355,25 @@ namespace net::web
 
             b.Paragraph(kIdInfo, "Состояние", statusLine());
 
-            // Russia has had no daylight saving since 2014: the offset from
-            // Moscow is the whole rule. Index = offset + 1 (hal/Clock.h).
-            if (b.Select(app::keys::kTimeZone, F("Часовой пояс"),
-                         F("МСК-1;МСК;МСК+1;МСК+2;МСК+3;МСК+4;МСК+5;МСК+6;МСК+7;МСК+8;МСК+9")))
-                g_pending = Pending::TimeZone;
+            // A fixed offset from UTC, no daylight saving (hal/Clock.h). The
+            // Select holds a position in kZoneQuarters; an offset stored that
+            // is not in the list shows as the first entry until changed.
+            {
+                const int16_t current = app::lamp().utcOffset();
+                String zones;
+                g_uiZone = 0;
+                for (uint8_t i = 0; i < kZoneCount; ++i)
+                {
+                    if (zoneMinutes(i) == current) g_uiZone = i;
+                    if (!b.build.isBuild()) continue;
+                    if (i != 0) zones += ';';
+                    appendZone(zones, zoneMinutes(i));
+                }
+                // Applied right here: storing an int and two words of the clock
+                // is all it takes, nothing a sys-context callback must avoid.
+                if (b.Select(kIdZone, F("Часовой пояс, UTC"), zones, &g_uiZone) && g_uiZone < kZoneCount)
+                    app::lamp().setUtcOffset(zoneMinutes(g_uiZone));
+            }
 
             String mem;
             mem += F("свободно ");
@@ -410,9 +446,6 @@ namespace net::web
             case Pending::WifiReconnect: wifi::reconnect(); break;
             case Pending::MqttReconnect: mqtt::reconnect(); break;
             case Pending::Restart: ESP.restart(); break;
-            case Pending::TimeZone:
-                app::lamp().setTimeZone(uint8_t(hal::database().get(app::keys::kTimeZone).toInt()));
-                break;
             case Pending::None: break;
         }
     }

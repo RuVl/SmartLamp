@@ -5,9 +5,9 @@
 // first answer from the server the time is not valid. In the simulator: the
 // host's local time, always valid.
 //
-// The zone is one of the Russian ones, by its offset from Moscow, as the owner
-// knows it: МСК-1 (Калининград) .. МСК+9 (Камчатка). None of them has daylight
-// saving since 2014, so a fixed offset is the whole rule.
+// The zone is a fixed offset from UTC, in minutes. No daylight saving: Russia
+// has had none since 2014, and a rule table would cost DRAM (see
+// ClockArduino.cpp); where the clocks change, the owner moves the offset.
 
 #include <stdint.h>
 
@@ -15,12 +15,13 @@
 
 namespace hal
 {
-    // Zone index = offset from Moscow + 1: 0 is МСК-1, 1 is МСК, 10 is МСК+9.
-    constexpr uint8_t kZoneCount = 11;
-    constexpr uint8_t kZoneMoscow = 1;
+    // Offsets from UTC in minutes. The span of the zones in use: Baker Island
+    // (UTC-12) to Kiritimati (UTC+14). Moscow, UTC+3, is the default.
+    constexpr int16_t kUtcMinMinutes = -12 * 60;
+    constexpr int16_t kUtcMaxMinutes = 14 * 60;
+    constexpr int16_t kUtcDefaultMinutes = 3 * 60;
 
-    // UTC offset of a zone in hours: Moscow is UTC+3.
-    constexpr int8_t zoneUtcHours(uint8_t zone) { return int8_t(zone + 2); }
+    constexpr bool validUtcOffset(int32_t minutes) { return minutes >= kUtcMinMinutes && minutes <= kUtcMaxMinutes; }
 
     class WallClock
     {
@@ -29,9 +30,9 @@ namespace hal
 
         // Starts the time source. Safe before WiFi is up: SNTP keeps asking
         // until the network answers.
-        virtual void begin(uint8_t zone) = 0;
+        virtual void begin(int16_t utcMinutes) = 0;
 
-        virtual void setZone(uint8_t zone) = 0;
+        virtual void setUtcOffset(int16_t utcMinutes) = 0;
 
         // Fills `out` with the local time now; out.valid is false until synced.
         virtual void now(core::Clock& out) = 0;

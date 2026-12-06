@@ -49,8 +49,13 @@ namespace app
             hal::storage().setString(app::keys::kText, text_);
         }
         loadText();
-        hal::storage().initInt(app::keys::kTimeZone, hal::kZoneMoscow);
-        hal::wallClock().begin(uint8_t(hal::storage().getInt(app::keys::kTimeZone, hal::kZoneMoscow)));
+        // Moscow was index 1 and is UTC+3: UTC hours = index + 2. Only on the
+        // first boot of this firmware; afterwards the new key exists.
+        const int32_t legacyZone = hal::storage().getInt(app::keys::kTimeZoneLegacy, -1);
+        hal::storage().initInt(app::keys::kUtcOffset, legacyZone >= 0 && legacyZone <= 10
+                                                          ? (legacyZone + 2) * 60
+                                                          : hal::kUtcDefaultMinutes);
+        hal::wallClock().begin(utcOffset());
         hal::wallClock().now(core::envWritable().clock);
         hal::storage().initInt(app::keys::kCarousel, 0);
         carousel_.store(uint8_t(hal::storage().getInt(app::keys::kCarousel, 0)), std::memory_order_relaxed);
@@ -98,11 +103,17 @@ namespace app
         textDirty_.store(true, std::memory_order_relaxed);
     }
 
-    void Lamp::setTimeZone(uint8_t zone)
+    int16_t Lamp::utcOffset() const
     {
-        if (zone >= hal::kZoneCount) return;
-        hal::storage().setInt(app::keys::kTimeZone, zone);
-        hal::wallClock().setZone(zone);
+        const int32_t minutes = hal::storage().getInt(app::keys::kUtcOffset, hal::kUtcDefaultMinutes);
+        return int16_t(hal::validUtcOffset(minutes) ? minutes : hal::kUtcDefaultMinutes);
+    }
+
+    void Lamp::setUtcOffset(int16_t minutes)
+    {
+        if (!hal::validUtcOffset(minutes)) return;
+        hal::storage().setInt(app::keys::kUtcOffset, minutes);
+        hal::wallClock().setUtcOffset(minutes);
     }
 
     void Lamp::render(uint32_t nowMs)

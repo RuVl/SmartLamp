@@ -140,8 +140,11 @@ namespace app
 
         [[nodiscard]] const char* text() const { return text_; }
 
-        // Time zone index (hal/Clock.h). From loop() only.
-        void setTimeZone(uint8_t zone);
+        // Time zone as the offset from UTC in minutes (hal/Clock.h). Safe from
+        // the sys context: a database int and the clock's offset, nothing more.
+        void setUtcOffset(int16_t minutes);
+
+        [[nodiscard]] int16_t utcOffset() const;
 
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }

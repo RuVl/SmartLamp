@@ -1,5 +1,5 @@
 // Wall clock in the simulator: the host's local time, valid from the start.
-// The zone the panel would set is ignored - the host already has one.
+// The offset the panel would set is ignored - the host already has a zone.
 
 #include <sys/time.h>
 #include <time.h>
@@ -15,9 +15,9 @@ namespace hal
         class HostClock final : public WallClock
         {
         public:
-            void begin(uint8_t) override {}
+            void begin(int16_t) override {}
 
-            void setZone(uint8_t) override {}
+            void setUtcOffset(int16_t) override {}
 
             void now(core::Clock& out) override
             {
