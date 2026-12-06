@@ -8,7 +8,10 @@
 // (the fourth was barely visible and cost a millisecond); every beatsin/beat
 // oscillator replaced by an accumulated core::Phase, because the originals
 // read millis() and would jump when the speed slider moves; speed, foam and
-// water-tint controls.
+// water-tint controls; every row closes round the lamp (the lamp is a
+// cylinder): its step modulation is one sine period over the 16 columns and
+// the running colour index is stretched to exactly one turn, so column 15
+// leads into column 0 like any other pair.
 //
 // Copyright (c) 2013 FastLED
 //
@@ -129,25 +132,27 @@ namespace
             // One pass: the three layers, the caps and Pacifica's "deepen"
             // per pixel, so each pixel is written once.
             //
-            // A layer's step angle along a row is rowStart + 1000 * (x + 1).
-            // Its sine is sin(rowStart) cos(1000 (x + 1)) + cos(rowStart)
-            // sin(1000 (x + 1)): two sines per row and a column table shared
-            // by all layers, instead of a sine per pixel and layer.
+            // A layer's step angle along a row is rowStart + x * 65536 / 16:
+            // one period round the lamp, so the modulation closes at the
+            // joint. Its sine is sin(rowStart) cos(b) + cos(rowStart) sin(b):
+            // two sines per row and a column table shared by all layers,
+            // instead of a sine per pixel and layer.
+            const uint8_t cw = f.width() < kMaxW ? f.width() : kMaxW;
             Trig cols[kMaxW];
-            for (uint8_t x = 0; x < f.width() && x < kMaxW; ++x)
+            for (uint8_t x = 0; x < cw; ++x)
             {
-                const auto b = uint16_t((x + 1) * 1000);
+                const auto b = uint16_t(x * (65536 / kMaxW));
                 cols[x] = {core::isin16(b), core::icos16(b)};
             }
             for (uint8_t y = 0; y < f.height(); ++y)
             {
-                for (Layer& l : layers) l.startRow(y);
-                for (uint8_t x = 0; x < f.width() && x < kMaxW; ++x)
+                for (Layer& l : layers) l.startRow(y, cols, cw);
+                for (uint8_t x = 0; x < cw; ++x)
                 {
                     CRGB c(2, 6, 10);
                     for (Layer& l : layers)
                     {
-                        const CRGB a = l.next(cols[x]);
+                        const CRGB a = l.next(x);
                         c.r = qadd8(c.r, a.r);
                         c.g = qadd8(c.g, a.g);
                         c.b = qadd8(c.b, a.b);
@@ -157,7 +162,8 @@ namespace
                     // water is too dark for foam anyway, which is most of it.
                     if (light > base)
                     {
-                        const int threshold = base + scale8(core::isin8(uint8_t(wave + x * 7 + y * 13)), 20);
+                        // x * 16: one ripple of the threshold round the lamp.
+                        const int threshold = base + scale8(core::isin8(uint8_t(wave + x * 16 + y * 13)), 20);
                         if (light > threshold)
                         {
                             const auto o = uint8_t(light - threshold > 255 ? 255 : light - threshold);
@@ -185,7 +191,9 @@ namespace
         // Pacifica's pacifica_one_layer, a pixel at a time. The colour index
         // accumulates a sine-modulated step along the row - that running sum is
         // what bunches the bright index values into wave lines - and each row
-        // starts a little further along, which tilts the lines.
+        // starts a little further along, which tilts the lines. The steps of
+        // a row are scaled so they add up to one turn of the index (65536):
+        // the row then ends where it began, and the lamp shows no joint.
         static constexpr uint8_t kMaxW = MATRIX_WIDTH;
 
         struct Trig
@@ -201,7 +209,8 @@ namespace
             CRGB pal[16];
             uint16_t ciStart, ioff, rowCi, rowAngle, half;
             uint16_t ci;
-            int16_t rowSin, rowCos;
+            uint32_t k; // Q16 scale that makes the row's steps one turn
+            uint16_t inc[kMaxW];
 
             void init(const TProgmemRGBPalette16& p, uint16_t ciStart_, uint16_t waveScale, uint8_t bri,
                       uint16_t ioff_, uint16_t rowCi_, uint16_t rowAngle_)
@@ -220,19 +229,28 @@ namespace
                 half = uint16_t((waveScale / 2) + 20);
             }
 
-            void startRow(uint8_t y)
+            void startRow(uint8_t y, const Trig* cols, uint8_t w)
             {
                 ci = uint16_t(ciStart + y * rowCi);
                 const auto angle = uint16_t(ioff + y * rowAngle * 4);
-                rowSin = core::isin16(angle);
-                rowCos = core::icos16(angle);
+                const int32_t rowSin = core::isin16(angle);
+                const int32_t rowCos = core::icos16(angle);
+                uint32_t sum = 0;
+                for (uint8_t x = 0; x < w; ++x)
+                {
+                    const int32_t sine = (rowSin * cols[x].cos + rowCos * cols[x].sin) >> 15;
+                    const auto s16 = uint16_t(sine + 32768);
+                    inc[x] = uint16_t(((scale16(s16, half) + half) * 3) >> 1);
+                    sum += inc[x];
+                }
+                // A step is at least 1.5 * half (> 1000), so sum is never 0;
+                // inc * k stays below 2^31 (inc <= 3 * half, k <= 2^32 / sum).
+                k = 0xFFFFFFFFu / sum;
             }
 
-            CRGB next(const Trig& col)
+            CRGB next(uint8_t x)
             {
-                const int32_t sine = (int32_t(rowSin) * col.cos + int32_t(rowCos) * col.sin) >> 15;
-                const auto s16 = uint16_t(sine + 32768);
-                ci += uint16_t(((scale16(s16, half) + half) * 3) >> 1);
+                ci += uint16_t((inc[x] * k) >> 16);
                 // At most 239: hi stays below 15, so the blend never wraps
                 // to entry 0 the way a full-range palette index would.
                 const auto idx = uint8_t(scale16(uint16_t(core::isin16(ci) + 32768), 240));
