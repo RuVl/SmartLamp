@@ -1,14 +1,17 @@
-// Planet: a 14-pixel globe turning against the stars. Continents and oceans
-// from 3D noise on the rotating surface, ice caps, clouds that drift faster
-// than the ground, a soft terminator, city lights on the night side and a
-// thin atmosphere on the rim. Also Mars, a gas giant with a red storm, the
-// Moon and a lava world.
+// Planet: the lamp is a globe turning in the sun. Continents and oceans from
+// 3D noise on the rotating surface, ice caps, clouds that drift faster than
+// the ground, a soft terminator and city lights on the night side. Also
+// Mars, a gas giant with a red storm, the Moon and a lava world.
 //
-// Each disc pixel has a unit surface normal in a flash table. Rotating the
-// normal into the planet's own frame gives the point of the surface under
-// that pixel; sampling 3D noise there has no seam and no pole pinch, which a
-// texture wrapped around the sphere would have. Lighting uses the normal
-// before the rotation, so the terminator stays put while the ground turns.
+// The lamp is a tube, so the planet is not a disc on its front: the tube is
+// the planet, wrapped round it like Archimedes' cylinder round a sphere.
+// Column x is a longitude (16 columns = the whole way round), the height is
+// the sine of the latitude (the equal-area projection: the poles are the top
+// and the bottom rows). Each pixel is a point on the unit sphere; turning it
+// into the planet's own frame and sampling 3D noise there has no seam at the
+// joint and no pole pinch. The sun stays put in the lamp's frame, so one
+// side of the lamp is day and the other night, with the cities lit; «Фаза»
+// is how much of the day side faces the front.
 //
 // Own implementation.
 
@@ -17,60 +20,15 @@
 #include "core/Curve.h"
 #include "core/Flash.h"
 #include "core/Osc.h"
-#include "core/Polar.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
 
 namespace
 {
-    constexpr uint8_t kSize = 16;
-    static_assert(MATRIX_WIDTH == kSize && MATRIX_HEIGHT == kSize, "the sphere table is drawn for a 16x16 matrix");
-    // Globe radius 7 px, in polar-table units (16 per pixel).
-    constexpr uint8_t kRadius = 7 * core::kPolarRadiusPerPixel;
-
-    // Unit normals (x, y, z in -127..127, z towards the viewer) of every
-    // pixel of the 16x16 matrix seen as a sphere of radius 7 about its
-    // centre. Pixels off the globe get the normal of the rim (z = 0).
-    struct SphereTable
-    {
-        int8_t n[kSize * kSize][3];
-    };
-
-    constexpr SphereTable makeSphere()
-    {
-        SphereTable t{};
-        for (uint8_t y = 0; y < kSize; ++y)
-            for (uint8_t x = 0; x < kSize; ++x)
-            {
-                // Offsets in half pixels from the centre (7.5, 7.5); radius 14.
-                const int32_t dx = 2 * x - (kSize - 1);
-                const int32_t dy = 2 * y - (kSize - 1);
-                int32_t nx = dx * 127 / 14;
-                int32_t ny = dy * 127 / 14;
-                int32_t r2 = nx * nx + ny * ny;
-                if (r2 > 127 * 127)
-                {
-                    // Off the globe: pull back onto the rim.
-                    const int32_t r = core::isqrt32(uint32_t(r2));
-                    nx = nx * 127 / r;
-                    ny = ny * 127 / r;
-                    r2 = nx * nx + ny * ny;
-                    if (r2 > 127 * 127) r2 = 127 * 127;
-                }
-                const auto i = uint16_t(y * kSize + x);
-                t.n[i][0] = int8_t(nx);
-                t.n[i][1] = int8_t(ny);
-                t.n[i][2] = int8_t(core::isqrt32(uint32_t(127 * 127 - r2)));
-            }
-        return t;
-    }
-
-    alignas(4) const SphereTable kSphere CORE_PROGMEM = makeSphere();
-
-    int8_t normal(uint16_t i, uint8_t axis)
-    {
-        return int8_t(CORE_READ_BYTE(&kSphere.n[i][axis]));
-    }
+    constexpr uint8_t kCols = MATRIX_WIDTH;
+    constexpr uint8_t kRows = MATRIX_HEIGHT;
+    static_assert(65536 % kCols == 0, "a column must be a whole share of a turn");
+    constexpr uint16_t kColTurn = 65536 / kCols;
 
     enum World : uint8_t
     {
@@ -80,15 +38,6 @@ namespace
         kMoon,
         kLava,
     };
-
-    // The spin axis leans 23 degrees to the side, x127.
-    constexpr int32_t kTiltCos = 117;
-    constexpr int32_t kTiltSin = 50;
-
-    // Background stars: the corners are the only sky the globe leaves.
-    constexpr uint8_t kStarCount = 10;
-    alignas(4) const uint8_t kStars[kStarCount][2] CORE_PROGMEM = {
-        {0, 0}, {1, 14}, {14, 1}, {15, 13}, {2, 1}, {13, 15}, {0, 3}, {15, 0}, {3, 15}, {12, 0}};
 
     struct Planet final : core::Effect
     {
@@ -128,63 +77,71 @@ namespace
             const auto morph = uint16_t(morph_ >> 8);
             twinkle_.advance(dtMs, 700);
 
-            // Sun angle from the viewer: 155 degrees (a thin crescent) at 1,
-            // 0 (full) at 100.
+            // The sun's longitude from the front: 155 degrees (the front is
+            // night but for a sliver of dusk at the sides) at 1, 0 (the
+            // front is noon) at 100.
             sun_ += (float(hand.y()) - sun_) * (float(dtMs) / 250.0f > 1.0f ? 1.0f : float(dtMs) / 250.0f);
             int32_t sunDeg = 155 - (int32_t(phase) - 1) * 155 / 99 - int32_t(sun_ * 0.9f);
             if (sunDeg < 0) sunDeg = 0;
             if (sunDeg > 170) sunDeg = 170;
             const auto beta = uint16_t(sunDeg * 65536 / 360);
-            const int32_t sx = core::isin16(beta) >> 8; // light comes from the right
-            const int32_t sz = core::icos16(beta) >> 8;
 
-            const int32_t cT = core::icos16(theta);
-            const int32_t sT = core::isin16(theta);
-            const int32_t cC = core::icos16(thetaC);
-            const int32_t sC = core::isin16(thetaC);
             const auto w = uint8_t(world);
             const auto seaLevel = uint8_t(60 + (int32_t(sea) - 1) * 140 / 99);
             const bool lights = cities.on();
             // 3D noise is the expensive part (a thousand cycles a call, two
-            // or three per pixel), so the globe is repainted in a
-            // checkerboard: half its pixels one frame, half the next. The
-            // surface moves well under a pixel a frame, and the eye cannot
-            // tell. A new world or the first frame is painted whole.
+            // or three per pixel), and the whole lamp is planet: each pixel
+            // is repainted every third frame, a third of them a frame. The
+            // ground moves well under a pixel in three frames, and the eye
+            // cannot tell. A new world or the first frame is painted whole.
             if (w != shown_) fresh_ = true;
             shown_ = w;
-            parity_ ^= 1;
+            third_ = uint8_t(third_ == 2 ? 0 : third_ + 1);
 
-            for (uint8_t y = 0; y < kSize; ++y)
-                for (uint8_t x = 0; x < kSize; ++x)
+            // Per column: the longitude on the planet (ground and clouds)
+            // and the light, as Q15 sine and cosine.
+            //
+            // The ground's are a third of the true values. The equator is
+            // pi times the height of the sphere, but on the lamp both are 16
+            // pixels: a true sphere would come out three times narrower than
+            // tall, continents as vertical stripes. Sampling the surface
+            // with x and z shrunk by three (y as it is) makes a pixel the same
+            // stretch of ground across as up, so the noise scales below were
+            // set for the lamp, and the noise field is still continuous all
+            // the way round. Lighting uses the true normal.
+            int16_t gS[kCols], gC[kCols], cS[kCols], cC[kCols], sunC[kCols];
+            for (uint8_t x = 0; x < kCols; ++x)
+            {
+                // 0 is the front of the lamp, the middle of the 16 columns.
+                const auto a = uint16_t(x * kColTurn + kColTurn / 2 + 32768);
+                gS[x] = int16_t(core::isin16(uint16_t(a - theta)) / 3);
+                gC[x] = int16_t(core::icos16(uint16_t(a - theta)) / 3);
+                cS[x] = int16_t(core::isin16(uint16_t(a - thetaC)) / 3);
+                cC[x] = int16_t(core::icos16(uint16_t(a - thetaC)) / 3);
+                sunC[x] = core::icos16(uint16_t(a - beta));
+            }
+
+            for (uint8_t y = 0; y < kRows; ++y)
+            {
+                // Height on the sphere, -127..127 (row centres, so the poles
+                // themselves are never sampled), and the radius of that
+                // latitude's circle.
+                const int32_t y1 = (int32_t(2 * y) - (kRows - 1)) * 127 / kRows;
+                const auto ring = int32_t(core::isqrt32(uint32_t(127 * 127 - y1 * y1)));
+                // This frame's third: every third pixel along the row, offset by
+                // row and frame, so the three thirds tile the lamp diagonally.
+                const uint8_t first = fresh_ ? 0 : uint8_t((3 - (y + third_) % 3) % 3);
+                const uint8_t stride = fresh_ ? 1 : 3;
+                for (uint8_t x = first; x < kCols; x = uint8_t(x + stride))
                 {
-                    const uint8_t r = core::polarRadius(x, y);
-                    CRGB& px = f.at(x, y);
-                    // Coverage of the pixel by the globe: a one-pixel soft
-                    // edge, so the round outline does not stair-step.
-                    const int16_t edge = int16_t(kRadius + 8) - r;
-                    if (edge <= 0)
-                    {
-                        px = sky(x, y);
-                        continue;
-                    }
-                    if (!fresh_ && ((x + y + parity_) & 1)) continue;
-                    const uint8_t alpha = edge >= 16 ? 255 : uint8_t(edge * 16);
-
-                    const auto i = uint16_t(y * kSize + x);
-                    const int32_t nx = normal(i, 0);
-                    const int32_t ny = normal(i, 1);
-                    const int32_t nz = normal(i, 2);
-
-                    // Into the planet's frame: undo the tilt, then the spin.
-                    const int32_t x1 = (nx * kTiltCos + ny * kTiltSin) >> 7;
-                    const int32_t y1 = (ny * kTiltCos - nx * kTiltSin) >> 7;
-                    const int32_t x2 = (x1 * cT - nz * sT) >> 15;
-                    const int32_t z2 = (x1 * sT + nz * cT) >> 15;
+                    const auto i = uint16_t(y * kCols + x);
+                    const int32_t x2 = (ring * gS[x]) >> 15;
+                    const int32_t z2 = (ring * gC[x]) >> 15;
 
                     // Lambert with a soft terminator: full light from a
                     // third of the way round, a little light wrapping past
                     // the edge so the boundary is a gradient, not a line.
-                    const int32_t l = (nx * sx + nz * sz) >> 7; // -127..127
+                    const int32_t l = (ring * sunC[x]) >> 15; // -127..127
                     const int32_t day = l < -24 ? 0 : (l > 56 ? 255 : (l + 24) * 255 / 80);
 
                     CRGB c;
@@ -199,8 +156,8 @@ namespace
                         {
                             bool land = false;
                             c = earth(x2, y1, z2, seaLevel, land);
-                            const int32_t x3 = (x1 * cC - nz * sC) >> 15;
-                            const int32_t z3 = (x1 * sC + nz * cC) >> 15;
+                            const int32_t x3 = (ring * cS[x]) >> 15;
+                            const int32_t z3 = (ring * cC[x]) >> 15;
                             // Clouds: stretched along the latitude, drifting
                             // and slowly changing shape.
                             const uint8_t cl = inoise8(uint16_t(x3 * 4 + 40000), uint16_t(y1 * 8 + 9000),
@@ -227,57 +184,15 @@ namespace
                             break;
                         }
                     }
-                    // A trace of earthshine keeps the night side's disc in view.
+                    // A trace of earthshine keeps the night side in view.
                     if (!emissive) c.nscale8(uint8_t(day < 14 ? 14 : day));
-
-                    // Atmosphere: a thin glow on the lit part of the rim.
-                    if (r > kRadius - 12)
-                    {
-                        const CRGB air = atmosphere(w);
-                        // x12.75 = 255 over the 20 units of the rim.
-                        const int32_t rim32 = ((r - (kRadius - 12)) * 51) >> 2;
-                        const auto rim = uint8_t(rim32 > 255 ? 255 : rim32);
-                        const uint8_t lit = w == kLava ? 160 : uint8_t(day);
-                        c += air.scale8(scale8(rim, lit));
-                    }
-                    if (alpha < 255)
-                    {
-                        CRGB bg = sky(x, y);
-                        px = blend(bg, c, alpha);
-                    }
-                    else
-                    {
-                        px = c;
-                    }
+                    f.at(x, y) = c;
                 }
+            }
             fresh_ = false;
         }
 
     private:
-        [[nodiscard]] CRGB sky(uint8_t x, uint8_t y) const
-        {
-            for (uint8_t s = 0; s < kStarCount; ++s)
-                if (CORE_READ_BYTE(&kStars[s][0]) == x && CORE_READ_BYTE(&kStars[s][1]) == y)
-                {
-                    // Each star its own slow twinkle.
-                    const uint8_t b = core::osc8(uint16_t(twinkle_.get() * (s % 3 + 1) + s * 9000), 20, 140);
-                    return CRGB(b, b, uint8_t(b + 20 > 255 ? 255 : b + 20));
-                }
-            return CRGB::Black;
-        }
-
-        static CRGB atmosphere(uint8_t w)
-        {
-            switch (w)
-            {
-                case kMars: return CRGB(140, 60, 30);
-                case kGiant: return CRGB(80, 70, 40);
-                case kMoon: return CRGB::Black;
-                case kLava: return CRGB(140, 30, 0);
-                default: return CRGB(40, 100, 255);
-            }
-        }
-
         // Height on the surface point (x, y, z), -127..127 each.
         static uint8_t height(int32_t x, int32_t y, int32_t z, uint16_t seed, int32_t k = 3)
         {
@@ -331,10 +246,11 @@ namespace
             c = blend(c, CRGB(100, 45, 20), scale8(scale8(belt, belt), 170));
             // The great red storm: an oval in the southern hemisphere, on the
             // side that faces the viewer at the start of a turn.
-            // Wider than tall: about 4 x 3 px when it faces the viewer.
+            // Wider than tall: about 5 x 3 px when it faces the viewer (x and
+            // z come in at a third, see render()).
             const int32_t dx = x * 3;
             const int32_t dy = (y + 45) * 5;
-            if (z > 30)
+            if (z > 10)
             {
                 const int32_t d2 = dx * dx + dy * dy;
                 if (d2 < 120 * 120)
@@ -378,7 +294,7 @@ namespace
         core::Phase twinkle_;
         uint32_t morph_ = 0; // noise units x256
         uint8_t shown_ = 0xFF; // the world last painted
-        uint8_t parity_ = 0;
+        uint8_t third_ = 0;
         bool fresh_ = true;
     };
 }
