@@ -14,6 +14,7 @@
 #include <ArduinoJson.h>
 
 #include "app/Lamp.h"
+#include "core/Env.h"
 #include "core/Registry.h"
 
 // Generated from src/sim/index.html by src/sim/page.py (pre-build script).
@@ -101,6 +102,15 @@ std::string HttpServer::stateJson() const
     doc["on"] = lamp.isOn();
     doc["brightness"] = lamp.brightness();
     doc["limit"] = lamp.currentLimit();
+    // The lamp-level text slot and the clock the effects see (core/Env.h).
+    doc["text"] = lamp.text();
+    const core::Clock& clock = core::env().clock;
+    if (clock.valid)
+    {
+        char hms[16];
+        snprintf(hms, sizeof(hms), "%02u:%02u:%02u", clock.hour, clock.minute, clock.second);
+        doc["clock"] = hms;
+    }
 
     JsonArray params = doc["params"].to<JsonArray>();
     lamp.forEachParam([&](core::Param& p)
@@ -111,10 +121,13 @@ std::string HttpServer::stateJson() const
         o["label"] = p.label().ptr();
         o["min"] = p.min();
         o["max"] = p.max();
-        o["value"] = p.get();
-        static const char* const kinds[] = {"slider", "hue", "switch", "select"};
+        // As MQTT reports it: RGB565, hi:lo, x:y unsigned for the packed kinds.
+        o["value"] = p.wire();
+        static const char* const kinds[] = {"slider", "hue", "switch", "select", "color",
+                                            "range", "button", "joystick", "text"};
         o["kind"] = kinds[uint8_t(p.kind())];
         if (!p.options().empty()) o["options"] = p.options().ptr();
+        if (p.kind() == core::Param::Kind::Joystick) o["spring"] = p.spring();
     });
 
     std::string out;
@@ -186,9 +199,17 @@ void HttpServer::handleRequest(int fd, const std::string& request)
     }
     else if (post && path == "/api/param")
     {
+        // "speed=70", "color=#ff8000", "glow=20..80", "wind=30,-50", "splash=1":
+        // the same text MQTT sends, parsed by the Param itself.
         const size_t eq = body.find('=');
         if (eq != std::string::npos)
-            lamp.setParam(body.substr(0, eq).c_str(), int16_t(atoi(body.c_str() + eq + 1)));
+            lamp.setParam(body.substr(0, eq).c_str(), body.c_str() + eq + 1);
+        noContent(fd);
+    }
+    else if (post && path == "/api/text")
+    {
+        // The raw UTF-8 body; the lamp cuts it to the slot on a character boundary.
+        lamp.setText(body.c_str());
         noContent(fd);
     }
     else

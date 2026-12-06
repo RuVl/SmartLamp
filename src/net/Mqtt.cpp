@@ -205,7 +205,12 @@ namespace net::mqtt
                 doc["category"] = fs(core::categoryName(fx->category()));
             }
             JsonObject params = doc["params"].to<JsonObject>();
-            lamp.forEachParam([&](core::Param& p) { params[fs(p.key())] = p.get(); });
+            // Momentary kinds (a button, a spring joystick) and the text marker
+            // have no state to report; the packed kinds go out unsigned.
+            lamp.forEachParam([&](core::Param& p)
+            {
+                if (p.persisted()) params[fs(p.key())] = p.wire();
+            });
             doc["fps"] = lamp.fps();
             doc["rssi"] = WiFi.RSSI();
 
@@ -285,8 +290,10 @@ namespace net::mqtt
             }
             else if (strncmp(cmd, "param/", 6) == 0)
             {
-                if (!lamp.setParam(cmd + 6, int16_t(value.toInt())))
-                    logWarn(String(F("MQTT: неизвестный параметр ")) + (cmd + 6));
+                // A number, "#ff8000", "20..80", "30,-50"; any payload presses a
+                // button. The text slot is not reachable over MQTT (yet).
+                if (!lamp.setParam(cmd + 6, value.c_str()))
+                    logWarn(String(F("MQTT: неизвестный параметр или значение ")) + (cmd + 6) + '=' + value);
             }
             else
             {
