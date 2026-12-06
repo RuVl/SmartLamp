@@ -1,15 +1,19 @@
 // Three double pendulums in three colours hung from one pivot. For a moment
 // they swing as one, in the first one's colour; then they are nudged a hair's
 // breadth apart and chaos pulls them into three separate dances, the other
-// colours peeling out from behind, each lower bob drawing a fading trail. After a while they are lifted back together and released
-// again, in a new set of colours.
+// colours peeling out from behind, each lower bob drawing a fading trail.
+// After a while they are lifted back together and released again, in a new
+// set of colours.
+//
+// The trail is the bob's recent path, kept as points and redrawn every frame,
+// not a fading frame buffer: a fading frame smears the rods and elbows into a
+// dim cloud, while a redrawn path stays one sharp, bright line.
 // Own implementation.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
 #include "core/Draw.h"
-#include "core/FrameOps.h"
 #include "core/Registry.h"
 
 namespace
@@ -17,9 +21,13 @@ namespace
     constexpr uint8_t kMax = 3;
     // g / L in 1/s^2: a small swing takes about two seconds.
     constexpr float kG = 12.0f;
-    // Each rod in pixels: the lower bob reaches 7.2 px from the pivot, so a
-    // pendulum flipping over the top stays on the matrix.
-    constexpr float kRod = 3.6f;
+    // Each rod in pixels: the lower bob reaches 6 px from the pivot, so a
+    // pendulum flipping over the top stays on the matrix and its swing stays
+    // round the front of the lamp, where the pivot hangs.
+    constexpr float kRod = 3.0f;
+    // The trail: up to kTrail points, one every kTrailStepMs - 1.6 s at most.
+    constexpr uint8_t kTrail = 40;
+    constexpr uint8_t kTrailStepMs = 40;
     constexpr uint16_t kLiftMs = 2500;
     // How long the dance goes on once they have split, and at most overall.
     constexpr uint16_t kAfterSplitMs = 25000;
@@ -57,8 +65,15 @@ namespace
         float energy; // what it had at release, kept against integration drift
         float from1, from2; // where a lift started
         core::Q8 x1, y1, x2, y2; // elbow and lower bob this frame
-        core::Q8 px, py; // lower bob a frame ago
     };
+
+    // A trail point, Q4 px (16 = one pixel): the bob never leaves 0..16.
+    struct Spot
+    {
+        uint8_t x, y;
+    };
+
+    uint8_t toQ4(core::Q8 v) { return uint8_t(v < 0 ? 0 : (v >= 256 * 16 ? 255 : v >> 4)); }
 
     // Equal masses, equal rods, both of length 1 in units of L.
     float energyOf(const Arm& a)
@@ -84,9 +99,10 @@ namespace
     struct DoublePendulum final : core::Effect
     {
         PARAM(chaos, "Хаос", 1, 100, 60);
-        PARAM(spread, "Расхождение", 1, 100, 80);
+        // Seconds they swing as one before the nudge that splits them.
+        PARAM(spread, "Вместе, секунд", 1, 30, 7);
         PARAM(count, "Маятники", 1, kMax, kMax);
-        PARAM(trail, "След", 1, 100, 72);
+        PARAM(trail, "След", 1, 100, 60);
 
         void begin(core::Frame& f) override
         {
@@ -103,7 +119,8 @@ namespace
                 a.t2 = target2_;
             }
             settle();
-            fresh_ = true;
+            filled_ = 0;
+            stepMs_ = 0;
         }
 
         // Lift them together and let go. The future "Отпустить" button calls
@@ -121,8 +138,8 @@ namespace
             // which makes the first seconds a graceful swing.
             target1_ = start;
             target2_ = start * 1.1f;
-            // How long they swing as one, then the nudge: 30 s .. 1 s.
-            togetherMs_ = core::sliderMap(spread, 30000, 1000);
+            // How long they swing as one, then the nudge.
+            togetherMs_ = uint16_t(int(spread) * 1000);
             hue_ = uint8_t(hue_ + 40);
             lifting_ = true;
             together_ = true;
@@ -133,11 +150,7 @@ namespace
         void render(core::Frame& f, uint16_t dtMs) override
         {
             const uint8_t n = uint8_t(count);
-            if (int16_t(trail) != trailSeen_)
-            {
-                trailSeen_ = trail;
-                fade_ = uint8_t(core::sliderMap(trailSeen_, 60, 3));
-            }
+            const auto trailLen = uint8_t(core::sliderMap(trail, 3, kTrail));
             // A new start pose, a new timing or a pendulum appearing from
             // stale state: lift them all and start over, so the panel
             // answers at once instead of at the next lift.
@@ -159,39 +172,37 @@ namespace
                 if ((splitAt_ != 0 && clock_ > splitAt_ + kAfterSplitMs) || clock_ > kMaxRunMs) release();
             }
 
-            f.fade(core::dtFade(dtMs, fade_));
+            record(dtMs);
+
+            f.clear();
             const core::Q8 cx = core::q8(7.5);
             const core::Q8 cy = core::q8(7.5);
             // Until they have split they coincide, and three hues drawn on
             // top of each other mix to grey: only the first is drawn, and the
             // others come out from behind it as they part.
             const bool merged = !lifting_ && splitAt_ == 0;
-            for (uint8_t i = 0; i < (merged ? 1 : n); ++i)
+            const uint8_t drawn = merged ? 1 : n;
+            // Trails first, under every rod and bob. Max, not Add: paths
+            // crossing must not burn to white.
+            for (uint8_t i = 0; i < drawn; ++i) drawTrail(f, i, colour(i, n), trailLen);
+            for (uint8_t i = 0; i < drawn; ++i)
             {
-                Arm& a = arms_[i];
+                const Arm& a = arms_[i];
                 const CRGB c = colour(i, n);
-                // Max, not Add: a slow bob redrawn over its own trail must
-                // not burn it to white.
                 CRGB rod = c;
-                rod.nscale8(60);
+                rod.nscale8(90);
                 core::lineWu(f, cx, cy, a.x1, a.y1, rod, core::Blend::Max);
                 core::lineWu(f, a.x1, a.y1, a.x2, a.y2, rod, core::Blend::Max);
-                if (!fresh_) core::lineWu(f, a.px, a.py, a.x2, a.y2, c, core::Blend::Max);
                 CRGB elbow = c;
-                elbow.nscale8(160);
+                elbow.nscale8(170);
                 core::discWu(f, a.x1, a.y1, core::q8(0.5), elbow, core::Blend::Max);
-                core::discWu(f, a.x2, a.y2, core::q8(0.7), c, core::Blend::Max);
-            }
-            // Every bob's last position, drawn or not, so a pendulum that
-            // appears at the split does not streak in from a stale spot.
-            for (Arm& a : arms_)
-            {
-                a.px = a.x2;
-                a.py = a.y2;
+                // The bob a little hotter than its colour, so it leads the trail.
+                CRGB bob = c;
+                bob += CRGB(60, 60, 60);
+                core::discWu(f, a.x2, a.y2, core::q8(0.8), bob, core::Blend::Max);
             }
             // The pivot.
-            core::discWu(f, cx, cy, core::q8(0.5), CRGB(70, 70, 70), core::Blend::Max);
-            fresh_ = false;
+            core::discWu(f, cx, cy, core::q8(0.5), CRGB(90, 90, 90), core::Blend::Max);
         }
 
     private:
@@ -201,6 +212,46 @@ namespace
             int16_t spread;
             uint8_t count;
         };
+
+        // Every bob's position, one point per kTrailStepMs. All of them, drawn
+        // or not, so a pendulum that peels out at the split brings its path.
+        void record(uint16_t dtMs)
+        {
+            stepMs_ = uint16_t(stepMs_ + dtMs);
+            if (filled_ != 0 && stepMs_ < kTrailStepMs) return;
+            // A stall does not owe a burst of points: one, then carry on.
+            stepMs_ = stepMs_ >= 2 * kTrailStepMs || filled_ == 0 ? 0 : uint16_t(stepMs_ - kTrailStepMs);
+            head_ = uint8_t((head_ + 1) % kTrail);
+            for (uint8_t i = 0; i < kMax; ++i) trail_[i][head_] = Spot{toQ4(arms_[i].x2), toQ4(arms_[i].y2)};
+            if (filled_ < kTrail) ++filled_;
+        }
+
+        // Pendulum i's path over its last `len` points, from the bob back,
+        // fading to nothing (half linear, half quadratic: most of it bright,
+        // the tail soft).
+        void drawTrail(const core::Frame& f, uint8_t i, CRGB c, uint8_t len) const
+        {
+            const uint8_t m = len < filled_ ? len : filled_;
+            if (m == 0) return;
+            const Arm& a = arms_[i];
+            core::Q8 x = a.x2;
+            core::Q8 y = a.y2;
+            const uint16_t perPoint = uint16_t(255 * 256 / m);   // one division, not one a point
+            uint8_t idx = head_;
+            for (uint8_t k = 0; k < m; ++k)
+            {
+                const Spot& s = trail_[i][idx];
+                idx = idx == 0 ? kTrail - 1 : uint8_t(idx - 1);
+                const core::Q8 sx = core::Q8(s.x) << 4;
+                const core::Q8 sy = core::Q8(s.y) << 4;
+                const auto t = uint8_t((uint32_t(m - k) * perPoint) >> 8);
+                CRGB seg = c;
+                seg.nscale8_video(uint8_t((t + scale8(t, t)) / 2));
+                core::lineWu(f, sx, sy, x, y, seg, core::Blend::Max);
+                x = sx;
+                y = sy;
+            }
+        }
 
         // Evenly spaced hues, turned on by 40 at every release.
         CRGB colour(uint8_t i, uint8_t n) const
@@ -355,12 +406,13 @@ namespace
         uint16_t splitAt_ = 0;
         uint16_t renorm_ = 0;
         uint16_t togetherMs_ = 0;
-        int16_t trailSeen_ = -1;
-        uint8_t fade_ = 8;
+        uint16_t stepMs_ = 0;
+        Spot trail_[kMax][kTrail] = {};
+        uint8_t head_ = 0;     // newest point in trail_
+        uint8_t filled_ = 0;   // points recorded so far, up to kTrail
         uint8_t hue_ = 0;
         bool lifting_ = false;
         bool together_ = true;
-        bool fresh_ = true;
     };
 }
 
