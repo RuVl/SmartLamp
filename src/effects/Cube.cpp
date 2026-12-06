@@ -1,5 +1,7 @@
-// A wireframe cube tumbling in 3D while it glides around the lamp, bouncing
-// off the edges and changing colour on every bounce. Twelve anti-aliased
+// A wireframe cube tumbling in 3D while it glides around the lamp - round
+// and round it, through the joint as anywhere else, since a tube has no side
+// walls - bouncing off the top and bottom and changing colour on every
+// bounce. Twelve anti-aliased
 // edges, the near ones bright and the far ones dim and shifted in hue, so the
 // depth reads even on 16x16.
 //
@@ -9,6 +11,7 @@
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -65,20 +68,18 @@ namespace
             const int32_t h = 384 + int32_t(uint8_t(size)) * 128;
             project(h, ax, ay, az);
 
-            int32_t minX = INT32_MAX, maxX = INT32_MIN, minY = INT32_MAX, maxY = INT32_MIN;
+            int32_t minY = INT32_MAX, maxY = INT32_MIN;
             for (uint8_t i = 0; i < 8; ++i)
             {
-                minX = px_[i] < minX ? px_[i] : minX;
-                maxX = px_[i] > maxX ? px_[i] : maxX;
                 minY = py_[i] < minY ? py_[i] : minY;
                 maxY = py_[i] > maxY ? py_[i] : maxY;
             }
 
-            cx_ += move(int32_t(dx_) * pace_ / 181, dtMs);
+            // Round the lamp it just goes on; the lines wrap at the joint.
+            cx_ = core::wrapQ8(cx_ + move(int32_t(dx_) * pace_ / 181, dtMs));
             cy_ += move(int32_t(dy_) * pace_ / 181, dtMs);
-            // The extent changes as the cube turns, so the walls are checked
-            // against the projected corners every frame.
-            bounce(cx_, dx_, -minX, core::q8(f.width() - 1) - maxX);
+            // The extent changes as the cube turns, so the top and bottom are
+            // checked against the projected corners every frame.
             bounce(cy_, dy_, -minY, core::q8(f.height() - 1) - maxY);
 
             // The new colour after a bounce blends in over ~0.3 s instead of
@@ -166,8 +167,9 @@ namespace
             return d >= 0 ? (d + r) / 1000 : -((r - d) / 1000);
         }
 
-        // Keeps the centre within [lo, hi], turning back at a wall. When the
-        // cube is wider than the lamp (size 5 at its widest) it just centres.
+        // Keeps the centre within [lo, hi], turning back at the top or the
+        // bottom. When the cube is taller than the lamp (size 5 at its
+        // tallest) it just centres.
         void bounce(int32_t& pos, int16_t& dir, int32_t lo, int32_t hi)
         {
             if (lo > hi)
