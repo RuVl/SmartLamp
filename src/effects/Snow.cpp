@@ -109,6 +109,8 @@ namespace
         // Ground drifts, in quarter pixels. Every column gets its own cap
         // from a smooth random profile (1.5..6 px hills), so heavy snow
         // piles into a landscape instead of filling up to one flat slab.
+        // The profile is whole sine periods round the lamp (x * 16, x * 48),
+        // so the drifts close into a ring with no step at the joint.
         // They start at a third of it so the switch shows something at once,
         // then grow from landed flakes.
         void settle(core::Frame& f)
@@ -116,7 +118,7 @@ namespace
             const uint8_t seed = random8();
             for (uint8_t x = 0; x < f.width() && x < MATRIX_WIDTH; ++x)
             {
-                cap_[x] = uint8_t(6 + (core::isin8(uint8_t(seed + x * 23)) >> 4) + (core::isin8(uint8_t(seed * 3 + x * 61)) >> 6));
+                cap_[x] = uint8_t(6 + (core::isin8(uint8_t(seed + x * 16)) >> 4) + (core::isin8(uint8_t(seed * 3 + x * 48)) >> 6));
                 height_[x] = uint8_t(1 + cap_[x] / 3);
             }
             meltMs_ = 0;
