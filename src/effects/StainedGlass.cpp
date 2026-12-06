@@ -2,11 +2,16 @@
 // seeds drift and bounce, so borders slide and cells swallow each other.
 // "Неон" keeps only the borders, glowing; "Мягкий" melts the cells into soft
 // pools of light around their seeds.
+//
+// The lamp is a cylinder: the seeds drift round it instead of bouncing off
+// the joint, and every distance along x goes the short way round, so a cell
+// that straddles the joint is one piece of glass.
 // Own implementation (Voronoi / Worley distance).
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/Osc.h"
 #include "core/Palettes.h"
@@ -21,6 +26,9 @@ namespace
     // i.e. up to 5.7 px from the seed.
     constexpr uint8_t kCurve = 8;
     constexpr uint8_t kCurveShift = 10;
+
+    // A Q4 x offset the short way round the lamp: -128..128.
+    int16_t dxWrapQ4(int32_t d) { return int16_t(core::dxWrapQ8(d * 16) / 16); }
 
     uint8_t shade(const uint8_t* curve, uint32_t d)
     {
@@ -51,7 +59,7 @@ namespace
             for (uint8_t i = 0; i < kMax; ++i)
             {
                 Seed& s = seeds_[i];
-                s.x = int32_t(random16()) * 15;
+                s.x = int32_t(random16()) * (core::kWrapX ? 16 : 15); // round the lamp: column 16 is column 0
                 s.y = int32_t(random16()) * 15;
                 const uint16_t a = random16();
                 s.vx = int16_t(core::q8Cos(a, 256));
@@ -91,24 +99,35 @@ namespace
                 sx[i] = int16_t(seeds_[i].x >> 12);
                 sy[i] = int16_t(seeds_[i].y >> 12);
             }
+            // x offsets from each seed, the short way round the lamp, and
+            // their squares. The offset only picks the border below: int8,
+            // with +8 px folded to -8 (the same distance).
+            int8_t dx[kMax][kN];
             uint16_t dx2[kMax][kN];
             for (uint8_t i = 0; i < n; ++i)
                 for (uint8_t x = 0; x < kN; ++x)
                 {
-                    const int32_t d = int32_t(x) * 16 - sx[i];
+                    const int16_t d = dxWrapQ4(int32_t(x) * 16 - sx[i]);
+                    dx[i][x] = int8_t(d > 127 ? -128 : d);
                     dx2[i][x] = uint16_t(d * d);
                 }
             // The distance from a pixel to the border of two cells is
             // (d2^2 - d1^2) / (2 |s2 - s1|): exact, so the leading is equally
-            // wide everywhere. 1 / |s2 - s1| per pair, Q16.
+            // wide everywhere. 1 / |s2 - s1| per pair, Q16. Round the lamp a
+            // pair has two borders, one each way: a pixel between them the
+            // long way is bounded by the far one. Both are kept.
             uint16_t inv[kMax][kMax];
+            uint16_t invLong[kMax][kMax];
             for (uint8_t i = 0; i < n; ++i)
                 for (uint8_t j = uint8_t(i + 1); j < n; ++j)
                 {
-                    const int32_t gx = sx[j] - sx[i];
+                    const int32_t gx = dxWrapQ4(sx[j] - sx[i]);
                     const int32_t gy = sy[j] - sy[i];
+                    const int32_t gl = int32_t(kN) * 16 - (gx < 0 ? -gx : gx);
                     const uint32_t gap = core::isqrt32(uint32_t(gx * gx + gy * gy)); // Q4
+                    const uint32_t gapLong = core::isqrt32(uint32_t(gl * gl + gy * gy));
                     inv[i][j] = inv[j][i] = uint16_t(gap == 0 ? 0 : 65535u / gap);
+                    invLong[i][j] = invLong[j][i] = uint16_t(65535u / gapLong);
                 }
             // Brightness against squared distance to the own seed, as a few
             // points of a curve in r: linear in r is what looked right, and
@@ -152,7 +171,11 @@ namespace
                     // Q8 px. Past 2^16 the border is several pixels away
                     // (gap <= 340), which every mode treats as "far".
                     const uint32_t diff = d2 - d1;
-                    const uint32_t e = diff >= 65536 ? 2047 : (diff * inv[o1][o2]) >> 13;
+                    // The two seeds seen from this pixel lie further apart
+                    // than half the lamp: they meet at the far border.
+                    const int32_t gx = int32_t(dx[o1][x]) - dx[o2][x];
+                    const bool far = core::kWrapX && (gx > int32_t(kN) * 8 || gx < -int32_t(kN) * 8);
+                    const uint32_t e = diff >= 65536 ? 2047 : (diff * (far ? invLong : inv)[o1][o2]) >> 13;
                     const auto edge = core::Q8(e > 2047 ? 2047 : e);
 
                     if (m == 1)
@@ -211,7 +234,10 @@ namespace
                 Seed& s = seeds_[i];
                 s.x += int32_t(s.vx) * pxPerS_ * dt / 1000;
                 s.y += int32_t(s.vy) * pxPerS_ * dt / 1000;
-                if (s.x < kLo || s.x > kHi)
+                // Round the lamp in x (Q16 is Q8 << 8); only the top and
+                // the bottom are walls.
+                if (core::kWrapX) s.x = core::wrapQ8(s.x >> 8) << 8 | (s.x & 0xFF);
+                else if (s.x < kLo || s.x > kHi)
                 {
                     s.vx = int16_t(-s.vx);
                     s.x = s.x < kLo ? kLo : kHi;
