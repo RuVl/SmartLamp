@@ -183,6 +183,7 @@ namespace
         int8_t capTop;     // frame row of the capitals' top row, so placed
         uint8_t lift;      // how far a wave or a hop may move a letter, in px x 4
         uint8_t fireDrop;  // rows the text sinks in Огонь, to leave the flames room
+        bool thin;         // drawn with the bold strokes undone (Крупный)
     };
 
     // Обычный 6x10, Мелкий 5x8, Крупный 7x13 bold, Высокий 5x8 stretched x2.
@@ -201,7 +202,7 @@ namespace
         const uint8_t* r = kFaces[i];
         const core::Font* font = i == 2 ? &core::kFont7x13B : (i == 0 ? &core::kFont6x10 : &core::kFont5x8);
         return {font, CORE_READ_BYTE(r), int8_t(CORE_READ_BYTE(r + 1)), int8_t(CORE_READ_BYTE(r + 2)),
-                CORE_READ_BYTE(r + 3), CORE_READ_BYTE(r + 4)};
+                CORE_READ_BYTE(r + 3), CORE_READ_BYTE(r + 4), i == 2};
     }
 
     struct RunningText final : core::Effect
@@ -235,9 +236,11 @@ namespace
             const Face& face = face_;
             const uint16_t width = core::textWidth(*face.font, buf);
 
-            // 3 px/s at 1 (a word every few seconds), 36 at 100: the fastest a
-            // 16-pixel window can still be read at.
-            const float pxPerS = core::sliderMapF(speed, 3.0f, 36.0f);
+            // 2.5 px/s at 1 (a word every few seconds), 18 at 100 (about three
+            // letters a second): a viewer reads through the ~8 columns that
+            // face them, and faster than that a letter is in front for a
+            // blink.
+            const float pxPerS = core::sliderMapF(speed, 2.5f, 18.0f);
             // In 1/65536 px, the fraction carried over, so slow speeds are exact.
             carry_ += uint32_t(pxPerS * 65536.0f * float(dtMs) / 1000.0f);
             pos_ += carry_ >> 8;
@@ -302,7 +305,12 @@ namespace
             }
             for (uint8_t col = 0; col < w; ++col)
             {
-                const uint16_t bits = core::glyphColumn(fnt, g, col);
+                uint16_t bits = core::glyphColumn(fnt, g, col);
+                // The bold 7x13 is the regular one with every stroke doubled
+                // rightwards; on 16 LEDs that fills the counters in and the
+                // letters become blocks. A pixel whose right neighbour is lit
+                // undoes the doubling: the thin 7x13 back.
+                if (face_.thin) bits &= col + 1 < w ? core::glyphColumn(fnt, g, uint8_t(col + 1)) : 0;
                 if (bits == 0) continue;
                 const Q8 cx = x + core::q8(col);
                 Q8 lift = hop;
