@@ -1,18 +1,22 @@
-// Analog clock: a round dial with anti-aliased hands.
+// Analog clock: a dial with anti-aliased hands, facing the front.
+//
+// The lamp is a tube: a dial as wide as the matrix would put 3 and 9 o'clock
+// side by side at the back, and 3:45 would look like 9:15. So the whole face
+// is squashed sideways by half into a tall oval over columns 4..11, the part
+// a viewer sees; the back of the lamp stays dark.
 //
 // Hands are Wu lines from the centre, so they turn smoothly through every
 // angle instead of jumping between the few staircase shapes a 16x16 grid
 // allows; the hour hand is two lines side by side, a touch heavier. The
-// seconds run as a dot with a short tail around the 60-pixel border - one
-// pixel per second. Until the lamp knows the time the hands turn slowly
-// together, as when a clock is being set.
+// seconds run as a dot with a short tail round the rim of the oval. Until the
+// lamp knows the time the hands turn slowly together, as when a clock is
+// being set.
 
 #include <FastLED.h>
 
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Osc.h"
-#include "core/Polar.h"
 #include "core/Registry.h"
 
 namespace
@@ -21,16 +25,10 @@ namespace
 
     constexpr Q8 kCentre = core::q8(7.5);
 
-    // TODO(helpers): Perimeter60, shared with Часы and Таймер.
-    void perimeter60(uint8_t i, uint8_t& x, uint8_t& y)
-    {
-        i %= 60;
-        if (i < 8) { x = uint8_t(8 + i); y = 15; return; }
-        if (i < 23) { x = 15; y = uint8_t(14 - (i - 8)); return; }
-        if (i < 38) { x = uint8_t(14 - (i - 23)); y = 0; return; }
-        if (i < 53) { x = 0; y = uint8_t(1 + (i - 38)); return; }
-        x = uint8_t(1 + (i - 53)); y = 15;
-    }
+    // A point of the dial at `angle` (clockwise from twelve) and radius r:
+    // x is halved, which turns the round dial into the front-facing oval.
+    Q8 dialX(uint16_t angle, Q8 r) { return kCentre + core::q8Sin(angle, r) / 2; }
+    Q8 dialY(uint16_t angle, Q8 r) { return kCentre + core::q8Cos(angle, r); }
 
     struct AnalogClock final : core::Effect
     {
@@ -85,11 +83,18 @@ namespace
         // A hand from the centre along `angle`, shifted sideways by `side`.
         static void hand(const core::Frame& f, uint16_t angle, Q8 length, CRGB c, Q8 side)
         {
-            const Q8 dx = core::q8Sin(angle, length);
-            const Q8 dy = core::q8Cos(angle, length);
-            // Perpendicular offset for the doubled hour hand.
-            const Q8 ox = core::q8Cos(angle, side);
-            const Q8 oy = -core::q8Sin(angle, side);
+            const Q8 dx = dialX(angle, length) - kCentre;
+            const Q8 dy = dialY(angle, length) - kCentre;
+            // Perpendicular to the hand as drawn (after the squash), so the
+            // doubled hour hand is equally heavy at every angle.
+            Q8 ox = 0;
+            Q8 oy = 0;
+            const auto len = int32_t(core::hypot32(dx, dy));
+            if (side != 0 && len > 0)
+            {
+                ox = Q8(int64_t(dy) * side / len);
+                oy = Q8(-int64_t(dx) * side / len);
+            }
             core::lineWu(f, kCentre + ox, kCentre + oy, kCentre + ox + dx, kCentre + oy + dy, c,
                          core::Blend::Add);
         }
@@ -102,44 +107,38 @@ namespace
             for (uint8_t y = 0; y < f.height(); ++y)
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const uint8_t r = core::polarRadius(x, y);   // 16 per px
+                    // Radius on the round dial, 16 per px: x counts double.
+                    const int32_t dx = (int32_t(x) * 2 - 15) * 16;
+                    const int32_t dy = (int32_t(y) * 2 - 15) * 8;
+                    const uint32_t r = core::hypot32(dx, dy);
                     if (r > 124) continue;                        // outside the dial
-                    const uint8_t glow = uint8_t(2 + r / 18);
+                    const auto glow = uint8_t(2 + r / 18);
                     f.at(x, y) = CRGB(tint).nscale8_video(glow);
                 }
             for (uint8_t i = 0; i < 12; ++i)
             {
                 const auto a = uint16_t(i * 65536u / 12);
-                const Q8 x = kCentre + core::q8Sin(a, core::q8(6.7));
-                const Q8 y = kCentre + core::q8Cos(a, core::q8(6.7));
                 const uint8_t bri = i % 3 == 0 ? 230 : 90;
-                core::pointWu(f, x, y, blend(CRGB::White, hc, 90).nscale8_video(bri), core::Blend::Max);
+                core::pointWu(f, dialX(a, core::q8(6.6)), dialY(a, core::q8(6.6)),
+                              blend(CRGB::White, hc, 90).nscale8_video(bri), core::Blend::Max);
             }
         }
 
-        // The second as a dot with a short tail round the border.
+        // The second as a dot with a short fading tail round the rim. The rim
+        // is a little wider than the oval so the dot clears the 3 and 9 marks.
         static void secondsDot(const core::Frame& f, const core::Clock& c, CRGB mc)
         {
-            const Q8 pos = Q8(c.second) * 256 + Q8(uint32_t(c.ms) * 256 / 1000);
-            constexpr int16_t kTail = 4;
-            const int16_t head = int16_t(core::q8Floor(pos));
+            const uint32_t msOfMinute = uint32_t(c.second) * 1000 + c.ms;
+            const auto head = uint16_t(uint64_t(msOfMinute) * 65536 / 60000);
             const CRGB tint = blend(mc, CRGB::White, 100);
-            for (int16_t i = int16_t(head - kTail); i <= head + 1; ++i)
+            constexpr uint8_t kTail = 4;
+            constexpr uint16_t kStep = 65536 / 120;   // half a second apart
+            for (uint8_t i = 0; i <= kTail; ++i)
             {
-                const Q8 d = pos - core::q8(i);
-                uint16_t bri;
-                if (d < 0)
-                    bri = uint16_t(256 + d);
-                else
-                {
-                    const int32_t t = core::q8(kTail) - d;
-                    if (t <= 0) continue;
-                    const uint32_t u = uint32_t(t) * 256 / uint32_t(core::q8(kTail));
-                    bri = uint16_t((u * u) >> 8);
-                }
-                uint8_t x, y;
-                perimeter60(uint8_t((i + 120) % 60), x, y);
-                core::plot(f, x, y, CRGB(tint).nscale8_video(uint8_t(bri > 255 ? 255 : bri)), core::Blend::Max);
+                const auto a = uint16_t(head - i * kStep);
+                const auto bri = uint8_t(255 - i * 55);
+                core::pointWu(f, kCentre + core::q8Sin(a, core::q8(4.4)), kCentre + core::q8Cos(a, core::q8(7.5)),
+                              CRGB(tint).nscale8_video(bri), core::Blend::Max);
             }
         }
 
