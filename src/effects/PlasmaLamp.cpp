@@ -99,4 +99,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(PlasmaLamp, "Плазменная лампа", Geometry)
+REGISTER_EFFECT(PlasmaLamp, "Плазменная лампа", Blends)

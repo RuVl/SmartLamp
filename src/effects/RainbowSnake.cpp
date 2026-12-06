@@ -351,4 +351,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(RainbowSnake, "Радужный змей", Patterns)
+REGISTER_EFFECT(RainbowSnake, "Радужный змей", Blends)

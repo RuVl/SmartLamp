@@ -319,4 +319,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Soap, "Мыльные разводы", Patterns)
+REGISTER_EFFECT(Soap, "Мыльные разводы", Blends)

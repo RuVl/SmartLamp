@@ -146,31 +146,105 @@ namespace net::mqtt
         // AsyncMqttClient would drop the config silently; a category is what
         // the web panel shows at a time too. The category select below switches
         // categories, and the config is republished when the category changes.
-        bool publishLight(core::Category category)
+        //
+        // The light config is written by hand, not through a JsonDocument: it is
+        // the largest message the lamp sends (a category's effect names), and a
+        // document would hold every name twice more - copied out of flash into
+        // its pool, then serialised - at the worst moment for the heap. Two
+        // passes over the same text: count, then write into one exact
+        // allocation.
+        uint8_t escapedLength(char c)
         {
-            JsonDocument doc;
-            const String& name = lampName();
-            doc["name"] = name;
-            doc["uniq_id"] = name;
-            addDevice(doc, name);
-            doc["cmd_t"] = F("~/cmd/on");
-            doc["pl_on"] = "1";
-            doc["pl_off"] = "0";
-            doc["stat_t"] = F("~/state");
-            doc["stat_val_tpl"] = F("{{ '1' if value_json.on else '0' }}");
-            doc["bri_cmd_t"] = F("~/cmd/brightness");
-            doc["bri_scl"] = 100;
-            doc["bri_stat_t"] = F("~/state");
-            doc["bri_val_tpl"] = F("{{ value_json.brightness }}");
-            doc["fx_cmd_t"] = F("~/cmd/effect");
-            doc["fx_stat_t"] = F("~/state");
-            doc["fx_val_tpl"] = F("{{ value_json.effect }}");
-            JsonArray list = doc["fx_list"].to<JsonArray>();
+            if (c == '"' || c == '\\') return 2;
+            return uint8_t(c) < 0x20 ? 6 : 1;
+        }
+
+        struct Counter
+        {
+            size_t n = 0;
+            void raw(const __FlashStringHelper* f) { n += strlen_P(reinterpret_cast<PGM_P>(f)); }
+            void raw(char) { ++n; }
+            // A string's characters, escaped, without the quotes.
+            void body(const char* s, bool flash)
+            {
+                for (char c; (c = flash ? char(pgm_read_byte(s)) : *s) != 0; ++s) n += escapedLength(c);
+            }
+        };
+
+        struct Writer
+        {
+            String& out;
+            void raw(const __FlashStringHelper* f) { out += f; }
+            void raw(char c) { out += c; }
+            void body(const char* s, bool flash)
+            {
+                for (char c; (c = flash ? char(pgm_read_byte(s)) : *s) != 0; ++s)
+                {
+                    if (escapedLength(c) == 6)
+                    {
+                        char esc[7];
+                        snprintf(esc, sizeof(esc), "\\u%04x", uint8_t(c));
+                        out += esc;
+                        continue;
+                    }
+                    if (escapedLength(c) == 2) out += '\\';
+                    out += c;
+                }
+            }
+        };
+
+        template <typename Out>
+        void quoted(Out& o, const char* s, bool flash)
+        {
+            o.raw('"');
+            o.body(s, flash);
+            o.raw('"');
+        }
+
+        // The document publishLight() used to build with ArduinoJson, member
+        // for member (docs/mqtt.md); tools/memory_budget.py mirrors it.
+        template <typename Out>
+        void lightConfig(Out& o, const String& name, core::Category category)
+        {
+            const char* n = name.c_str();
+            o.raw(F("{\"name\":"));
+            quoted(o, n, false);
+            o.raw(F(",\"uniq_id\":"));
+            quoted(o, n, false);
+            o.raw(F(",\"~\":\"lamp/"));
+            o.body(n, false);
+            o.raw(F("\",\"avty_t\":\"~/avail\",\"dev\":{\"ids\":["));
+            quoted(o, n, false);
+            o.raw(F("],\"name\":\"SmartLamp "));
+            o.body(n, false);
+            o.raw(F("\",\"mdl\":\"SmartLamp v2\",\"mf\":\"RuVl\"}"
+                    ",\"cmd_t\":\"~/cmd/on\",\"pl_on\":\"1\",\"pl_off\":\"0\",\"stat_t\":\"~/state\""
+                    ",\"stat_val_tpl\":\"{{ '1' if value_json.on else '0' }}\""
+                    ",\"bri_cmd_t\":\"~/cmd/brightness\",\"bri_scl\":100,\"bri_stat_t\":\"~/state\""
+                    ",\"bri_val_tpl\":\"{{ value_json.brightness }}\""
+                    ",\"fx_cmd_t\":\"~/cmd/effect\",\"fx_stat_t\":\"~/state\""
+                    ",\"fx_val_tpl\":\"{{ value_json.effect }}\",\"fx_list\":["));
+            bool first = true;
             for (const core::EffectInfo* e = core::Registry::first(category);
                  e != nullptr && e->category() == category; e = e->next())
-                list.add(fs(e->name()));
+            {
+                if (!first) o.raw(',');
+                first = false;
+                quoted(o, reinterpret_cast<const char*>(fs(e->name())), true);
+            }
+            o.raw(F("]}"));
+        }
 
-            return publish(String(F("homeassistant/light/")) + name + F("/config"), serialize(doc), true);
+        bool publishLight(core::Category category)
+        {
+            const String& name = lampName();
+            Counter count;
+            lightConfig(count, name, category);
+            String payload;
+            if (!payload.reserve(count.n)) return false;
+            Writer w{payload};
+            lightConfig(w, name, category);
+            return publish(String(F("homeassistant/light/")) + name + F("/config"), payload, true);
         }
 
         bool publishCategorySelect()

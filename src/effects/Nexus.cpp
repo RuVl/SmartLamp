@@ -172,4 +172,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Nexus, "Nexus", Patterns)
+REGISTER_EFFECT(Nexus, "Nexus", Particles)

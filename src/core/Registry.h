@@ -42,7 +42,8 @@ namespace core
         Water,      // Вода: ocean, ripples, rain, aquarium, liquids
         Sky,        // Небо: snow, storm, aurora, landscapes, sunrise
         Space,      // Космос: stars, galaxies, planets, comets
-        Patterns,   // Узоры: noise, plasma, waves, kaleidoscopes, glass
+        Patterns,   // Узоры: repeating figures - kaleidoscopes, glass, tiles, formulas
+        Blends,     // Переливы: colour flowing and smearing - noise, soap, ribbons
         Geometry,   // Геометрия: polar shapes, tunnels, spirals, figures
         Particles,  // Частицы: fireworks, confetti, flocks, sparks
         Simulation, // Симуляции: cellular automata, sand, mazes, physics

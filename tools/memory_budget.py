@@ -197,7 +197,8 @@ def effects(root):
 
 
 def light_config(name, fx_names):
-    """Mirror of publishLight() in src/net/Mqtt.cpp: (payload bytes, ArduinoJson slots, copied strings)."""
+    """Mirror of lightConfig() in src/net/Mqtt.cpp: (payload bytes, ArduinoJson slots, copied strings).
+    The slots and strings are what a JsonDocument would cost; publishLight() no longer uses one."""
     import json
     doc = {
         "name": name, "uniq_id": name, "~": "lamp/" + name, "avty_t": "~/avail",
@@ -229,7 +230,9 @@ def mqtt_model(fx, cats):
             continue
         payload, slots, strings = light_config(name, names)
         packet = 1 + 2 + 2 + B(topic) + 2 + payload  # header, remaining length, topic length, topic, packet id
-        heap = -(-slots // AJ_POOL_SLOTS) * AJ_POOL_PAGE + strings + (payload + 1) + 2 * B(topic)
+        # publishLight() writes the JSON by hand into one exact String; the
+        # topic is built as a String too, with one temporary on the way.
+        heap = (payload + 1) + 2 * B(topic)
         if worst is None or packet > worst[1]:
             worst = (display, packet, heap)
     return worst

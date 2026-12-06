@@ -235,4 +235,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Noise, "Шум 3D", Patterns)
+REGISTER_EFFECT(Noise, "Шум 3D", Blends)

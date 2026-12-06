@@ -138,4 +138,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Metaballs, "Метаболз", Patterns)
+REGISTER_EFFECT(Metaballs, "Метаболз", Blends)

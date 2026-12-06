@@ -127,4 +127,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Waves, "Волны", Water)
+REGISTER_EFFECT(Waves, "Волны", Blends)

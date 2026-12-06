@@ -179,4 +179,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(SmokeBalls, "Дымовые шашки", Particles)
+REGISTER_EFFECT(SmokeBalls, "Дымовые шашки", Flame)

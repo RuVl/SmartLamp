@@ -262,4 +262,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Picasso, "Пикассо", Geometry)
+REGISTER_EFFECT(Picasso, "Пикассо", Blends)
