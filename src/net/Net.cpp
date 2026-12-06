@@ -41,6 +41,25 @@ namespace net
             logWarn(String(F("цикл стоял ")) + gap + F(" мс"));
         }
 
+        // Well past the ~2.5 ms an effect is meant to take of the 16.7 ms
+        // frame (docs/writing-effects.md): worth a line, so a slow effect is
+        // found in the log rather than by a sluggish panel. Once per spell:
+        // again only after it drops below half, or for another effect.
+        constexpr uint16_t kSlowRenderUs = 6000;
+        const core::EffectInfo* g_slowEffect = nullptr;
+
+        void watchRenderCost()
+        {
+            app::Lamp& lamp = app::lamp();
+            const app::RenderCost cost = lamp.renderCost();
+            if (!cost.settled()) return;
+            if (cost.avgUs < kSlowRenderUs / 2) g_slowEffect = nullptr;
+            if (cost.avgUs <= kSlowRenderUs || lamp.effect() == g_slowEffect) return;
+            g_slowEffect = lamp.effect();
+            logWarn(String(F("эффект «")) + fs(g_slowEffect->name()) + F("» рисует кадр ") + msText(cost.avgUs) +
+                    F(" мс (макс ") + msText(cost.maxUs) + F(")"));
+        }
+
         void append(const String& prefix, const String& s)
         {
             g_log.print(prefix);
@@ -84,6 +103,15 @@ namespace net
     void logWarn(const String& s) { append(sets::Logger::warn(), s); }
     void logError(const String& s) { append(sets::Logger::error(), s); }
 
+    String msText(uint32_t us)
+    {
+        const uint32_t tenths = (us + 50) / 100;
+        String s(tenths / 10);
+        s += ',';
+        s += char('0' + tenths % 10);
+        return s;
+    }
+
     void begin()
     {
         refreshNames();
@@ -106,6 +134,7 @@ namespace net
         ota::tick();
 
         updateStatus();
+        watchRenderCost();
         memlog::tick(nowMs);
 
         // The panel is not pushed to: its widgets are bound to the database and

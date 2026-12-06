@@ -120,8 +120,16 @@ namespace app
 
         // Keep drawing while fading out, so switching off is a fade, not a cut.
         const bool drawing = litOn_ || transition_ == Transition::FadingOut;
-        if (drawing && effect_ != nullptr) effect_->render(frame, dtMs);
-        else frame.clear();
+        if (drawing && effect_ != nullptr)
+        {
+            const uint32_t startUs = hal::micros();
+            effect_->render(frame, dtMs);
+            noteRenderCost(hal::micros() - startUs);
+        }
+        else
+        {
+            frame.clear();
+        }
 
         uint8_t brightness = litOn_ ? brightnessScaled_.load(std::memory_order_relaxed) : 0;
         applyTransition(dtMs, brightness);
@@ -153,7 +161,33 @@ namespace app
             fps_ = fpsCounter_;
             fpsCounter_ = 0;
             fpsWindowMs_ = nowMs;
+            costMaxPrev_ = costMaxNow_;
+            costMaxNow_ = 0;
         }
+    }
+
+    void Lamp::noteRenderCost(uint32_t us)
+    {
+        const uint16_t sample = uint16_t(us > 0xFFFF ? 0xFFFF : us);
+        // avg += (sample - avg) / 16, in 1/16 us so no precision is lost. A
+        // fresh effect starts from its first frame rather than from zero.
+        const uint8_t frames = costFrames_.load(std::memory_order_relaxed);
+        costAvgQ4_ = frames == 0 ? uint32_t(sample) << 4 : costAvgQ4_ - (costAvgQ4_ >> 4) + sample;
+        if (frames < 255) costFrames_.store(uint8_t(frames + 1), std::memory_order_relaxed);
+        if (sample > costMaxNow_) costMaxNow_ = sample;
+
+        const uint32_t avg = (costAvgQ4_ + 8) >> 4;
+        const uint32_t max = std::max(costMaxNow_, costMaxPrev_);
+        renderCost_.store(avg | (max << 16), std::memory_order_relaxed);
+    }
+
+    void Lamp::resetRenderCost()
+    {
+        costAvgQ4_ = 0;
+        costMaxNow_ = 0;
+        costMaxPrev_ = 0;
+        costFrames_.store(0, std::memory_order_relaxed);
+        renderCost_.store(0, std::memory_order_relaxed);
     }
 
     core::Frame Lamp::frameOf()
@@ -281,6 +315,7 @@ namespace app
         effect_ = nullptr;
 
         info_ = info;
+        resetRenderCost();
         core::Effect* fresh = info->construct(arena_);
         const uint32_t id = info->id();
         for (core::Param* p = fresh->params(); p != nullptr; p = p->next())
