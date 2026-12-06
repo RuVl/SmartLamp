@@ -28,8 +28,9 @@ namespace
     };
 
     // Eight gravity directions, counter-clockwise from +x in steps of 45 degrees,
-    // the same turn as angle16. A switch, not a table: a const table would sit
-    // in DRAM on the ESP8266.
+    // the same turn as angle16. Neither a const table nor a dense switch of
+    // constants (GCC may make that a lookup table): both would sit in DRAM on
+    // the ESP8266. These ranges compile to compares - check `nm` for CSWTCH.
     int8_t dirX(uint8_t d)
     {
         switch (d & 7)
@@ -49,6 +50,8 @@ namespace
         default: return 0;
         }
     }
+
+    constexpr uint8_t kMaxGrains = 230;
 
     struct Sand final : core::Effect
     {
@@ -256,6 +259,9 @@ namespace
                     if (count_ >= target() || !drop(d, grain(nextColour()))) draining_ = true;
                 }
             }
+            // Pours stop short of a solid box (nothing could move) and keep
+            // the grain count well inside its byte.
+            if (pending_ > 0 && count_ >= kMaxGrains) pending_ = 0;
             if (pending_ > 0)
             {
                 if (drop(d, grain(pourColour_))) --pending_;
@@ -303,8 +309,8 @@ namespace
                 // The owner's colour in light and dark strata: brightness and
                 // a touch of white vary with the entry.
                 k = own;
-                k.nscale8_video(uint8_t(110 + ((entry * 7) & 15) * 9));
-                if (entry & 4) k = blend(k, CRGB::White, 48);
+                k.nscale8_video(uint8_t(80 + ((entry * 7) & 15) * 11));
+                if (entry & 4) k = blend(k, CRGB::White, 64);
                 break;
             default: k = ColorFromPalette(kDesert, uint8_t(entry * 16), 255, NOBLEND); break;
             }
