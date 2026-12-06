@@ -16,7 +16,7 @@ namespace
     constexpr uint8_t kH = MATRIX_HEIGHT;
     constexpr uint16_t kCells = uint16_t(kW) * kH;
     constexpr uint8_t kSliders = 4;
-    constexpr uint8_t kLights = 10;
+    constexpr uint8_t kLights = 8;
     constexpr uint8_t kHeavy = 90;   // a drop this heavy starts to run
     constexpr uint8_t kVisible = 20; // below this a drop is just mist
 
@@ -53,7 +53,7 @@ namespace
     struct RainOnGlass final : core::Effect
     {
         PARAM(rain, "Дождь", 1, 100, 40);
-        PARAM(lights, "Огни", 1, 100, 60);
+        PARAM(lights, "Огни", 1, 100, 70);
         PARAM(palette, "Город", core::Select{FSTR("Тёплый;Неон;Синий"), 0});
 
         void begin(core::Frame& f) override
@@ -105,10 +105,30 @@ namespace
             age(dtMs);
             for (auto& s : sliders_) slide(s, dtMs);
             for (auto& l : lights_) drift(l, dtMs);
-            draw(f);
+            // Each light's colour and reciprocal radius once a frame, not
+            // once per pixel it touches: a CHSV conversion and a division
+            // per hit would double the frame time with lights this big.
+            const auto level = uint8_t(115 + ((int(lights) - 1) * 140) / 99); // 0.45..1
+            Lit lit[kLights];
+            for (uint8_t k = 0; k < kLights; ++k)
+            {
+                const Light& l = lights_[k];
+                lit[k].x4 = l.x >> 8;
+                lit[k].y4 = l.y >> 4;
+                lit[k].rr2 = 2 * int32_t(l.r) * l.r;
+                lit[k].inv = (int32_t(8) << 16) / (int32_t(l.r) * l.r);
+                lit[k].col = CHSV(l.hue, l.sat, level);
+            }
+            draw(f, lit);
         }
 
     private:
+        struct Lit
+        {
+            int32_t x4, y4, rr2, inv;
+            CRGB col;
+        };
+
         // ---- the glass --------------------------------------------------
 
         bool cleared(uint16_t i) const { return (clear_[i >> 3] >> (i & 7)) & 1; }
@@ -233,30 +253,35 @@ namespace
             l.hue = uint8_t(base + random8(spread));
             if (k == 1 && random8() < 90) l.hue = uint8_t(random8(115, 140)); // neon also comes in cyan
             l.sat = uint8_t(CORE_READ_BYTE(&kCity[k][2]) - random8(60));
-            l.r = uint8_t(random8(14, 38)); // 0.9..2.4 px
-            l.vx = int8_t(random8() < 128 ? -random8(2, 8) : random8(2, 8));
-            l.x = int32_t(anywhere ? random16(16 * 256) : (l.vx > 0 ? -4 * 256 : 20 * 256)) << 4;
+            l.r = uint8_t(random8(24, 57)); // 1.5..3.5 px: discs, not dots
+            l.vx = int8_t(random8() < 128 ? -int(random8(1, 6)) : random8(1, 6));
+            // A light that drifted off comes back in just outside the edge it
+            // is heading away from, so the pane does not empty out.
+            const int32_t x4 = anywhere ? int32_t(random16(16 * 16)) : (l.vx > 0 ? -int32_t(l.r) : 16 * 16 + l.r);
+            l.x = x4 * 256;
             l.y = int16_t(random16(1 * 256, 14 * 256));
         }
 
         void drift(Light& l, uint16_t dtMs) const
         {
             l.x += (int32_t(l.vx) * dtMs * 256) / 1000; // vx/16 px/s in Q12
-            if (l.x < -5 * 4096 || l.x > 21 * 4096) spawnLight(l, false);
+            const int32_t x4 = l.x >> 8, r = l.r;
+            if (x4 < -r - 16 || x4 > 16 * 16 + r + 16) spawnLight(l, false);
         }
 
         // Light from the out-of-focus city at a point, Q4 coordinates.
-        [[nodiscard]] CRGB bokeh(int32_t x4, int32_t y4, uint8_t level) const
+        [[nodiscard]] static CRGB bokeh(const Lit* lit, int32_t x4, int32_t y4)
         {
             uint16_t r = 0, g = 0, b = 0;
-            for (const auto& l : lights_)
+            for (uint8_t k = 0; k < kLights; ++k)
             {
-                const int32_t dx = x4 - (l.x >> 8), dy = y4 - (l.y >> 4);
-                const int32_t rr = int32_t(l.r) * l.r;
+                const Lit& l = lit[k];
+                const int32_t dx = x4 - l.x4, dy = y4 - l.y4;
                 const int32_t d2 = dx * dx + dy * dy;
-                if (d2 >= 2 * rr) continue;
-                const uint8_t a = CORE_READ_BYTE(&kBokeh[(d2 * 8) / rr]);
-                const CRGB c = CHSV(l.hue, l.sat, scale8(a, level));
+                if (d2 >= l.rr2) continue;
+                const uint8_t a = CORE_READ_BYTE(&kBokeh[(d2 * l.inv) >> 16]);
+                CRGB c = l.col;
+                c.nscale8_video(a);
                 r = uint16_t(r + c.r);
                 g = uint16_t(g + c.g);
                 b = uint16_t(b + c.b);
@@ -264,53 +289,66 @@ namespace
             return CRGB(uint8_t(r > 255 ? 255 : r), uint8_t(g > 255 ? 255 : g), uint8_t(b > 255 ? 255 : b));
         }
 
-        void draw(core::Frame& f) const
+        void draw(core::Frame& f, const Lit* lit) const
         {
-            const auto level = uint8_t(77 + ((int(lights) - 1) * 178) / 99); // 0.3..1
             for (uint8_t y = 0; y < kH; ++y)
                 for (uint8_t x = 0; x < kW; ++x)
                 {
                     const uint16_t i = uint16_t(y * kW + x);
-                    const CRGB behind = bokeh(x * 16, y * 16, level);
-                    CRGB c;
+                    const CRGB behind = bokeh(lit, x * 16, y * 16);
+                    CRGB c = behind;
                     if (cleared(i))
                     {
-                        c = behind; // through a clear trail: full brightness
+                        // Through a clear trail the lights are sharper and
+                        // more saturated than through the fog; where there is
+                        // no light the trail is a dark, cool streak. Either
+                        // way the path reads against the milky fog.
+                        c.r = qadd8(c.r, c.r / 3);
+                        c.g = qadd8(c.g, c.g / 3);
+                        c.b = qadd8(c.b, c.b / 3);
+                        c += CRGB(4, 6, 10);
                     }
                     else
                     {
                         // Fogged glass: the lights dimmed and milky.
-                        c = behind;
-                        c.nscale8_video(120);
-                        c += CRGB(9, 9, 11);
+                        c.nscale8_video(165);
+                        c += CRGB(16, 16, 20);
                     }
                     const uint8_t m = mass_[i];
-                    if (m >= kVisible) c = droplet(c, x, y, m, level);
+                    if (m >= kVisible) c = droplet(lit, c, x, y, m);
                     f.at(x, y) = c;
                 }
-            // Running drops: big, bright lenses, shared between the two rows
-            // they straddle so a sliding drop glides rather than hops.
+            // Running drops: a 1x2 lens - the head, and half of it above -
+            // with a glint, shared between the two rows the head straddles so
+            // a sliding drop glides rather than hops.
             for (const auto& s : sliders_)
             {
                 if (s.y < 0) continue;
                 const auto x = uint8_t(s.x >> 8), y = uint8_t(s.y >> 8);
                 const auto frac = uint8_t(s.y & 0xFF);
                 const uint8_t m = s.mass < 200 ? uint8_t(s.mass + 55) : 255;
-                CRGB& lo = f.at(x, y);
-                lo = blend(lo, droplet(lo, x, y, m, level), uint8_t(255 - frac));
-                if (frac > 0 && y + 1 < kH)
+                for (uint8_t row = 0; row < 3; ++row)
                 {
-                    CRGB& hi = f.at(x, uint8_t(y + 1));
-                    hi = blend(hi, droplet(hi, x, uint8_t(y + 1), m, level), frac);
+                    // Coverage of rows y, y+1, y+2 by a head at y + frac and
+                    // a half-bright tail one pixel above it.
+                    const uint16_t head = row == 0 ? 255 - frac : (row == 1 ? frac : 0);
+                    const uint16_t tail = row == 1 ? (255 - frac) / 2 : (row == 2 ? frac / 2 : 0);
+                    const auto a = uint8_t(head + tail > 255 ? 255 : head + tail);
+                    const auto ry = uint8_t(y + row);
+                    if (a == 0 || ry >= kH) continue;
+                    CRGB& px = f.at(x, ry);
+                    CRGB lens = droplet(lit, px, x, ry, m);
+                    lens += CRGB(70, 70, 80);
+                    px = blend(px, lens, a);
                 }
             }
         }
 
         // A drop is a tiny lens: it shows the lights from a little way off,
         // gathered and brighter, with a glint when it is big.
-        [[nodiscard]] CRGB droplet(CRGB under, uint8_t x, uint8_t y, uint8_t m, uint8_t level) const
+        [[nodiscard]] static CRGB droplet(const Lit* lit, CRGB under, uint8_t x, uint8_t y, uint8_t m)
         {
-            CRGB lens = bokeh(x * 16, y * 16 + 20, level);
+            CRGB lens = bokeh(lit, x * 16, y * 16 + 20);
             lens.r = qadd8(lens.r, lens.r);
             lens.g = qadd8(lens.g, lens.g);
             lens.b = qadd8(lens.b, lens.b);
