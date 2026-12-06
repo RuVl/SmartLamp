@@ -28,14 +28,15 @@ How to read the metrics. They are computed on the frames as rendered (raw
 effect colours, or after PostFX with --brightness), before the display
 transform, frame to frame at --fps. Keep --fps at 60 when comparing numbers:
 motion, still, jumps and strobe depend on it. Values in brackets are what the
-stock effects show.
+effects show - "stock" is the first firmware, before the ranges were tuned.
 
   bright   mean pixel brightness, max(R,G,B)/255, over all pixels and frames.
            [sparse sprites 0.01-0.05, fills 0.6-0.8, full white 1.0]
   lit      mean share of pixels that are visibly on (max channel >= 8).
   motion   mean |change| of every colour channel between consecutive frames,
-           in % of full scale. [calm 0.1-1.5, busy 1.5-6; Fire at speed 100
-           is 9.6, Noise at speed 100 is 21 - the picture is mostly noise]
+           in % of full scale. [calm 0.1-1.5, busy 1.5-6; Fire 0.5 at default
+           and 1.8 at speed 100; stock Fire at speed 100 was 9.6 and stock
+           Noise 21 - the picture was mostly noise]
   still    share of consecutive frame pairs that are identical; (1 - still)
            * fps is how many times a second the picture changes. A slow
            sprite is often still (it can only move a whole LED); a full-frame
@@ -49,8 +50,9 @@ stock effects show.
            averaged over a 3x3 patch, goes up and straight back down (or the
            reverse) by >= 16 levels on consecutive frames. A dot moving up to
            2 LEDs a frame does not count, a patch blinking in place does.
-           [smooth 0, sprites < 0.01, Fire default 0.011 and 0.075 at speed
-           100, Noise default 0.14 and 0.46 at speed 100]. Above ~0.03 look
+           [smooth 0, sprites < 0.01, Fire 0 at default and 0.0003 at speed
+           100; stock Fire was 0.011 and 0.075, stock Noise 0.14 and 0.46 -
+           the machine gun]. Above ~0.03 look
            at the consecutive frames on the sheet; it is marked in colour.
   hues     how many of 12 hue sectors (30 deg each) hold >= 3 % of the lit,
            saturated pixels: 1-2 is a monochrome palette, 10-12 a rainbow.
