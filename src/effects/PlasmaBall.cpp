@@ -1,7 +1,7 @@
 // Plasma globe: a white-violet core, crackling filaments wandering out to the
 // glass, hot pink spots where they touch it, faint gas and a rim. Now and then
 // a "finger" touches the glass and every filament swings over and fuses into
-// one thick white-hot arc.
+// one thick white-hot arc; «Палец» puts the owner's finger there instead.
 //
 // Filaments are polylines from the core to the rim, bent sideways by noise
 // that is zero at both ends, so they stay anchored while they writhe. They
@@ -13,6 +13,8 @@
 
 #include "core/Curve.h"
 #include "core/Draw.h"
+#include "core/Fixed.h"
+#include "core/Flash.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Polar.h"
@@ -20,13 +22,14 @@
 
 namespace
 {
-    constexpr uint8_t kMaxFilaments = 10;
+    // More than 8 on 16x16 is a tangle in which no filament reads.
+    constexpr uint8_t kMaxFilaments = 8;
     constexpr uint8_t kPoints = 7; // per filament, core to glass
     constexpr core::Q8 kC = core::q8(7.5);
     constexpr core::Q8 kInner = core::q8(1.4);
     constexpr core::Q8 kOuter = core::q8(7.0);
     // sin(pi * k / 6): the sideways bend is zero at the core and at the glass.
-    constexpr uint8_t kEnvelope[kPoints] = {0, 128, 222, 255, 222, 128, 0};
+    const uint8_t kEnvelope[kPoints] CORE_PROGMEM = {0, 128, 222, 255, 222, 128, 0};
 
     struct PlasmaBall final : core::Effect
     {
@@ -34,6 +37,7 @@ namespace
         PARAM(nerve, "Нервность", 1, 100, 40);
         PARAM(hue, "Оттенок", core::Hue{200});
         PARAM(touch, "Касание", core::Switch{true});
+        PARAM(finger, "Палец", core::Joystick{core::Joystick::Spring});
 
         void begin(core::Frame& f) override
         {
@@ -56,12 +60,17 @@ namespace
             const bool touching = fingerDown(dtMs);
             steer(n, dtMs, touching);
 
+            // Bend every filament once; both passes below draw the same
+            // points. int16_t Q8 holds +-128 px, the globe is 16.
+            int16_t pts[kMaxFilaments][kPoints][2];
+            for (uint8_t i = 0; i < n; ++i) bend(i, pts[i]);
+
             gas(f);
             // Glow: the filaments drawn dim, then smeared out into the gas.
-            for (uint8_t i = 0; i < n; ++i) drawFilament(f, i, 90, false);
+            for (uint8_t i = 0; i < n; ++i) drawFilament(f, i, pts[i], 90, false);
             core::blur2d(f, 90);
             // The filaments themselves, sharp, on top.
-            for (uint8_t i = 0; i < n; ++i) drawFilament(f, i, 255, true);
+            for (uint8_t i = 0; i < n; ++i) drawFilament(f, i, pts[i], 255, true);
             core_(f, touching);
         }
 
@@ -70,8 +79,9 @@ namespace
         {
             uint16_t theta; // direction from the core, 65536 = full turn
             int16_t omega;  // angular speed, units per 16 ms
-            uint8_t bri;    // fades in after a re-strike
+            uint8_t bri;    // fades in after a re-strike, out before one
             uint8_t seed;   // its own slice of the noise field
+            bool dying;     // going out, to strike again elsewhere
         };
 
         void configure()
@@ -81,10 +91,12 @@ namespace
             if (c == countSeen_ && v == nerveSeen_) return;
             countSeen_ = c;
             nerveSeen_ = v;
-            n_ = uint8_t(3 + ((c - 1) * 7 + 49) / 99);
-            // Noise units x16 per ms: 1 is a slow sway, 100 a nervous crackle
-            // that still moves each bend by under a pixel a frame.
-            wiggleRate_ = uint16_t(core::sliderMapF(v, 0.3f, 4.0f) * 6.0f);
+            n_ = uint8_t(3 + ((c - 1) * (kMaxFilaments - 3) + 49) / 99);
+            // Noise units x4096 per ms: 1 is a slow sway, 100 a nervous
+            // crackle that still moves each bend by under a pixel a frame.
+            // The x4096 keeps the slow end of the slider from rounding to
+            // the same one or two whole steps.
+            wiggleRate_ = uint16_t(core::sliderMapF(v, 0.3f, 4.0f) * 6.0f * 256.0f);
             amp_ = uint16_t(256 + (512 * (v - 1)) / 99); // Q8 px: 1..3
         }
 
@@ -94,27 +106,37 @@ namespace
             fl.omega = 0;
             fl.bri = 0;
             fl.seed = random8();
+            fl.dying = false;
         }
 
-        // The auto finger: every 15-25 s it rests on the glass for 3 s at a
-        // random place. TODO(B9): a Joystick "Палец" replaces this timer.
+        // The finger on the glass. «Палец» pushed off centre puts it where it
+        // points; centred, the auto finger rests on the glass for 3 s every
+        // 15-25 s at a random place, if «Касание» is on.
         bool fingerDown(uint16_t dtMs)
         {
-            if (!touch.on())
+            const int8_t jx = finger.x();
+            const int8_t jy = finger.y();
+            bool down = false;
+            if (int16_t(jx) * jx + int16_t(jy) * jy > 30 * 30)
             {
-                touchClock_ = 0;
-                grip_ = 0;
-                return false;
+                fingerAngle_ = core::angle16(jx, jy);
+                down = true;
+                touchClock_ = 0; // the auto finger waits its full turn after
             }
-            touchClock_ += dtMs;
-            const bool down = touchClock_ >= nextTouch_ && touchClock_ < uint32_t(nextTouch_) + 3000;
-            if (touchClock_ >= nextTouch_ && touchClock_ - dtMs < nextTouch_)
-                fingerAngle_ = random16();
-            if (touchClock_ >= uint32_t(nextTouch_) + 3000)
+            else if (touch.on())
             {
-                touchClock_ = 0;
-                nextTouch_ = uint16_t(15000 + random16(10000));
+                touchClock_ += dtMs;
+                down = touchClock_ >= nextTouch_ && touchClock_ < uint32_t(nextTouch_) + 3000;
+                if (touchClock_ >= nextTouch_ && touchClock_ - dtMs < nextTouch_)
+                    fingerAngle_ = random16();
+                if (touchClock_ >= uint32_t(nextTouch_) + 3000)
+                {
+                    touchClock_ = 0;
+                    nextTouch_ = uint16_t(15000 + random16(10000));
+                }
             }
+            else
+                touchClock_ = 0;
             // The pull builds over ~300 ms and lets go as fast.
             const uint16_t step = uint16_t(dtMs * 255 / 300);
             grip_ = down ? uint8_t(grip_ + step > 255 ? 255 : grip_ + step) : uint8_t(grip_ > step ? grip_ - step : 0);
@@ -151,9 +173,19 @@ namespace
                     fl.theta = uint16_t(fl.theta + ((int32_t(d) * grip_ * dtMs) >> 15));
                 }
 
-                // Now and then one goes out and strikes again elsewhere.
-                if (!touching && random16() < uint16_t(dtMs * 12)) spawn(fl, random16());
-                if (fl.bri < 255) fl.bri = uint8_t(fl.bri + dtMs * 2 > 255 ? 255 : fl.bri + dtMs * 2);
+                // Now and then one goes out, over ~80 ms rather than in one
+                // frame, and strikes again elsewhere.
+                if (!touching && !fl.dying && random16() < uint16_t(dtMs * 12)) fl.dying = true;
+                const uint16_t out = uint16_t(dtMs * 3);
+                if (fl.dying)
+                {
+                    if (fl.bri > out)
+                        fl.bri = uint8_t(fl.bri - out);
+                    else
+                        spawn(fl, random16());
+                }
+                else if (fl.bri < 255)
+                    fl.bri = uint8_t(fl.bri + dtMs * 2 > 255 ? 255 : fl.bri + dtMs * 2);
             }
         }
 
@@ -178,25 +210,36 @@ namespace
                 }
         }
 
-        void drawFilament(core::Frame& f, uint8_t i, uint8_t level, bool sharp)
+        // The filament's points, core to glass, bent sideways by noise.
+        void bend(uint8_t i, int16_t (&pt)[kPoints][2]) const
         {
             const Filament& fl = fil_[i];
-            const uint8_t h = uint8_t(hue);
-            const auto t = uint16_t(wiggle_ >> 4);
-            // Smooth flicker, 70..100 %: random per frame would strobe.
-            const uint8_t flick = uint8_t(180 + scale8(inoise8(uint16_t(i * 211), uint16_t(flicker_ >> 4)), 75));
-            const uint8_t bri = scale8(scale8(flick, fl.bri), level);
-
+            const auto t = uint16_t(wiggle_ >> 12);
             const uint16_t perp = uint16_t(fl.theta + 16384);
-            core::Q8 px = 0;
-            core::Q8 py = 0;
             for (uint8_t k = 0; k < kPoints; ++k)
             {
                 const core::Q8 r = kInner + ((kOuter - kInner) * k) / (kPoints - 1);
                 const int32_t wob = (int32_t(inoise8(uint16_t(fl.seed * 97 + k * 110), t, uint16_t(i * 1000))) - 128) * 2;
-                const core::Q8 off = core::Q8((wob * kEnvelope[k] * int32_t(amp_)) >> 15);
-                const core::Q8 x = kC + core::q8Cos(fl.theta, r) + core::q8Cos(perp, off);
-                const core::Q8 y = kC + core::q8Sin(fl.theta, r) + core::q8Sin(perp, off);
+                const core::Q8 off = core::Q8((wob * CORE_READ_BYTE(&kEnvelope[k]) * int32_t(amp_)) >> 15);
+                pt[k][0] = int16_t(kC + core::q8Cos(fl.theta, r) + core::q8Cos(perp, off));
+                pt[k][1] = int16_t(kC + core::q8Sin(fl.theta, r) + core::q8Sin(perp, off));
+            }
+        }
+
+        void drawFilament(core::Frame& f, uint8_t i, const int16_t (&pt)[kPoints][2], uint8_t level, bool sharp)
+        {
+            const Filament& fl = fil_[i];
+            const uint8_t h = uint8_t(hue);
+            // Smooth flicker, 70..100 %: random per frame would strobe.
+            const uint8_t flick = uint8_t(180 + scale8(inoise8(uint16_t(i * 211), uint16_t(flicker_ >> 4)), 75));
+            const uint8_t bri = scale8(scale8(flick, fl.bri), level);
+
+            core::Q8 px = 0;
+            core::Q8 py = 0;
+            for (uint8_t k = 0; k < kPoints; ++k)
+            {
+                const core::Q8 x = pt[k][0];
+                const core::Q8 y = pt[k][1];
                 if (k > 0)
                 {
                     // Violet at the core turning pink-white towards the glass.
@@ -235,7 +278,7 @@ namespace
         uint32_t touchClock_ = 0;
         uint16_t nextTouch_ = 10000;
         uint16_t fingerAngle_ = 0;
-        uint16_t wiggleRate_ = 10;
+        uint16_t wiggleRate_ = 2560;
         uint16_t amp_ = 512;
         int16_t countSeen_ = -1;
         int16_t nerveSeen_ = -1;
