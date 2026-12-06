@@ -81,6 +81,12 @@ def symbol(env, elf, name):
     return int(m.group(1), 16)
 
 
+def dram_names(env, elf):
+    nm = env.subst("$CC").replace("-gcc", "-nm")
+    out = subprocess.check_output([nm, elf]).decode()
+    return set(m.group(1) for m in re.finditer(r"^3ff[0-9a-f]+ [rRdDbB] (\S+)$", out, re.M))
+
+
 def dram_duplicates(env, elf):
     """Static tables that sit in DRAM once per translation unit: name -> (copies, bytes).
 
@@ -339,6 +345,9 @@ def check(source, target, env):
     for name, (copies, size) in sorted(dram_duplicates(env, elf).items()):
         print("  ! %s is in DRAM %d times (%d B): a static table in a header - call it through one "
               ".cpp (see core/Trig.h)" % (name, copies, size))
+    if "two_over_pi" in dram_names(env, elf):
+        print("  ! newlib's float trig tables (two_over_pi, npio2_hw, PIo2) are in DRAM, ~1 KB: something "
+              "calls sinf/cosf/sin/cos - use core/Trig.h or a polynomial")
     if free_worst < FAIL_FREE:
         print("  !! predicted worst-case free heap %d B < %d B" % (free_worst, FAIL_FREE))
         failed = True
