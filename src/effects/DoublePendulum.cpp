@@ -1,8 +1,8 @@
-// Three double pendulums - red, green and blue - hung from one pivot. For a
-// while they swing as one white pendulum; then they are nudged a hair's
-// breadth apart and chaos pulls them into three separate dances, each lower
-// bob drawing a fading trail. After a while they are lifted back together
-// and released again.
+// Three double pendulums in three colours hung from one pivot. For a moment
+// they swing as one, in the first one's colour; then they are nudged a hair's
+// breadth apart and chaos pulls them into three separate dances, the other
+// colours peeling out from behind, each lower bob drawing a fading trail. After a while they are lifted back together and released
+// again, in a new set of colours.
 // Own implementation.
 
 #include <FastLED.h>
@@ -25,8 +25,9 @@ namespace
     constexpr uint16_t kAfterSplitMs = 25000;
     constexpr uint16_t kMaxRunMs = 65000;
     // The nudge that separates them, rad: far above float rounding, far below
-    // anything the eye sees, so the split itself is chaos at work.
-    constexpr float kNudge = 1e-4f;
+    // anything the eye sees (0.01 px), so the split itself is chaos at work.
+    // Each tenfold smaller costs ~1.4 s more before the colours part.
+    constexpr float kNudge = 3e-3f;
 
     constexpr float kPi = 3.14159265f;
     constexpr float kTwoPi = 6.28318531f;
@@ -83,7 +84,7 @@ namespace
     struct DoublePendulum final : core::Effect
     {
         PARAM(chaos, "Хаос", 1, 100, 60);
-        PARAM(spread, "Расхождение", 1, 100, 50);
+        PARAM(spread, "Расхождение", 1, 100, 80);
         PARAM(count, "Маятники", 1, kMax, kMax);
         PARAM(trail, "След", 1, 100, 72);
 
@@ -92,7 +93,16 @@ namespace
             f.clear();
             for (auto& a : arms_) a = Arm{};
             seen_ = Seen{int16_t(chaos), int16_t(spread), uint8_t(count)};
+            hue_ = random8();
             release();
+            // The first time they start already raised: a lift from hanging
+            // straight down is 2.5 s of nothing much while the effect is new.
+            for (auto& a : arms_)
+            {
+                a.t1 = target1_;
+                a.t2 = target2_;
+            }
+            settle();
             fresh_ = true;
         }
 
@@ -113,6 +123,7 @@ namespace
             target2_ = start * 1.1f;
             // How long they swing as one, then the nudge: 30 s .. 1 s.
             togetherMs_ = core::sliderMap(spread, 30000, 1000);
+            hue_ = uint8_t(hue_ + 40);
             lifting_ = true;
             together_ = true;
             clock_ = 0;
@@ -151,14 +162,16 @@ namespace
             f.fade(core::dtFade(dtMs, fade_));
             const core::Q8 cx = core::q8(7.5);
             const core::Q8 cy = core::q8(7.5);
-            for (uint8_t i = 0; i < n; ++i)
+            // Until they have split they coincide, and three hues drawn on
+            // top of each other mix to grey: only the first is drawn, and the
+            // others come out from behind it as they part.
+            const bool merged = !lifting_ && splitAt_ == 0;
+            for (uint8_t i = 0; i < (merged ? 1 : n); ++i)
             {
                 Arm& a = arms_[i];
                 const CRGB c = colour(i, n);
                 // Max, not Add: a slow bob redrawn over its own trail must
-                // not burn it to white. The colours of different pendulums
-                // live in different channels, so where they coincide they
-                // still add up to white.
+                // not burn it to white.
                 CRGB rod = c;
                 rod.nscale8(60);
                 core::lineWu(f, cx, cy, a.x1, a.y1, rod, core::Blend::Max);
@@ -168,6 +181,11 @@ namespace
                 elbow.nscale8(160);
                 core::discWu(f, a.x1, a.y1, core::q8(0.5), elbow, core::Blend::Max);
                 core::discWu(f, a.x2, a.y2, core::q8(0.7), c, core::Blend::Max);
+            }
+            // Every bob's last position, drawn or not, so a pendulum that
+            // appears at the split does not streak in from a stale spot.
+            for (Arm& a : arms_)
+            {
                 a.px = a.x2;
                 a.py = a.y2;
             }
@@ -184,11 +202,10 @@ namespace
             uint8_t count;
         };
 
-        static CRGB colour(uint8_t i, uint8_t n)
+        // Evenly spaced hues, turned on by 40 at every release.
+        CRGB colour(uint8_t i, uint8_t n) const
         {
-            if (n == 1) return CRGB(255, 255, 255);
-            if (n == 2) return i == 0 ? CRGB(255, 0, 0) : CRGB(0, 255, 255);
-            return i == 0 ? CRGB(255, 0, 0) : (i == 1 ? CRGB(0, 255, 0) : CRGB(0, 0, 255));
+            return CHSV(uint8_t(hue_ + (n == 2 ? 128 : 85) * i), 255, 255);
         }
 
         // Pixel positions of elbow and bob, once a frame, for drawing and for
@@ -221,7 +238,17 @@ namespace
                 a.w1 = a.w2 = 0;
             }
             if (t < 1.0f) return;
-            for (auto& a : arms_) a.energy = energyOf(a);
+            settle();
+        }
+
+        // In the start pose and at rest: let go.
+        void settle()
+        {
+            for (auto& a : arms_)
+            {
+                a.w1 = a.w2 = 0;
+                a.energy = energyOf(a);
+            }
             lifting_ = false;
             clock_ = 0;
             renorm_ = 0;
@@ -330,6 +357,7 @@ namespace
         uint16_t togetherMs_ = 0;
         int16_t trailSeen_ = -1;
         uint8_t fade_ = 8;
+        uint8_t hue_ = 0;
         bool lifting_ = false;
         bool together_ = true;
         bool fresh_ = true;

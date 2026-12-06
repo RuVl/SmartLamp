@@ -25,7 +25,9 @@ namespace
     {
         PARAM(waves, "Волны", 1, 100, 50);
         PARAM(sparkle, "Мерцание", 1, 100, 40);
-        PARAM(hue, "Оттенок", core::Hue{135});
+        // Deep electric blue, the colour of real bioluminescence; teal would
+        // read as the Океан next to it in the list.
+        PARAM(hue, "Оттенок", core::Hue{152});
 
         void begin(core::Frame& f) override
         {
@@ -118,7 +120,8 @@ namespace
             while (fadeAcc_ >= kFadeStepMs)
             {
                 fadeAcc_ -= kFadeStepMs;
-                for (auto& g : glow_) g = uint8_t(g - (g >> 6) - (g > 0 && g < 64 ? 1 : 0));
+                // ~1 s to fade: a streak on the wet sand, not a lit field.
+                for (auto& g : glow_) g = uint8_t(g - (g >> 5) - (g > 0 && g < 64 ? 1 : 0));
             }
         }
 
@@ -137,9 +140,14 @@ namespace
                 {
                     const int32_t d = abs(shoreOf(x, y) - front);
                     if (d >= 256) continue;
+                    // Squared noise: bright knots and dark gaps along the
+                    // crest, so it sparkles instead of glowing as one band.
                     const uint8_t patch = inoise8(uint16_t((int32_t(x) - y) * 60 + 3000), t);
-                    const int32_t v = (power * (256 - d) >> 8) * (100 + patch) / 355;
+                    const int32_t knot = (int32_t(patch) * patch) >> 8;
+                    const int32_t v = (power * (256 - d) >> 8) * (30 + knot) / 285;
                     ignite(x, y, uint8_t(v > 255 ? 255 : v));
+                    // Single glints where the plankton flash hardest.
+                    if (d < 160 && random8() < 6) ignite(x, y, 255);
                 }
         }
 
@@ -190,7 +198,10 @@ namespace
 
         void draw(core::Frame& f, int32_t edge, int32_t front, uint16_t p) const
         {
-            const CRGB glowColor = CHSV(uint8_t(hue), 220, 255);
+            // The brightest flashes go pale at the core, like real
+            // bioluminescence; the faint afterglow stays fully saturated.
+            const CRGB glowColor = CHSV(uint8_t(hue), 255, 255);
+            const CRGB hotColor = CHSV(uint8_t(hue - 8), 110, 255);
             for (uint8_t y = 0; y < kH; ++y)
                 for (uint8_t x = 0; x < kW; ++x)
                 {
@@ -199,7 +210,8 @@ namespace
                     if (s < edge - 128)
                     {
                         // Sand: wet below the run-up line is darker than dry.
-                        c = s > kRunUp - 256 ? CRGB(16, 10, 5) : CRGB(38, 24, 11);
+                        // Dark, so the plankton are the only real colour.
+                        c = s > kRunUp - 256 ? CRGB(8, 5, 2) : CRGB(22, 14, 6);
                     }
                     else
                     {
@@ -207,7 +219,7 @@ namespace
                         // the water is soft over half a pixel.
                         const int32_t depth = s - kShore > 0 ? (s - kShore) >> 8 : 0;
                         c = CRGB(0, 1, uint8_t(4 + (depth > 16 ? 8 : depth / 2)));
-                        if (s < edge + 128) c = blend(CRGB(16, 10, 5), c, uint8_t((s - edge + 128)));
+                        if (s < edge + 128) c = blend(CRGB(8, 5, 2), c, uint8_t((s - edge + 128)));
                         // The rolling crest catches a little starlight before it breaks.
                         if (p < 42000)
                         {
@@ -218,7 +230,7 @@ namespace
                     const uint8_t g = glow_[(y * kW) + x];
                     if (g > 0)
                     {
-                        CRGB l = glowColor;
+                        CRGB l = g > 160 ? blend(glowColor, hotColor, uint8_t((g - 160) * 8 / 3)) : glowColor;
                         l.nscale8_video(g);
                         c += l;
                     }

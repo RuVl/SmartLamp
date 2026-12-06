@@ -27,7 +27,9 @@ namespace
         PARAM(tail, "Шлейф", 0, 100, 50);
         // Where the wind blows from, and stays: sideways drift and an up- or
         // down-draft on top of the gusts. Centre leaves the wind to wander on its own.
-        PARAM(wind, "Ветер", core::Joystick{core::Joystick::Hold});
+        // The default is a strong slanting wind with a downdraft: at a centred
+        // stick the blizzard reads as a plain snowfall half the time.
+        PARAM(wind, "Ветер", core::Joystick{core::Joystick::Hold, 60, -20});
         PARAM(mode, "Режим", core::Select{FSTR("Метель;Звездопад"), 0});
 
         void begin(core::Frame& f) override
