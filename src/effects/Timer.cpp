@@ -1,4 +1,5 @@
-// Timer: a countdown on the 60-pixel border, minutes over seconds inside.
+// Timer: a countdown on a ring of the top and bottom rows, minutes over
+// seconds between them.
 //
 // The ring is the time left, like a kitchen "time timer": it empties
 // clockwise from twelve as time passes. Старт / пауза starts, pauses and
@@ -22,9 +23,12 @@
 // stall is lost; switching the lamp off, another effect or a reboot loses
 // the timer altogether.
 //
-// The lamp is a cylinder: the top and bottom rows of the ring go round it,
-// its two sides stand next to each other at the back, by the joint, and the
-// digits face the front.
+// The lamp is a cylinder and a viewer sees about eight columns of it. A ring
+// on the matrix border would spend half of every countdown on its two sides,
+// which stand together at the back. So the ring is the front part of a
+// squashed dial: the top row from twelve rightwards, the bottom row from
+// right to left, the top row again back to twelve - columns 2..13, 24
+// pixels, and every one of them in sight. The digits face the front too.
 
 #include <FastLED.h>
 
@@ -43,15 +47,15 @@ namespace
     constexpr uint16_t kPeekMs = 2000;      // a changed setting for the other phase
     constexpr CRGB kRest = CRGB(40, 255, 90);
 
-    // TODO(helpers): Perimeter60, shared with Часы and Стрелочные часы.
-    void perimeter60(uint8_t i, uint8_t& x, uint8_t& y)
+    // The ring, clockwise from twelve: top row 8..13, bottom row 13..2, top
+    // row 2..7. Its sides would be at the back of the lamp, so it has none.
+    constexpr uint8_t kRing = 24;
+    void ringPixel(uint8_t i, uint8_t& x, uint8_t& y)
     {
-        i %= 60;
-        if (i < 8) { x = uint8_t(8 + i); y = 15; return; }
-        if (i < 23) { x = 15; y = uint8_t(14 - (i - 8)); return; }
-        if (i < 38) { x = uint8_t(14 - (i - 23)); y = 0; return; }
-        if (i < 53) { x = 0; y = uint8_t(1 + (i - 38)); return; }
-        x = uint8_t(1 + (i - 53)); y = 15;
+        i %= kRing;
+        if (i < 6) { x = uint8_t(8 + i); y = 15; return; }
+        if (i < 18) { x = uint8_t(13 - (i - 6)); y = 0; return; }
+        x = uint8_t(2 + (i - 18)); y = 15;
     }
 
     enum class State : uint8_t { Idle, Running, Paused, Done };
@@ -238,8 +242,8 @@ namespace
         void ring(const core::Frame& f, CRGB c, uint16_t sweep) const
         {
             // Elapsed, in ring pixels, Q8.
-            const Q8 gone = total_ == 0 ? 0 : Q8((uint64_t(total_ - remain_) * 60 * 256) / total_);
-            for (uint8_t i = 0; i < 60; ++i)
+            const Q8 gone = total_ == 0 ? 0 : Q8((uint64_t(total_ - remain_) * kRing * 256) / total_);
+            for (uint8_t i = 0; i < kRing; ++i)
             {
                 const Q8 cover = core::q8(i + 1) - gone;
                 const uint16_t lit = cover <= 0 ? 0 : (cover >= 256 ? 256 : uint16_t(cover));
@@ -247,11 +251,11 @@ namespace
                 if (state_ == State::Idle)
                 {
                     // Waiting: a soft highlight travels round the full ring.
-                    const auto d = uint8_t((i * 256 / 60) - (sweep >> 8));
+                    const auto d = uint8_t((i * 256 / kRing) - (sweep >> 8));
                     bri = uint8_t(90 + scale8(core::icos8(d), 165) / 2);
                 }
                 uint8_t x, y;
-                perimeter60(i, x, y);
+                ringPixel(i, x, y);
                 f.at(x, y) = CRGB(c).nscale8_video(bri);
             }
         }
