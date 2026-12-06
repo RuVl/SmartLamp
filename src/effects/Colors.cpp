@@ -1,8 +1,11 @@
-// The whole matrix in one colour: slowly walking around the hue wheel, or
-// standing still on a colour the owner picked.
+// The whole matrix in one colour: slowly walking around the hue wheel,
+// standing still on a colour the owner picked, or a soft gradient between two
+// picked colours that slowly turns.
 
 #include <FastLED.h>
 
+#include "core/Curve.h"
+#include "core/Osc.h"
 #include "core/Registry.h"
 
 namespace
@@ -11,26 +14,130 @@ namespace
     {
         PARAM(speed, "Скорость", 1, 100, 20);
         PARAM(saturation, "Насыщенность", 0, 100, 100);
-        PARAM(mode, "Режим", core::Select{FSTR("Смена оттенков;Свой цвет"), 0});
+        PARAM(mode, "Режим", core::Select{FSTR("Смена оттенков;Свой цвет;Градиент"), 0});
         PARAM(color, "Цвет", core::Color{0xFF8000});
+        PARAM(color2, "Второй цвет", core::Color{0x2040FF});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            if (mode == 1)
+            const int16_t sp = speed;
+            if (sp != speedSeen_)
             {
+                speedSeen_ = sp;
+                // One turn of the wheel in ~100 s at 1, ~47 s at the default
+                // 20, 2 s at 100: a lamp that changes colour, not a disco.
+                rate_ = int32_t(core::sliderMapF(sp, 10.0f, 500.0f) + 0.5f);
+            }
+
+            switch (int(mode))
+            {
+            case 1:
                 // The picked colour as it is: the picker already chose hue and
                 // saturation, and a still colour has no speed.
                 f.fill(color.rgb());
-                return;
+                break;
+            case 2: gradient(f, dtMs); break;
+            default: cycle(f, dtMs); break;
             }
-            // A quarter of Rainbow's pace: speed 100 cycles in ~2.6 s, speed 10 in ~26 s.
-            hue16_ = uint16_t(hue16_ + (dtMs * uint16_t(speed)) / 4);
-            const uint8_t sat = uint8_t((int(saturation) * 255) / 100);
-            f.fill(CHSV(uint8_t(hue16_ >> 8), sat, 255));
         }
 
     private:
-        uint16_t hue16_ = 0;
+        void cycle(core::Frame& f, uint16_t dtMs)
+        {
+            const uint16_t h = hue_.advance(dtMs, rate_);
+            const auto sat = uint8_t((int(saturation) * 255) / 100);
+            // A whole lamp in one colour shows every 1/256 step of an 8-bit
+            // hue as a tiny jump; blending the two neighbours makes it 16-bit.
+            const auto h8 = uint8_t(h >> 8);
+            f.fill(blend(CRGB(CHSV(h8, sat, 255)), CRGB(CHSV(uint8_t(h8 + 1), sat, 255)), uint8_t(h)));
+        }
+
+        // Colour to second colour across the matrix, the axis turning once in
+        // ~1.5 min at the default speed.
+        void gradient(core::Frame& f, uint16_t dtMs)
+        {
+            const uint16_t a = turn_.advance(dtMs, rate_ / 2 + 1);
+            const int32_t c = core::sinFull(uint16_t(a + 16384));
+            const int32_t s = core::sinFull(a);
+            // Blended in HSV, not RGB: a straight RGB line between two far
+            // hues (orange and blue by default) passes through grey. Hue goes
+            // the short way round; 17 stops a frame, RGB-blended between.
+            Hsv a0 = toHsv(color.rgb());
+            Hsv a1 = toHsv(color2.rgb());
+            // A grey or white end has no hue of its own: take the other's,
+            // or the blend would sweep the wheel on the way.
+            if (a0.s < 16) a0.h = a1.h;
+            if (a1.s < 16) a1.h = a0.h;
+            int dh = a1.h - a0.h;
+            if (dh > 768) dh -= 1536;
+            if (dh < -768) dh += 1536;
+            CRGB stops[17];
+            for (uint8_t i = 0; i < 17; ++i)
+            {
+                const int k = i * 16; // 0..256
+                int hue = a0.h + dh * k / 256;
+                if (hue < 0) hue += 1536;
+                if (hue >= 1536) hue -= 1536;
+                stops[i] = fromHsv(hue, a0.s + (a1.s - a0.s) * k / 256, a0.v + (a1.v - a0.v) * k / 256);
+            }
+            const int32_t w = f.width() - 1;
+            const int32_t h = f.height() - 1;
+            const int32_t perHalfPx = 255 * 65536 / (2 * w); // no division per pixel
+            for (uint8_t y = 0; y < f.height(); ++y)
+                for (uint8_t x = 0; x < f.width(); ++x)
+                {
+                    // Offset from the centre in half pixels, projected on the
+                    // axis: -15..15 on 16x16 edge to edge, more in the corners.
+                    const int32_t p = ((2 * x - w) * c + (2 * y - h) * s) >> 15;
+                    int32_t t = 128 + ((p * perHalfPx) >> 16);
+                    t = t < 0 ? 0 : (t > 255 ? 255 : t);
+                    f.at(x, y) = blend(stops[t >> 4], stops[(t >> 4) + 1], uint8_t((t & 15) << 4));
+                }
+        }
+
+        // Plain hexcone HSV, hue 0..1535 (six sectors of 256). Not FastLED's
+        // rgb2hsv_approximate: that one returns hue 113 (green) for #FF8200.
+        struct Hsv
+        {
+            int h, s, v;
+        };
+
+        static Hsv toHsv(CRGB c)
+        {
+            const int mx = c.r > c.g ? (c.r > c.b ? c.r : c.b) : (c.g > c.b ? c.g : c.b);
+            const int mn = c.r < c.g ? (c.r < c.b ? c.r : c.b) : (c.g < c.b ? c.g : c.b);
+            const int d = mx - mn;
+            if (d == 0) return {0, 0, mx};
+            int h;
+            if (mx == c.r) h = (int(c.g) - c.b) * 256 / d;
+            else if (mx == c.g) h = 512 + (int(c.b) - c.r) * 256 / d;
+            else h = 1024 + (int(c.r) - c.g) * 256 / d;
+            if (h < 0) h += 1536;
+            return {h, d * 255 / mx, mx};
+        }
+
+        static CRGB fromHsv(int h, int s, int v)
+        {
+            const int f = h & 255;
+            const auto p = uint8_t(v * (255 - s) / 255);
+            const auto q = uint8_t(v * (65025 - s * f) / 65025);
+            const auto t = uint8_t(v * (65025 - s * (255 - f)) / 65025);
+            const auto w = uint8_t(v);
+            switch (h >> 8)
+            {
+            case 0: return {w, t, p};
+            case 1: return {q, w, p};
+            case 2: return {p, w, t};
+            case 3: return {p, q, w};
+            case 4: return {t, p, w};
+            default: return {w, p, q};
+            }
+        }
+
+        core::Phase hue_;
+        core::Phase turn_{0x40000000u}; // a quarter turn: colour at the bottom, the second at the top
+        int32_t rate_ = 0;
+        int16_t speedSeen_ = -1;
     };
 }
 
