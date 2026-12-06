@@ -23,6 +23,13 @@
 namespace
 {
     constexpr uint8_t kSide = 16;
+    // Thickness noise below this is black film; it lights up over the next
+    // ~100 levels.
+    constexpr uint8_t kThin = 68;
+    // The slow fields are sampled every 4 (pump) and every 2 (thickness)
+    // pixels, the far edge included.
+    constexpr uint8_t kPumpGrid = kSide / 4 + 1;
+    constexpr uint8_t kThickGrid = kSide / 2 + 1;
 
     // Mother-of-pearl: soft pastels that run into each other. Cyclic.
     const TProgmemRGBPalette16 kPearl FL_PROGMEM = {
@@ -36,7 +43,7 @@ namespace
 
     struct Soap final : core::Effect
     {
-        PARAM(speed, "Скорость", 1, 100, 35);
+        PARAM(speed, "Скорость", 1, 100, 50);
         PARAM(amp, "Смазывание", 1, 100, 50);
         PARAM(palette, "Палитра", core::Select{FSTR("Радуга;Перламутр;Масло"), 1});
 
@@ -52,11 +59,16 @@ namespace
             {
                 speedSeen_ = speed;
                 ampSeen_ = amp;
-                // Noise time in units per ms, Q12: ~0.1 to ~3 lattice cells a
-                // second. Fine units, so the slow end of the slider still moves.
-                rate_ = uint32_t(core::sliderMapF(speedSeen_, 0.026f, 0.8f) * 4096.0f + 0.5f);
+                // Speed runs the whole film in slow or fast motion: the noise
+                // clock and the drags together. Scaling only the clock left
+                // the drag field frozen at the slow end, so every row kept
+                // sliding the same way and speed 1 churned faster than 35.
+                const float pace = core::sliderMapF(speedSeen_, 0.15f, 2.5f);
+                // Noise time in units per ms, Q12: 0.33 lattice cells a second
+                // at pace 1. Fine units, so the slow end still moves.
+                rate_ = uint32_t(0.084f * pace * 4096.0f + 0.5f);
                 // Drag at the strongest noise, Q8 px per 16 ms frame.
-                drag_ = int16_t(core::sliderMapF(ampSeen_, 40.0f, 400.0f));
+                drag_ = int16_t(core::sliderMapF(ampSeen_, 40.0f, 400.0f) * pace + 0.5f);
             }
 
             // Drags are per frame; a long frame must not tear the film apart.
@@ -93,23 +105,61 @@ namespace
             // resampling would slowly blur it to one colour. A gentle pump - a
             // slow noise field turning each pixel's palette position - keeps
             // making new bands for the drags to fold.
+            //
+            // A finer field is the film's thickness: where it is thin the
+            // film goes dark, as a bubble does between its bands. Pastels
+            // edge to edge lit a dark room like a lamp shade (0.84 mean
+            // brightness); the thin patches bring that to about half. A
+            // field of its own, not a dark band in the palette: neighbouring
+            // pixels sit far apart in the palette, and dark entries there
+            // turn the film into speckle.
+            //
+            // Both fields are smooth over a few pixels, so they are sampled on
+            // a coarse grid and filled in between: 3-D noise for every pixel
+            // of two fields would cost the lamp 2 ms a frame.
+            uint8_t pumpAt[kPumpGrid][kPumpGrid];
+            uint8_t thickAt[kThickGrid][kThickGrid];
+            for (uint8_t gy = 0; gy < kPumpGrid; ++gy)
+                for (uint8_t gx = 0; gx < kPumpGrid; ++gx)
+                    pumpAt[gy][gx] = inoise8(uint16_t(gx * 120), uint16_t(gy * 120), uint16_t(t + 30000));
+            for (uint8_t gy = 0; gy < kThickGrid; ++gy)
+                for (uint8_t gx = 0; gx < kThickGrid; ++gx)
+                    thickAt[gy][gx] = inoise8(uint16_t(gx * 150), uint16_t(gy * 150), uint16_t(t + 47000));
             const auto pump = int32_t(step) * drag_ / 128; // more drag blurs more, so it needs more pump
+            const auto shift = uint8_t(hue >> 8); // the whole film drifts slowly through the palette
             for (uint8_t y = 0; y < h; ++y)
                 for (uint8_t x = 0; x < w; ++x)
                 {
-                    const int32_t n = int32_t(inoise8(uint16_t(x * 30), uint16_t(y * 30), uint16_t(t + 30000))) - 128;
-                    idx_[y][x] = uint16_t(idx_[y][x] + n * pump);
+                    const int32_t n = between<2>(pumpAt, x, y);
+                    idx_[y][x] = uint16_t(idx_[y][x] + (n - 128) * pump);
+                    const int32_t thick = between<1>(thickAt, x, y);
+                    const int32_t lit = thick > kThin ? (thick - kThin) * 5 / 2 : 0;
+                    CRGB c = colour(uint8_t((idx_[y][x] >> 8) + shift));
+                    c.nscale8_video(uint8_t(lit > 255 ? 255 : lit));
+                    f.at(x, y) = c;
                 }
-
-            // The whole film also drifts slowly through the palette.
-            const auto shift = uint8_t(hue >> 8);
-            for (uint8_t y = 0; y < h; ++y)
-                for (uint8_t x = 0; x < w; ++x) f.at(x, y) = colour(uint8_t((idx_[y][x] >> 8) + shift));
             // Soften the staircase where a row was dragged past its neighbour.
             core::blur2d(f, 48);
         }
 
     private:
+        // A field sampled every 2^k pixels, at pixel (x, y): bilinear
+        // between the four samples around it.
+        template <uint8_t k, uint8_t n>
+        static int32_t between(const uint8_t (&g)[n][n], uint8_t x, uint8_t y)
+        {
+            constexpr uint8_t step = 1 << k;
+            const uint8_t gx = x >> k;
+            const uint8_t gy = y >> k;
+            const int32_t fx = x & (step - 1);
+            const int32_t fy = y & (step - 1);
+            const uint8_t gx1 = fx ? gx + 1 : gx;
+            const uint8_t gy1 = fy ? gy + 1 : gy;
+            const int32_t top = int32_t(g[gy][gx]) * (step - fx) + int32_t(g[gy][gx1]) * fx;
+            const int32_t bottom = int32_t(g[gy1][gx]) * (step - fx) + int32_t(g[gy1][gx1]) * fx;
+            return (top * (step - fy) + bottom * fy + (step * step / 2)) >> (2 * k);
+        }
+
         CRGB colour(uint8_t index) const
         {
             switch (uint8_t(palette))
@@ -131,13 +181,17 @@ namespace
             for (uint8_t i = 0; i < n; ++i) tmp[i] = at(i);
             const int32_t whole = core::q8Floor(d);
             const int32_t frac = core::q8Frac(d);
-            auto src = [&](int32_t s) -> uint16_t { return tmp[((s % n) + n) % n]; };
+            // Source index of pixel 0, wrapped once: a modulo per pixel is a
+            // ROM division on the lamp, 512 of them a frame.
+            int32_t s = (-whole) % n;
+            if (s < 0) s += n;
             for (uint8_t i = 0; i < n; ++i)
             {
-                const int32_t s = int32_t(i) - whole;
-                const uint16_t a = src(s);
-                const auto diff = int16_t(uint16_t(src(s - 1) - a));
+                const uint16_t a = tmp[s];
+                const uint16_t b = tmp[s == 0 ? n - 1 : s - 1];
+                const auto diff = int16_t(uint16_t(b - a));
                 at(i) = uint16_t(a + ((diff * frac + 128) >> 8));
+                if (++s == n) s = 0;
             }
         }
 
