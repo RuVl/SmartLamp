@@ -102,6 +102,12 @@ std::string HttpServer::stateJson() const
     doc["on"] = lamp.isOn();
     doc["brightness"] = lamp.brightness();
     doc["limit"] = lamp.currentLimit();
+    // The lamp's render() timing (app::Lamp::RenderCost), here in host
+    // microseconds: an order of magnitude below the board's. For a device
+    // estimate, tools/preview.py perf.
+    const app::RenderCost cost = lamp.renderCost();
+    doc["renderUs"] = cost.avgUs;
+    doc["renderMaxUs"] = cost.maxUs;
     // The lamp-level text slot and the clock the effects see (core/Env.h).
     doc["text"] = lamp.text();
     const core::Clock& clock = core::env().clock;

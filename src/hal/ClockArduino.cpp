@@ -74,4 +74,6 @@ namespace hal
         static NtpClock instance;
         return instance;
     }
+
+    uint32_t micros() { return ::micros(); }
 }

@@ -232,9 +232,11 @@ def page_model(root):
     env_h = open(os.path.join(root, "src", "core", "Env.h"), encoding="utf-8").read()
     text_max = int(re.search(r"kTextMax\s*=\s*(\d+)", env_h).group(1))
     extra = {**PAGE_KIND_EXTRA, "Text": PAGE_KIND_EXTRA["Text"] + text_max}
-    # The time zone Select in "Система" and the time in its status line.
+    # The time zone Select in "Система"; the time and the effect's render cost
+    # in its status line.
     zone = re.search(r'b\.Select\(app::keys::kTimeZone,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui)
-    system = PAGE_SELECT + B(zone.group(1)) + B(zone.group(2)) + B(" · время не синхронизировано")
+    system = PAGE_SELECT + B(zone.group(1)) + B(zone.group(2)) + B(" · время не синхронизировано") + B(
+        " · кадр эффекта 12,3 мс (макс 45,6)")
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
