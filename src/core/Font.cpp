@@ -169,7 +169,7 @@ namespace core
         const int32_t px = q8Floor(x);
         const uint8_t frac = q8Frac(x);
         // Skip a glyph wholly off the frame: a long text is mostly off-screen.
-        if (px + w < 0 || px > int32_t(f.width())) return w;
+        if (px + w < 0 || px >= int32_t(f.width())) return w;
         if (scaleY == 0) scaleY = 1;
         for (uint8_t col = 0; col < w; ++col)
         {

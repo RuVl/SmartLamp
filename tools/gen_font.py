@@ -41,11 +41,13 @@ FONTS = [
 # as "ЕЛКА" is a bug report.
 OVERRIDES = {
     ("5x8.bdf", "Ё"): [
-        "#..#.",
+        # Five-row body under a gap row: on the matrix dots sitting right on
+        # the bar read as a comb ("Ш" over "Е").
+        "#.#..",
+        ".....",
         "####.",
         "#....",
         "###..",
-        "#....",
         "#....",
         "####.",
         ".....",
