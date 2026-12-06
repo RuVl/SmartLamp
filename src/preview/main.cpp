@@ -7,11 +7,13 @@
 // the lamp drives it - placement new into an arena, begin() on a cleared
 // frame, render() into a buffer that persists between frames.
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <random>
 #include <string>
 #include <utility>
@@ -19,6 +21,7 @@
 
 #include <FastLED.h>
 
+#include "core/Env.h"
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/PostFX.h"
@@ -42,7 +45,14 @@ namespace
     {
         bool list = false;
         std::string effect;
-        std::vector<std::pair<std::string, long>> sets;
+        // key=value as text, parsed by the Param itself (core::Param::parse),
+        // so "#ff8000", "20..80" and "30,-50" work as they do over MQTT.
+        std::vector<std::pair<std::string, std::string>> sets;
+        // A Button pressed at a moment of simulated time (warmup included).
+        std::vector<std::pair<std::string, double>> presses;
+        std::string text = "Привет!";
+        bool timeSet = false;
+        int64_t time = 0; // local wall-clock time at t = 0, as Unix seconds in UTC
         double seconds = 6.0;
         double warmup = 0.0;
         double fps = 60.0;
@@ -58,7 +68,11 @@ namespace
         fprintf(stderr,
                 "usage: program --list\n"
                 "       program --effect NAME [--set key=value ...] [--seconds 6] [--warmup 0]\n"
-                "               [--fps 60] [--seed 1] [--jitter] [--brightness PERCENT] --out FILE.rgb\n"
+                "               [--fps 60] [--seed 1] [--jitter] [--brightness PERCENT]\n"
+                "               [--text UTF8] [--time [YYYY-MM-DD ]HH:MM[:SS]] --out FILE.rgb\n"
+                "--set takes what MQTT takes: a number, #rrggbb (colour), lo..hi (range),\n"
+                "x,y (joystick); a button is pressed with key=press@SECONDS, repeatable.\n"
+                "Without --time the clock is not valid, as on a lamp before NTP.\n"
                 "Writes FILE.rgb (frames of HEIGHT rows top-down, WIDTH RGB triplets each)\n"
                 "and FILE.rgb.json describing it.\n");
         exit(2);
@@ -71,6 +85,30 @@ namespace
         const double v = strtod(s, &end);
         if (errno != 0 || end == s || *end != 0) usage((std::string("bad number for ") + what).c_str());
         return v;
+    }
+
+    // "12:34[:56]" (on 2026-01-05, a Monday) or "2026-12-06 12:34[:56]": the
+    // lamp's local time when the run starts. Taken as UTC with no offset, so
+    // core::civilTime() gives back exactly what was typed.
+    int64_t parseTime(const char* s)
+    {
+        int y = 2026, mo = 1, d = 5, h = 0, mi = 0, sec = 0;
+        const int dated = sscanf(s, "%d-%d-%d %d:%d:%d", &y, &mo, &d, &h, &mi, &sec);
+        if (dated < 5)
+        {
+            y = 2026, mo = 1, d = 5, sec = 0;
+            if (sscanf(s, "%d:%d:%d", &h, &mi, &sec) < 2) usage("--time wants HH:MM[:SS] or YYYY-MM-DD HH:MM[:SS]");
+        }
+        if (mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0 || sec > 59)
+            usage("--time out of range");
+        tm t{};
+        t.tm_year = y - 1900;
+        t.tm_mon = mo - 1;
+        t.tm_mday = d;
+        t.tm_hour = h;
+        t.tm_min = mi;
+        t.tm_sec = sec;
+        return int64_t(timegm(&t));
     }
 
     Options parse(int argc, char** argv)
@@ -91,7 +129,18 @@ namespace
                 const std::string kv = value();
                 const size_t eq = kv.find('=');
                 if (eq == std::string::npos || eq == 0) usage("--set wants key=value");
-                o.sets.emplace_back(kv.substr(0, eq), lround(toNumber(kv.c_str() + eq + 1, "--set")));
+                const std::string key = kv.substr(0, eq);
+                const std::string v = kv.substr(eq + 1);
+                if (v.rfind("press@", 0) == 0)
+                    o.presses.emplace_back(key, toNumber(v.c_str() + 6, "press@"));
+                else
+                    o.sets.emplace_back(key, v);
+            }
+            else if (a == "--text") o.text = value();
+            else if (a == "--time")
+            {
+                o.time = parseTime(value());
+                o.timeSet = true;
             }
             else if (a == "--seconds") o.seconds = toNumber(value(), "--seconds");
             else if (a == "--warmup") o.warmup = toNumber(value(), "--warmup");
@@ -130,8 +179,37 @@ namespace
         case core::Param::Kind::Hue: return "hue";
         case core::Param::Kind::Switch: return "switch";
         case core::Param::Kind::Select: return "select";
+        case core::Param::Kind::Color: return "color";
+        case core::Param::Kind::Range: return "range";
+        case core::Param::Kind::Button: return "button";
+        case core::Param::Kind::Joystick: return "joystick";
+        case core::Param::Kind::Text: return "text";
         }
         return "?";
+    }
+
+    // A value as JSON, in the form --set takes back: a number for the scalar
+    // kinds, "#rrggbb", "lo..hi" or "x,y" for the packed ones, null for a
+    // Button or a Text, which have no value to set.
+    std::string valueJson(const core::Param& p, int16_t v)
+    {
+        char buf[24];
+        const uint16_t u = uint16_t(v);
+        switch (p.kind())
+        {
+        case core::Param::Kind::Color:
+            snprintf(buf, sizeof(buf), "\"#%06x\"", unsigned(core::fromRgb565(u)));
+            return buf;
+        case core::Param::Kind::Range:
+            snprintf(buf, sizeof(buf), "\"%u..%u\"", unsigned(u & 0xFF), unsigned(u >> 8));
+            return buf;
+        case core::Param::Kind::Joystick:
+            snprintf(buf, sizeof(buf), "\"%d,%d\"", int(int8_t(u >> 8)), int(int8_t(u & 0xFF)));
+            return buf;
+        case core::Param::Kind::Button:
+        case core::Param::Kind::Text: return "null";
+        default: return std::to_string(v);
+        }
     }
 
     std::string paramsJson(const core::Effect& e, bool withValues)
@@ -145,10 +223,12 @@ namespace
                 ",\"kind\":\"" + kindName(p->kind()) + "\"" +
                 ",\"min\":" + std::to_string(p->min()) +
                 ",\"max\":" + std::to_string(p->max()) +
-                ",\"def\":" + std::to_string(p->def());
+                ",\"def\":" + valueJson(*p, p->def());
             if (p->kind() == core::Param::Kind::Select)
                 r += ",\"options\":" + jsonString(preview::paramOptions(*p));
-            if (withValues) r += ",\"value\":" + std::to_string(p->get());
+            if (p->kind() == core::Param::Kind::Joystick)
+                r += std::string(",\"spring\":") + (p->spring() ? "true" : "false");
+            if (withValues) r += ",\"value\":" + valueJson(*p, p->get());
             r += "}";
         }
         return r + "]";
@@ -194,20 +274,55 @@ namespace
         core::buildIndexMap(map, kGeometry);
         core::Frame f(pixels, map, kGeometry);
 
+        // What the lamp fills in before every frame (core/Env.h): the text
+        // slot, and the clock - invalid without --time, as before NTP.
+        static char text[core::kTextMax + 1];
+        core::Env& env = core::envWritable();
+        core::copyUtf8(text, sizeof(text), o.text.c_str());
+        env.text = text;
+        env.clock = o.timeSet ? core::civilTime(o.time, 0) : core::Clock{};
+
         core::Effect* e = info->construct(arena);
-        for (const auto& [key, value] : o.sets)
+        const auto find = [&](const std::string& key) -> core::Param*
         {
             core::Param* p = e->params();
             while (p != nullptr && preview::paramKey(*p) != key) p = p->next();
+            if (p == nullptr) fprintf(stderr, "preview: %s has no param \"%s\"\n", o.effect.c_str(), key.c_str());
+            return p;
+        };
+        for (const auto& [key, value] : o.sets)
+        {
+            core::Param* p = find(key);
+            int16_t v = 0;
+            if (p != nullptr && !p->parse(value.c_str(), v))
+            {
+                fprintf(stderr, "preview: bad value \"%s\" for %s (%s)\n", value.c_str(), key.c_str(),
+                        kindName(p->kind()));
+                p = nullptr;
+            }
             if (p == nullptr)
             {
-                fprintf(stderr, "preview: %s has no param \"%s\"\n", o.effect.c_str(), key.c_str());
                 e->~Effect();
                 return 2;
             }
-            const long clamped = value < -32768 ? -32768 : (value > 32767 ? 32767 : value);
-            p->set(int16_t(clamped));
+            p->set(v);
         }
+        // Presses in time order, each fired before the first frame at or after it.
+        std::vector<std::pair<double, core::Param*>> presses;
+        for (const auto& [key, at] : o.presses)
+        {
+            core::Param* p = find(key);
+            if (p == nullptr || p->kind() != core::Param::Kind::Button)
+            {
+                if (p != nullptr) fprintf(stderr, "preview: %s is not a button; press@ is for buttons\n", key.c_str());
+                e->~Effect();
+                return 2;
+            }
+            presses.emplace_back(at * 1000.0, p);
+        }
+        std::sort(presses.begin(), presses.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        size_t nextPress = 0;
 
         f.clear();
         e->begin(f);
@@ -241,6 +356,9 @@ namespace
             const long nowMs = lround(clockMs);
             const long dt = nowMs - lastMs;
             lastMs = nowMs;
+            if (o.timeSet) env.clock = core::civilTime(o.time + nowMs / 1000, 0, uint16_t(nowMs % 1000));
+            while (nextPress < presses.size() && presses[nextPress].first <= double(nowMs))
+                presses[nextPress++].second->set(1);
             e->render(f, uint16_t(dt > 1000 ? 1000 : dt));
             if (i < warmupFrames) continue;
 
@@ -276,15 +394,26 @@ namespace
             e->~Effect();
             return 1;
         }
+        std::string start = "null";
+        if (o.timeSet)
+        {
+            const core::Clock c = core::civilTime(o.time, 0);
+            char buf[32];
+            snprintf(buf, sizeof(buf), "\"%04u-%02u-%02u %02u:%02u:%02u\"", c.year, c.month, c.day, c.hour,
+                     c.minute, c.second);
+            start = buf;
+        }
         fprintf(meta,
                 "{\"effect\":%s,\"width\":%d,\"height\":%d,\"frames\":%ld,\"fps\":%g,"
                 "\"seconds\":%g,\"warmup\":%g,\"seed\":%u,\"jitter\":%s,\"brightness\":%d,"
-                "\"params\":{",
+                "\"text\":%s,\"time\":%s,\"presses\":%zu,\"params\":{",
                 effectJson(*info, *e, true).c_str(), MATRIX_WIDTH, MATRIX_HEIGHT, frames, o.fps,
-                o.seconds, o.warmup, o.seed, o.jitter ? "true" : "false", o.brightness);
+                o.seconds, o.warmup, o.seed, o.jitter ? "true" : "false", o.brightness,
+                jsonString(text).c_str(), start.c_str(), presses.size());
         bool first = true;
         for (core::Param* p = e->params(); p != nullptr; p = p->next(), first = false)
-            fprintf(meta, "%s%s:%d", first ? "" : ",", jsonString(preview::paramKey(*p)).c_str(), p->get());
+            fprintf(meta, "%s%s:%s", first ? "" : ",", jsonString(preview::paramKey(*p)).c_str(),
+                    valueJson(*p, p->get()).c_str());
         fprintf(meta, "}}\n");
         fclose(meta);
 

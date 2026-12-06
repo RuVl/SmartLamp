@@ -17,6 +17,7 @@
 
 #include <atomic>
 
+#include "core/Env.h"
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/Registry.h"
@@ -88,11 +89,29 @@ namespace app
 
         [[nodiscard]] bool hasParams() const { return effect_ != nullptr && effect_->params() != nullptr; }
 
-        // Sets a parameter of the active effect by key. False if there is none.
-        bool setParam(const char* key, int16_t value);
+        // Sets a parameter of the active effect by key, from text as MQTT and
+        // the simulator send it: a number, or the readable form of a
+        // composite kind (core::Param::parse). False if there is no such
+        // parameter or the text does not parse.
+        bool setParam(const char* key, const char* text);
 
-        // The same for a Param handed out by forEachParam().
+        // The same for a Param handed out by forEachParam(). A Button is
+        // pressed; a momentary kind (Button, spring Joystick) is neither
+        // stored nor published.
         void setParam(core::Param& p, int16_t value);
+
+        // --- the text slot (core/Env.h): one per lamp, not per effect ---
+        // Stores and schedules the text for the next frame. From loop() only.
+        void setText(const char* utf8);
+
+        // The panel wrote the database itself (its Input binds to the key);
+        // only flags the reload, so it is safe from the sys context.
+        void textEdited() { textDirty_.store(true, std::memory_order_relaxed); }
+
+        [[nodiscard]] const char* text() const { return text_; }
+
+        // Time zone index (hal/Clock.h). From loop() only.
+        void setTimeZone(uint8_t zone);
 
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
@@ -140,8 +159,12 @@ namespace app
 
         void markChanged() { changed_ = true; }
 
+        // Copies the stored text into text_ and tells the effects (core::Env).
+        void loadText();
+
         static constexpr uint16_t kPixelCount = MATRIX_WIDTH * MATRIX_HEIGHT;
         static constexpr uint16_t kFrameIntervalMs = 1000 / 60;
+        static constexpr uint16_t kMaxStepMs = 100;
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;
@@ -180,6 +203,12 @@ namespace app
         uint16_t transitionMs_ = 0;
         std::atomic<bool> activated_{false};
         std::atomic<uint16_t> fps_{0};
+
+        // The text effects read, through core::env(). Rewritten only by
+        // loadText() in tick(), which runs in loop() like render(): a frame
+        // never sees half an edit. Static, not a String: 65 bytes, no heap.
+        char text_[core::kTextMax + 1] = {};
+        std::atomic<bool> textDirty_{false};
 
         uint32_t lastRenderMs_ = 0;
         uint32_t fpsWindowMs_ = 0;
