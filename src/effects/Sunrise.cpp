@@ -19,7 +19,7 @@ namespace
 
     // Night to day, from the top of the sky; lower rows are further along.
     const TProgmemRGBPalette16 kSky FL_PROGMEM = {
-        0x00000C, 0x010317, 0x040723, 0x0C0931, 0x1B0C3C, 0x310F45, 0x551648, 0x7E1F48,
+        0x020824, 0x040B30, 0x0A0D3A, 0x160E44, 0x1B0C3C, 0x310F45, 0x551648, 0x7E1F48,
         0xAB2D2E, 0xD53E18, 0xEF5D18, 0xFF7D21, 0xFF9D38, 0xFFBA5C, 0xFFD48A, 0xFFE8C0,
     };
 
@@ -27,6 +27,12 @@ namespace
     // the low one. Scattered by hand - a hash lines them up on 16x16.
     constexpr uint8_t kStarCount = 9;
     const uint8_t kStars[kStarCount] CORE_PROGMEM = {0x21, 0x63, 0xB0, 0xE4, 0x46, 0x92, 0xD7, 0x15, 0x78};
+
+    // A dawn started by hand begins here, at 7/20: a violet sky with stars
+    // and the glow of the sun under the horizon. From true night at 5 %
+    // the lamp would look switched off for five minutes. The clock mode
+    // keeps the whole ramp - black at 4 am is what a wake-up light wants.
+    constexpr uint32_t kManualStart20 = 7;
 
     struct Sunrise final : core::Effect
     {
@@ -40,7 +46,7 @@ namespace
         void begin(core::Frame& f) override
         {
             f.clear();
-            elapsed_ = 0;
+            elapsed_ = durationMs() * kManualStart20 / 20;
             manual_ = false;
         }
 
@@ -48,7 +54,7 @@ namespace
         {
             if (restart.pressed())
             {
-                elapsed_ = 0;
+                elapsed_ = durationMs() * kManualStart20 / 20;
                 manual_ = true;
             }
             draw(f, dtMs, progress(dtMs));
@@ -109,13 +115,16 @@ namespace
         void draw(core::Frame& f, uint16_t dtMs, uint16_t p)
         {
             const uint32_t p8 = p >> 8; // 0..255
-            // The lamp's own brightness ramps along the dawn, slow at first:
-            // light is perceived roughly as its square root, so a linear ramp
-            // would look done halfway through.
+            // The lamp's own brightness ramps along the dawn as p^1.5, slow at
+            // first: light is perceived roughly as its square root, so a
+            // linear ramp would look done halfway through (p^2 is too slow at
+            // the start). From the 16-bit progress, or a long dawn brightens
+            // in visible steps.
             const uint8_t lo = bri.lo();
             const uint8_t hi = bri.hi();
-            const uint32_t pp = (p8 * p8) >> 8;
-            const auto env = uint8_t(((lo * 255U) + (hi > lo ? (hi - lo) * 255U * pp / 255U : 0)) / 100U);
+            const uint32_t pp = (uint32_t(p) * core::isqrt32(uint32_t(p) << 16)) >> 16; // 0..65534
+            const auto env = uint8_t((uint32_t(lo) * 65535U * 255U / 100U
+                                      + (hi > lo ? uint64_t(hi - lo) * pp * 255U / 100U : 0)) / 65535U);
 
             // The sun climbs from three pixels below the edge to the upper
             // third and grows a little; low, it is deep red.
@@ -123,11 +132,12 @@ namespace
             const core::Q8 cy = core::q8(-3) + core::Q8((p8 * 13 * 256) >> 8);
             const core::Q8 r = core::q8(1.5) + core::Q8((p8 * 384) >> 8);
             const core::Q8 glow = core::q8(4) + core::Q8((p8 * 3 * 256) >> 8);
-            const CRGB sun = blend(CRGB(255, 70, 5), CRGB(255, 245, 215), uint8_t(p8));
+            const CRGB sun = blend(CRGB(255, 70, 5), CRGB(255, 250, 230), uint8_t(p8));
             const auto skyBase = uint8_t((p8 * 215) >> 8);
-            // The sky stays well below the sun until the very end, so the
-            // disc reads as the brightest thing in it.
-            const auto skyLevel = uint8_t(90 + ((pp * 165) >> 8));
+            // The sky stays at most 70 % until the last stretch, so the disc
+            // reads as the brightest thing in it; then the day catches up.
+            const uint32_t late = p8 > 217 ? p8 - 217 : 0; // the last 15 %
+            const auto skyLevel = uint8_t(90 + ((pp >> 8) * 89 >> 8) + late * 76 / 38);
 
             for (uint8_t y = 0; y < f.height(); ++y)
             {
@@ -158,13 +168,13 @@ namespace
             stars(f, dtMs, p8);
         }
 
-        // A handful of stars in the upper sky, twinkling, gone by the time the
+        // A handful of stars in the upper sky, twinkling, fading out as the
         // sky turns rose. They do not follow the brightness ramp: at 5 % the
-        // night sky itself is black, and a starry night is the whole point.
+        // night sky itself is nearly black, and a starry night is the point.
         void stars(core::Frame& f, uint16_t dtMs, uint32_t p8)
         {
-            if (p8 >= 72) return;
-            const auto fade = uint8_t(255 - p8 * 255 / 72);
+            if (p8 >= 110) return;
+            const auto fade = uint8_t(p8 <= 72 ? 255 : 255 - (p8 - 72) * 255 / 38);
             // About a noise cell every 1.5 s: a slow twinkle. Noise repeats
             // every 65536, so the wrap of the counter is seamless.
             twinkle_ = uint16_t(twinkle_ + ((dtMs * 11U) >> 6));
