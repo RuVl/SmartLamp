@@ -32,7 +32,15 @@ namespace
 
     // A 4x4 ordered-dither sequence: consecutive frames land far apart, and
     // every 16 frames cover the pixel evenly. Low 2 bits x, high 2 bits y.
-    constexpr uint8_t kJitter[16] = {0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12};
+    // 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12: each bit of the
+    // frame number flips a fixed set of bits, so it is computed - a table
+    // indexed at run time would sit in DRAM.
+    constexpr uint8_t jitterAt(uint8_t i)
+    {
+        return uint8_t(((i & 1) ? 10 : 0) ^ ((i & 2) ? 2 : 0) ^ ((i & 4) ? 5 : 0) ^ ((i & 8) ? 1 : 0));
+    }
+    static_assert(jitterAt(0) == 0 && jitterAt(1) == 10 && jitterAt(5) == 15 && jitterAt(11) == 9 && jitterAt(15) == 12,
+                  "jitter sequence");
 
     struct Julia final : core::Effect
     {
@@ -99,8 +107,9 @@ namespace
             // average over the pixel's area. Without it a fractal at 16x16 is
             // speckle - single samples of detail far finer than a pixel.
             ++jitter_;
-            const int32_t jx = int32_t((kJitter[jitter_ & 15] & 3) * 64) - 96; // -3/8 .. 3/8 px, Q8
-            const int32_t jy = int32_t((kJitter[jitter_ & 15] >> 2) * 64) - 96;
+            const uint8_t j = jitterAt(uint8_t(jitter_ & 15));
+            const int32_t jx = int32_t((j & 3) * 64) - 96; // -3/8 .. 3/8 px, Q8
+            const int32_t jy = int32_t((j >> 2) * 64) - 96;
             const int32_t x0 = -int32_t((int64_t(ux) * (hx - jx) - int64_t(uy) * (hy - jy)) >> 8);
             const int32_t y0 = -int32_t((int64_t(uy) * (hx - jx) + int64_t(ux) * (hy - jy)) >> 8);
 
