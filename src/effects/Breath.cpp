@@ -2,7 +2,6 @@
 // in, holds, shrinks while you breathe out; over a session it turns dimmer and
 // warmer and finally goes dark.
 #include <FastLED.h>
-#include <math.h>
 
 #include "core/Polar.h"
 #include "core/Registry.h"
@@ -20,7 +19,9 @@ namespace
         uint16_t in, holdIn, out, holdOut; // ms
     };
 
-    // A switch, not a table: a const table would sit in DRAM on the ESP8266.
+    // Three cases of four values each. (Beware: GCC may turn a dense switch
+    // that returns constants into a lookup table in DRAM - check `nm` for
+    // CSWTCH when adding cases; this one stays code.)
     Rhythm rhythm(uint8_t which)
     {
         switch (which)
@@ -79,26 +80,23 @@ namespace
             }
             tone.nscale8_video(level);
 
-            shimmer_ = uint16_t(shimmer_ + ((dtMs * 3U) >> 1));
+            shimmer_ = uint16_t(shimmer_ + (dtMs >> 1)); // a slow drift: ~10 px/s of faint noise
             draw(f, tone, kRMin + int32_t(fill * float(kRMax - kRMin)), hold, fill);
         }
 
     private:
         static uint32_t sessionLength(uint8_t which)
         {
-            switch (which)
-            {
-            case 1: return 5UL * 60000;
-            case 2: return 10UL * 60000;
-            case 3: return 15UL * 60000;
-            case 4: return 20UL * 60000;
-            case 5: return 30UL * 60000;
-            default: return 0; // endless
-            }
+            // 0 endless, then 5, 10, 15, 20, 30 minutes. Arithmetic, not a
+            // switch: GCC turns that switch into a lookup table in DRAM.
+            const uint8_t minutes = which >= 5 ? 30 : uint8_t(which * 5);
+            return uint32_t(minutes) * 60000UL;
         }
 
-        // Sine in-out: a breath starts and ends slowly.
-        static float ease(float t) { return 0.5f - 0.5f * cosf(t * 3.14159265f); }
+        // Smoothstep: a breath starts and ends slowly. Within 1 % of a sine
+        // in-out, and without cosf, whose argument reduction drags ~1 KB of
+        // newlib tables into DRAM on the ESP8266.
+        static float ease(float t) { return t * t * (3.0f - 2.0f * t); }
 
         void draw(core::Frame& f, CRGB tone, int32_t radius, bool hold, float fill)
         {
@@ -120,7 +118,9 @@ namespace
                     // While holding, the glow shimmers faintly, like held breath.
                     if (hold && v > 0)
                     {
-                        const int32_t n = int32_t(inoise8(uint16_t(x * 50), uint16_t(y * 50), shimmer_)) - 128;
+                        // 2D noise drifting sideways: a quarter of the cost
+                        // of 3D noise over 256 pixels.
+                        const int32_t n = int32_t(inoise8(uint16_t(x * 50 + shimmer_), uint16_t(y * 50))) - 128;
                         v += (v * n) >> 9;
                     }
                     if (v < ambient) v = ambient;
