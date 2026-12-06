@@ -1,6 +1,6 @@
 // Burning bush: fire burning outward from the centre in every direction, a
-// small sun of flame tongues. "Внутрь" turns it into a vortex of flame
-// collapsing into the centre.
+// small sun of flame tongues. "Внутрь" reverses the flow and twists it, so the
+// same tongues swirl back into the heart like a vortex.
 //
 // The «Огонь» noise engine in polar coordinates. The noise is sampled on a
 // circle (cos a, sin a) rather than at the angle itself, so there is no seam
@@ -51,15 +51,16 @@ namespace
         {
             if (dtMs > 50) dtMs = 50;
             configure();
-            flow_ += uint32_t(flowPerMs_) * dtMs;
+            const bool in = inward.on();
+            // Outward the noise flows from the centre to the edge; inward it
+            // runs the other way. Only the increment changes sign, so flipping
+            // the switch does not jump the picture.
+            const uint32_t step = uint32_t(flowPerMs_) * dtMs;
+            flow_ = in ? flow_ + step : flow_ - step;
             z_ += uint32_t(flowPerMs_ / 4) * dtMs;
             spin_ += dtMs;
 
-            const bool in = inward.on();
-            // Outward the noise flows from the centre to the edge; inward it
-            // runs the other way, and the heat sits at the rim instead.
-            const auto flow = uint16_t(flow_ >> 8);
-            const auto t = uint16_t(in ? flow : uint16_t(0 - flow));
+            const auto t = uint16_t(flow_ >> 8);
             const auto z = uint16_t(z_ >> 8);
             uint16_t k = uint16_t((uint32_t(150) * dtMs) >> 4);
             if (k > 255) k = 255;
@@ -69,8 +70,9 @@ namespace
                 {
                     const uint8_t r = core::polarRadius(x, y); // 16 per px
                     uint8_t a = core::polarAngle(x, y);
-                    // Inward, the angle twists with the radius: a vortex.
-                    if (in) a = uint8_t(a + (r >> 3) + uint8_t(spin_ >> 6));
+                    // Inward, the angle twists with the radius and turns: the
+                    // tongues become spiral arms drawn into the heart.
+                    if (in) a = uint8_t(a + (r >> 2) + uint8_t(spin_ >> 5));
                     // A point on a circle in the noise plane: continuous all
                     // the way round, unlike the angle itself.
                     const auto u = uint16_t((uint16_t(cos8(a)) * ring_) >> 8);
@@ -79,13 +81,10 @@ namespace
                     int16_t n = int16_t(inoise8(uint16_t(u + z), uint16_t(v + 7000), w));
                     n = int16_t(((n - 128) * 3) / 2 + 128);
 
-                    // Distance from the fire's source: the centre, or the
-                    // corners (170 is a corner's radius), so inward flames
-                    // lick in from the edges rather than filling a ring.
-                    const uint8_t d = in ? uint8_t(r < 170 ? 170 - r : 0) : r;
-                    int16_t target = int16_t(n - ((int16_t(d) * loss_) >> 4));
-                    // A solid white-hot heart under the tongues.
-                    if (!in && d < 40) target = int16_t(target + (40 - d) * 3);
+                    // The source stays the centre in both modes: a hot heart
+                    // that the tongues leave or return to.
+                    int16_t target = int16_t(n - ((int16_t(r) * loss_) >> 4));
+                    if (r < 40) target = int16_t(target + (40 - r) * 3);
                     if (target < 0) target = 0;
                     if (target > 255) target = 255;
 
