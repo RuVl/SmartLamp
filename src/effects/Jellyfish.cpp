@@ -1,6 +1,6 @@
 // Jellyfish: one or two glowing jellies in the dark deep, with marine snow
 // drifting past. The bell pulses - contracts, thrusts, relaxes, sinks - and
-// four soft tentacles trail behind with real inertia; a pulse of light runs
+// four long tentacles trail behind with real inertia; a pulse of light runs
 // down them on every contraction.
 #include <FastLED.h>
 #include "core/Curve.h"
@@ -12,8 +12,12 @@
 namespace
 {
     constexpr uint8_t kMaxJellies = 2;
-    constexpr uint8_t kTentacles = 4;
-    constexpr uint8_t kNodes = 4; // free nodes per tentacle; the anchor on the rim is the fifth
+    // Three strands about two pixels apart: four on a 5-px bell merge into a
+    // solid block, which reads as a blob.
+    constexpr uint8_t kTentacles = 3;
+    // Free nodes per tentacle, one pixel apart: at 16x16 a jelly reads as
+    // "small dome, long strands", so the strands are twice the bell's height.
+    constexpr uint8_t kNodes = 6;
     constexpr uint8_t kSnow = 10;
     constexpr int32_t kSegment = 256; // one pixel between nodes, Q8
 
@@ -30,9 +34,9 @@ namespace
 
     struct Jellyfish final : core::Effect
     {
-        PARAM(count, "Медузы", core::Select{FSTR("1;2"), 1});
+        PARAM(count, "Медузы", core::Select{FSTR("1;2"), 0});
         PARAM(rhythm, "Ритм", 1, 100, 40);
-        PARAM(hue, "Оттенок", core::Hue{180});
+        PARAM(hue, "Оттенок", core::Hue{210}); // pink-magenta glows against the navy; violet does not
 
         void begin(core::Frame& f) override
         {
@@ -69,18 +73,18 @@ namespace
     private:
         static void spawn(Jelly& j, uint8_t i)
         {
-            j.x = i == 0 ? 5.0f : 11.0f;
-            j.y = i == 0 ? 7.0f : 4.0f;
+            j.x = i == 0 ? 6.0f : 11.0f;
+            j.y = i == 0 ? 9.0f : 11.0f;
             j.vx = j.vy = 0;
             j.heading = 16384;
             j.tx = int8_t(random8(3, 13));
-            j.ty = int8_t(random8(6, 12));
+            j.ty = int8_t(random8(7, 12));
             j.retargetMs = 0;
             j.pulse.set(uint16_t(i * 30000));
             for (uint8_t t = 0; t < kTentacles; ++t)
                 for (uint8_t k = 0; k < kNodes; ++k)
                 {
-                    const auto x = int16_t((j.x + float(t) * 0.8f - 1.2f) * 256.0f);
+                    const auto x = int16_t((j.x + float(t) * 2.4f - 2.4f) * 256.0f);
                     const auto y = int16_t((j.y - float(k + 1)) * 256.0f);
                     j.node[t][k][0] = j.prev[t][k][0] = x;
                     j.node[t][k][1] = j.prev[t][k][1] = y;
@@ -123,7 +127,7 @@ namespace
             if (j.retargetMs == 0 || ax * ax + ay * ay < 2.0f)
             {
                 j.tx = int8_t(random8(3, 13));
-                j.ty = int8_t(random8(6, 12));
+                j.ty = int8_t(random8(7, 12));
                 j.retargetMs = uint16_t(5000 + random16(5000));
             }
             // Turn slowly towards the target (about 40 degrees a second), but
@@ -154,8 +158,8 @@ namespace
             j.y += j.vy * s;
             if (j.x < 2.5f) { j.x = 2.5f; j.vx = 0; }
             if (j.x > 12.5f) { j.x = 12.5f; j.vx = 0; }
-            if (j.y < 4.0f) { j.y = 4.0f; j.vy = 0; }
-            if (j.y > 12.0f) { j.y = 12.0f; j.vy = 0; }
+            if (j.y < 6.5f) { j.y = 6.5f; j.vy = 0; }
+            if (j.y > 12.5f) { j.y = 12.5f; j.vy = 0; }
         }
 
         // Unit vectors of the bell: `dir` along the heading, `side` across it.
@@ -170,20 +174,26 @@ namespace
         {
             const Frame2 d = dirOf(j.heading);
             const auto ox = int32_t(j.x * 256.0f), oy = int32_t(j.y * 256.0f);
-            const int32_t rx = 870 - (c * 230 >> 8); // bell half-width, Q8, as in bell()
-            // Verlet: keep 96 % of last frame's motion (per 16 ms), plus a
+            const int32_t rx = bellRx(c); // as in bell()
+            // Verlet: keep 96 % of last frame's motion per 16 ms, plus a
             // little gravity and a pull opposite to the heading, so the
-            // tentacles stream behind as the bell swims.
-            const int32_t keep = 256 - (dtMs * 10 >> 4);
-            const int32_t gx = -(d.dx >> 13), gy = -(d.dy >> 13) - 2;
+            // tentacles stream behind as the bell swims. Both scale with dt
+            // (capped: past ~100 ms a step is a stall, not motion), and keep
+            // never goes negative - that would reverse and amplify the motion.
+            const int32_t dt = dtMs > 100 ? 100 : dtMs;
+            const int32_t keep = 256 - (dt * 10 >> 4);
+            const int32_t gx = -(d.dx >> 12) * dt / 16, gy = (-(d.dy >> 12) - 3) * dt / 16;
             // Light pulse position along the tentacle, in nodes (Q8): runs
             // from the rim to the tips during the first 60 % of the cycle.
             const int32_t pulsePos = p < 39321 ? int32_t(p) * (kNodes + 1) * 256 / 39321 : -512;
             for (uint8_t t = 0; t < kTentacles; ++t)
             {
                 // Anchors spread along the rim, outer ones at the edge.
-                const int32_t spread = (int32_t(t) * 14 - 21) / 3; // -7, -2, 2, 7 eighths of the half-width
+                const int32_t spread = (int32_t(t) - 1) * 7; // -7, 0, 7 eighths of the half-width
                 const int32_t off = rx * spread / 8;
+                // A slow wave runs down each strand so it undulates instead
+                // of hanging like a rod; each strand has its own phase.
+                const int32_t swayPhase = int32_t(p) * 2 + int32_t(t) * 21000;
                 const int32_t axQ = ox + ((-d.dy * off) >> 15), ayQ = oy + ((d.dx * off) >> 15);
                 for (uint8_t k = 0; k < kNodes; ++k)
                 {
@@ -192,8 +202,9 @@ namespace
                     const int32_t vy = ((y - j.prev[t][k][1]) * keep) >> 8;
                     j.prev[t][k][0] = int16_t(x);
                     j.prev[t][k][1] = int16_t(y);
-                    j.node[t][k][0] = int16_t(x + vx + gx);
-                    j.node[t][k][1] = int16_t(y + vy + gy);
+                    const int32_t sway = (core::sinFull(uint16_t(swayPhase - k * 9000)) >> 14) * dt / 16; // up to 2 Q8 a step
+                    j.node[t][k][0] = int16_t(x + vx + gx + ((-d.dy * sway) >> 15));
+                    j.node[t][k][1] = int16_t(y + vy + gy + ((d.dx * sway) >> 15));
                 }
                 // Two passes of distance constraints, from the anchor down:
                 // each node is pulled back to one pixel from its parent.
@@ -216,31 +227,38 @@ namespace
                         py = y;
                     }
                 }
-                // Draw: dim translucent strands, brighter where the pulse is.
+                // Draw: pale glowing strands, fading to the tips, brighter
+                // where the pulse is. A Wu line spreads them over two pixels,
+                // so they need to start bright to survive the lamp's gamma.
                 int32_t px = axQ, py = ayQ;
                 for (uint8_t k = 0; k < kNodes; ++k)
                 {
                     const int32_t x = j.node[t][k][0], y = j.node[t][k][1];
                     const int32_t dist = abs(int32_t(k + 1) * 256 - pulsePos);
-                    const int32_t boost = dist < 256 ? (256 - dist) * 110 >> 8 : 0;
-                    const auto v = uint8_t(110 - k * 15 + boost);
-                    core::lineWu(f, px, py, x, y, CHSV(uint8_t(h + 16), 230, v), core::Blend::Add);
+                    const int32_t boost = dist < 256 ? (256 - dist) * 55 >> 8 : 0;
+                    const auto v = uint8_t(240 - k * 28 + boost);
+                    core::lineWu(f, px, py, x, y, CHSV(uint8_t(h + 16), 150, v), core::Blend::Add);
                     px = x;
                     py = y;
                 }
             }
         }
 
-        // The bell: a half-ellipse dome on the heading axis, translucent
-        // inside, bright at the rim. Integer per pixel over its bounding box.
+        // Bell half-width and height, Q8: 2.8 x 1.8 px relaxed, 2 x 2.4 px
+        // squeezed - a contraction big enough to see from across the room.
+        static int32_t bellRx(uint8_t c) { return 717 - (c * 205 >> 8); }
+        static int32_t bellRy(uint8_t c) { return 460 + (c * 160 >> 8); }
+
+        // The bell: a half-ellipse dome on the heading axis, dark inside,
+        // bright at the rim and along the opening. Integer per pixel over its
+        // bounding box.
         static void bell(core::Frame& f, const Jelly& j, uint8_t c, uint8_t h)
         {
             const Frame2 d = dirOf(j.heading);
             const auto ox = int32_t(j.x * 256.0f), oy = int32_t(j.y * 256.0f);
-            const int32_t rx = 870 - (c * 230 >> 8); // 3.4 px relaxed, 2.5 px squeezed
-            const int32_t ry = 560 + (c * 205 >> 8); // 2.2 px relaxed, 3 px squeezed
+            const int32_t rx = bellRx(c), ry = bellRy(c);
             const int32_t irx = (256 << 8) / rx, iry = (256 << 8) / ry;
-            const uint8_t glow = uint8_t(170 + (c >> 2)); // a squeeze brightens it
+            const uint8_t glow = uint8_t(204 + (c * 51 >> 8)); // a squeeze brightens it by a quarter
             const int32_t x0 = core::q8Floor(ox) - 4, y0 = core::q8Floor(oy) - 4;
             for (int32_t py = y0; py <= y0 + 8; ++py)
                 for (int32_t px = x0; px <= x0 + 8; ++px)
@@ -253,18 +271,18 @@ namespace
                     const int32_t un = (u * iry) >> 8, wn = (w * irx) >> 8; // 256 = on the ellipse
                     const int32_t e = (un * un + wn * wn) >> 8;
                     if (e > 310) continue;
-                    // A glowing outline over a faint body reads as a jelly at
-                    // this size; a filled shape reads as a blob. Bright rim
-                    // over the dome, a bright margin along the opening, a
+                    // A glowing outline over a near-dark body reads as a jelly
+                    // at this size; a filled shape reads as a blob. Bright rim
+                    // over the dome, one bright line along the opening, a
                     // faint fill and a small glowing core.
-                    int32_t a = e < 256 ? 30 : 0;
-                    const int32_t rim = 210 - abs(e - 250) * 4;
+                    int32_t a = e < 256 ? 14 : 0;
+                    const int32_t rim = 300 - abs(e - 250) * 4;
                     if (rim > 0) a += rim;
                     if (e < 256)
                     {
-                        const int32_t margin = 150 - abs(u) * 2;
+                        const int32_t margin = 220 - abs(u) * 4;
                         if (margin > 0) a += margin;
-                        if (e < 50 && u > 96) a += 60;
+                        if (e < 60 && u > 96) a += 50;
                     }
                     if (u < 0) a = a * (u + 96) / 96; // soft cut below the opening
                     if (a <= 0) continue;
@@ -280,7 +298,7 @@ namespace
         {
             for (uint8_t y = 0; y < f.height(); ++y)
             {
-                const CRGB c(0, uint8_t(1 + y / 4), uint8_t(5 + y / 2));
+                const CRGB c(0, uint8_t(2 + y / 3), uint8_t(9 + y));
                 for (uint8_t x = 0; x < f.width(); ++x) f.at(x, y) = c;
             }
             drift_ = uint16_t(drift_ + dtMs * 5);
