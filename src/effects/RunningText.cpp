@@ -8,12 +8,18 @@
 //
 // {время}, {дата} and {день} in the text are replaced with the time, the date
 // and the day of the week from the lamp's clock as the text scrolls.
+//
+// The lamp is a cylinder: the text enters and leaves at the joint at the back
+// (a column straddling it is shared between columns 15 and 0, its real
+// neighbours), and everything behind the letters - the rainbow, the wash,
+// the fire - closes round the lamp.
 
 #include <stddef.h>
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Font.h"
@@ -342,7 +348,8 @@ namespace
             switch (mode_)
             {
             case 1:   // a rainbow flowing across the screen, not stuck to the letters
-                return CHSV(uint8_t(x * 9 + y * 3 - drift), 255, 255);
+                // Once round the wheel per turn of the lamp: no step at the joint.
+                return CHSV(uint8_t(x * (256 / MATRIX_WIDTH) + y * 3 - drift), 255, 255);
             case 2:   // every letter its own colour
                 return CHSV(uint8_t(index * 37 + drift), 240, 255);
             case 3:   // white mask: burn() turns it into fire
@@ -367,14 +374,23 @@ namespace
         // A dim wash of the text's own colours behind it, slowly breathing, so
         // a dark room does not see a black lamp with a few letters on it.
         //
-        // The wash is slow and soft, so noise is sampled on a 5x5 grid (one
-        // node every 4 px, 25 calls a frame instead of 256) and interpolated.
+        // The wash is slow and soft, so noise is sampled on a grid (one node
+        // every 4 px, 20 calls a frame instead of 256) and interpolated. Round
+        // the lamp the grid is 4 nodes wide and closes into a ring (node 4 is
+        // node 0), sampled from ring noise so the wash has no joint.
         void background(const core::Frame& f) const
         {
-            uint8_t grid[5][5];
+            constexpr uint8_t kNodes = MATRIX_WIDTH / 4;
+            uint8_t grid[5][kNodes + 1];
             const auto z = uint16_t(noise_ / 4);
+            core::CylNoise ring;
+            ring.setup(30); // 120 between nodes 4 px apart, as on the flat grid
             for (uint8_t j = 0; j < 5; ++j)
-                for (uint8_t i = 0; i < 5; ++i) grid[j][i] = inoise8(uint16_t(i * 120), uint16_t(j * 120 + z));
+            {
+                for (uint8_t i = 0; i < kNodes; ++i)
+                    grid[j][i] = inoise8(ring.u(uint8_t(i * 4)), ring.v(uint8_t(i * 4)), uint16_t(j * 120 + z));
+                grid[j][kNodes] = grid[j][0];
+            }
             for (uint8_t y = 0; y < f.height(); ++y)
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
@@ -387,7 +403,9 @@ namespace
                     const uint8_t n = lerp8by8(top, bot, fy);
                     const uint8_t level = uint8_t(3 + scale8(n, 9));
                     // Glitter belongs on the letters; the wash takes the plain colour.
-                    CRGB bg = mode_ == 4 ? color_ : paint(int16_t(x), int16_t(y), uint8_t(x / 6));
+                    // Per-letter colours wash as the rainbow does: letter
+                    // bands of the screen would meet at the joint in a step.
+                    CRGB bg = mode_ == 4 ? color_ : (mode_ == 2 ? CHSV(uint8_t(x * (256 / MATRIX_WIDTH) + uint8_t(hue_.get() >> 8)), 240, 255) : paint(int16_t(x), int16_t(y), 0));
                     bg.nscale8_video(scale8(level, uint8_t(255 - m)));
                     px += bg;
                 }
@@ -416,21 +434,27 @@ namespace
                 ++tick_;
                 // Cooling noise, one 2D sample per 2x2 cell: 64 calls a step,
                 // not 240 - the tongues are wider than a pixel anyway.
+                // Ring noise, so the tongues close round the lamp; the old
+                // sideways drift of the noise is a slow turn of the ring.
                 uint8_t cool2[MATRIX_WIDTH / 2 + 1];
+                core::CylNoise ring;
+                ring.setup(70, uint16_t(tick_ * 176u));
                 for (uint8_t y = uint8_t(h - 1); y >= 1; --y)
                 {
                     if (y == h - 1 || (y & 1) == 1)
                         for (uint8_t i = 0; i < (w + 1) / 2; ++i)
                         {
-                            const uint8_t n = inoise8(uint16_t(i * 140 + tick_ * 3), uint16_t((y >> 1) * 100 - tick_ * 14));
+                            const auto c = uint8_t(i * 2);
+                            const uint8_t n = inoise8(ring.u(c), ring.v(c), uint16_t((y >> 1) * 100 - tick_ * 14));
                             const uint8_t spread = qsub8(n, 64);
                             cool2[i] = uint8_t(8 + scale8(qadd8(spread, spread), 80));
                         }
                     for (uint8_t x = 0; x < w; ++x)
                     {
                         const uint8_t* below = &heat_[(y - 1) * w];
-                        const uint16_t l = below[x > 0 ? x - 1 : x];
-                        const uint16_t r = below[x + 1 < w ? x + 1 : x];
+                        // Heat spreads across the joint like anywhere else.
+                        const uint16_t l = below[core::wrapX(x > 0 || core::kWrapX ? x - 1 : x)];
+                        const uint16_t r = below[core::wrapX(x + 1 < w || core::kWrapX ? x + 1 : x)];
                         const uint16_t rise = uint16_t((below[x] * 2 + l + r) >> 2);
                         // Cooling from noise, not random8: tongues that waver
                         // over several frames instead of flickering per frame.
