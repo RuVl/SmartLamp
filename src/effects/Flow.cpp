@@ -5,11 +5,17 @@
 // the current flows in, so they follow lanes across the matrix instead of
 // popping up in the middle of nowhere.
 //
+// The lamp is a tube: the field is noise sampled on a ring (column x is an
+// angle), so it is continuous across the joint, and a mote that crosses it
+// comes back on the other side. Motes enter and leave only at the top and
+// the bottom; one that has to start elsewhere fades in.
+//
 // After Aurora's PatternFlowField (MIT), rewritten.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -20,12 +26,13 @@
 namespace
 {
     constexpr uint8_t kMaxParticles = 32;
-    constexpr int32_t kMargin = 2 * 256; // noise is sampled at x + margin, so a mote just off the edge reads its own field
+    constexpr int32_t kMargin = 2 * 256; // noise is sampled at y + margin, so a mote just off the edge reads its own field
 
     struct Mote
     {
         int16_t x, y;  // Q8 px
         uint16_t life; // ms left; respawns at 0, so nothing piles up in a sink of the field
+        uint8_t in;    // fade-in, 0..255: a mote born away from an edge does not pop up
     };
 
     struct Flow final : core::Effect
@@ -84,7 +91,7 @@ namespace
                 Mote& m = motes_[i];
                 if (fresh_ || m.life == 0)
                 {
-                    respawn(m, sc, z, w, h);
+                    respawn(m, w, h);
                     continue;
                 }
                 const uint8_t a = angle(m.x, m.y, sc, z);
@@ -92,10 +99,10 @@ namespace
                 const int16_t oy = m.y;
                 // One expression, so a slow mote keeps its exact heading
                 // instead of being rounded to a few directions.
-                m.x = int16_t(m.x + (int32_t(core::icos8(a)) - 128) * pxPerSec_ * sim / 128000);
+                m.x = int16_t(core::wrapQ8(m.x + (int32_t(core::icos8(a)) - 128) * pxPerSec_ * sim / 128000));
                 m.y = int16_t(m.y + (int32_t(core::isin8(a)) - 128) * pxPerSec_ * sim / 128000);
 
-                const bool off = m.x < -256 || m.x > w * 256 || m.y < -256 || m.y > h * 256;
+                const bool off = m.y < -256 || m.y > h * 256;
                 if (off || m.life <= dtMs)
                 {
                     m.life = 0;
@@ -105,11 +112,15 @@ namespace
 
                 // Fade out before dying; births are at the edge, where a mote
                 // appearing reads as flowing in.
-                const uint8_t out = m.life < 600 ? uint8_t(m.life * 255 / 600) : 255;
+                uint8_t out = m.life < 600 ? uint8_t(m.life * 255 / 600) : 255;
+                m.in = uint8_t(m.in > 255 - dtMs / 2 ? 255 : m.in + dtMs / 2); // ~0.5 s
+                if (m.in < out) out = m.in;
                 // Skip the dark end of a linear palette: an invisible mote.
                 const uint8_t idx = uint8_t(48 + scale8(uint8_t(i * 21 + hue), 207));
                 const CRGB c = p(idx, out);
-                if (ox != m.x || oy != m.y) core::lineWu(f, ox, oy, m.x, m.y, c, core::Blend::Max);
+                // From where it was, the short way round the joint.
+                const int16_t sx = int16_t(m.x - core::dxWrapQ8(m.x - ox));
+                if (sx != m.x || oy != m.y) core::lineWu(f, sx, oy, m.x, m.y, c, core::Blend::Max);
                 core::pointWu(f, m.x, m.y, c, core::Blend::Max);
             }
             fresh_ = false;
@@ -120,50 +131,30 @@ namespace
         static constexpr uint16_t kLifeSpan = 3000;
 
         // Twice the noise as the angle: inoise8 rarely leaves 40..215, and
-        // doubling covers every direction.
+        // doubling covers every direction. x is an angle round the lamp: the
+        // ring in the noise plane has a circumference of 16 columns x sc, so
+        // neighbouring columns are sc apart as on a flat field, and the
+        // circle's centre drifts with time instead of a third axis.
+        // (core::CylNoise does the same per whole column; a mote needs it at
+        // its subpixel x.)
         static uint8_t angle(int32_t x, int32_t y, uint16_t sc, uint16_t z)
         {
-            const auto nx = uint16_t((x + kMargin) * sc / 256);
+            const auto turn = uint16_t(core::wrapQ8(x) << 4); // 16 columns = 65536
+            const int32_t radius = int32_t(uint32_t(core::kCylWidth) * sc * 10430u >> 16);
+            const auto nu = uint16_t(32768 + z + ((radius * core::icos16(turn)) >> 15));
+            const auto nv = uint16_t(32768 + (z >> 1) + ((radius * core::isin16(turn)) >> 15));
             const auto ny = uint16_t((y + kMargin) * sc / 256);
-            return uint8_t(inoise8(nx, ny, z) * 2);
+            return uint8_t(inoise8(nu, nv, ny) * 2);
         }
 
-        // A point on the edge where the field flows into the matrix, so the
-        // mote travels across it along a lane. A few tries; if the field
-        // flows out everywhere it tried, anywhere will do.
-        static void respawn(Mote& m, uint16_t sc, uint16_t z, uint8_t w, uint8_t h)
+        // Anywhere round the lamp, faded in: a tube has no side for the
+        // current to come in from, and edge births only at the top and the
+        // bottom crowd the rims with motes crawling along them.
+        static void respawn(Mote& m, uint8_t w, uint8_t h)
         {
-            for (uint8_t attempt = 0; attempt < 10; ++attempt)
-            {
-                const uint8_t side = random8(4);
-                int32_t x, y;
-                if (side < 2)
-                {
-                    x = int32_t(random16(uint16_t(w * 256))) - 128;
-                    y = side == 0 ? -128 : h * 256 - 128;
-                }
-                else
-                {
-                    y = int32_t(random16(uint16_t(h * 256))) - 128;
-                    x = side == 2 ? -128 : w * 256 - 128;
-                }
-                const uint8_t a = angle(x, y, sc, z);
-                const int32_t vx = int32_t(core::icos8(a)) - 128;
-                const int32_t vy = int32_t(core::isin8(a)) - 128;
-                const bool inward = (side == 0 && vy > 60) || (side == 1 && vy < -60) || (side == 2 && vx > 60) ||
-                                    (side == 3 && vx < -60);
-                if (inward || attempt == 9)
-                {
-                    m.x = int16_t(x);
-                    m.y = int16_t(y);
-                    break;
-                }
-            }
-            if (m.x < -128 || m.y < -128 || m.x > w * 256 || m.y > h * 256)
-            {
-                m.x = int16_t(random16(uint16_t(w * 256)));
-                m.y = int16_t(random16(uint16_t(h * 256)));
-            }
+            m.x = int16_t(random16(uint16_t(w * 256)));
+            m.y = int16_t(random16(uint16_t(h * 256)));
+            m.in = 0;
             m.life = uint16_t(kLifeMin + random16(kLifeSpan));
         }
 
