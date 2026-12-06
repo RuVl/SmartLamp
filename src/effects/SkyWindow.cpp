@@ -1,0 +1,336 @@
+// Sky through a window, following the real time of day.
+//
+// Navy night with stars and the moon in its real phase; the blue hour; the
+// sunrise painting the horizon; a pale midday with drifting clouds; the
+// golden hour and a long red sunset - all from the lamp's clock and the
+// sunrise and sunset the owner sets. Below the sky a landscape: hills, the
+// sea, a town or a forest.
+//
+// Until the lamp knows the time, and with Ускоренный день, a whole day passes
+// in two minutes.
+
+#include <FastLED.h>
+
+#include "core/Draw.h"
+#include "core/Env.h"
+#include "core/Osc.h"
+#include "core/Registry.h"
+#include "core/Trig.h"
+
+namespace
+{
+    using core::Q8;
+
+    constexpr uint8_t kHorizon = 4;     // first row of sky
+    constexpr uint32_t kDayMs = 86400000UL;
+
+    // Sky keyframes by sun elevation e (x100): top colour, horizon colour.
+    // In flash; read with CORE_READ_BYTE.
+    constexpr uint8_t kKeys = 7;
+    const uint8_t kSkyKeys[kKeys][7] CORE_PROGMEM = {
+        {uint8_t(-100), 1, 2, 9, 3, 6, 22},          // deep night
+        {uint8_t(-30), 2, 4, 18, 10, 12, 40},         // astronomical twilight
+        {uint8_t(-12), 12, 20, 70, 120, 60, 120},     // blue hour, violet horizon
+        {0, 40, 70, 150, 255, 110, 50},               // sunrise: orange horizon
+        {15, 90, 150, 230, 255, 190, 110},            // golden hour
+        {40, 14, 50, 145, 70, 115, 180},              // day: a real blue, so sun and clouds read
+        {100, 10, 42, 130, 62, 108, 170},             // high noon
+    };
+
+    CRGB key(uint8_t i, uint8_t part)
+    {
+        const uint8_t* k = &kSkyKeys[i][1 + part * 3];
+        return CRGB(CORE_READ_BYTE(k), CORE_READ_BYTE(k + 1), CORE_READ_BYTE(k + 2));
+    }
+
+    int8_t keyE(uint8_t i) { return int8_t(CORE_READ_BYTE(&kSkyKeys[i][0])); }
+
+    uint8_t hash8(uint16_t v)
+    {
+        v ^= v << 7;
+        v ^= v >> 9;
+        v *= 0x2F5B;
+        return uint8_t(v ^ (v >> 8));
+    }
+
+    // Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
+    int32_t daysFromCivil(int32_t y, uint32_t m, uint32_t d)
+    {
+        y -= m <= 2;
+        const int32_t era = (y >= 0 ? y : y - 399) / 400;
+        const auto yoe = uint32_t(y - era * 400);
+        const uint32_t doy = (153 * (m + (m > 2 ? uint32_t(-3) : 9)) + 2) / 5 + d - 1;
+        const uint32_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        return era * 146097 + int32_t(doe) - 719468;
+    }
+
+    struct SkyWindow final : core::Effect
+    {
+        PARAM(sun, "Рассвет — закат", core::Range{0, 96, 28, 70});
+        PARAM(scene, "Пейзаж", core::Select{FSTR("Холмы;Море;Город;Лес"), 0});
+        PARAM(fast, "Ускоренный день", core::Switch{false});
+
+        void begin(core::Frame& f) override
+        {
+            f.clear();
+            // An accelerated day starts in the early evening: the first
+            // minute shows a sunset, the one after it the night.
+            dayMs_ = 16UL * 3600000UL;
+        }
+
+        void render(core::Frame& f, uint16_t dtMs) override
+        {
+            const core::Clock& c = core::env().clock;
+            const bool real = c.valid && !fast.on();
+            if (real)
+                dayMs_ = ((uint32_t(c.hour) * 60 + c.minute) * 60 + c.second) * 1000UL + c.ms;
+            else
+                dayMs_ = (dayMs_ + uint32_t(dtMs) * 720UL) % kDayMs;   // 24 h in 2 min
+            cloud_ += uint32_t(dtMs) * (real ? 1 : 6);
+            twinkle_ += dtMs;
+
+            // Sunrise and sunset, in ms of the day; kept apart by an hour.
+            uint32_t rise = uint32_t(sun.lo()) * 900000UL;
+            uint32_t set = uint32_t(sun.hi()) * 900000UL;
+            if (set < rise + 3600000UL) set = rise + 3600000UL;
+            if (set >= kDayMs) set = kDayMs - 1;
+            if (rise >= set) rise = set > 3600000UL ? set - 3600000UL : 0;
+
+            // Sun elevation proxy, -100..100: a half sine over the day,
+            // another (negative) over the night. Phases are 0..65535 across
+            // the day or the night, -1 when it is the other one.
+            int32_t dayP = -1;
+            int32_t nightP = -1;
+            int16_t s;
+            if (dayMs_ >= rise && dayMs_ < set)
+            {
+                dayP = int32_t((uint64_t(dayMs_ - rise) << 16) / (set - rise));
+                s = core::isin16(uint16_t(dayP >> 1));
+            }
+            else
+            {
+                const uint32_t night = kDayMs - (set - rise);
+                const uint32_t since = (dayMs_ + kDayMs - set) % kDayMs;
+                nightP = int32_t((uint64_t(since) << 16) / night);
+                if (nightP > 65535) nightP = 65535;
+                s = int16_t(-core::isin16(uint16_t(nightP >> 1)));
+            }
+            const auto e100 = int8_t(int32_t(s) * 100 / 32767);
+
+            sky(f, e100);
+            const uint8_t night = e100 < 0 ? uint8_t(e100 < -25 ? 255 : -e100 * 10) : 0;
+            if (night > 0) stars(f, night);
+            if (dayP >= 0) sunDisc(f, dayP, e100);
+            if (nightP >= 0) moon(f, nightP, c, night);
+            clouds(f, e100);
+            land(f, e100, dayP);
+        }
+
+    private:
+        // Sky colour of row y at elevation e100.
+        void sky(const core::Frame& f, int8_t e100)
+        {
+            uint8_t i = 0;
+            while (i + 2 < kKeys && e100 > keyE(uint8_t(i + 1))) ++i;
+            const int16_t e0 = keyE(i);
+            const int16_t e1 = keyE(uint8_t(i + 1));
+            int16_t t = e1 > e0 ? int16_t((int16_t(e100) - e0) * 255 / (e1 - e0)) : 0;
+            t = t < 0 ? 0 : (t > 255 ? 255 : t);
+            top_ = blend(key(i, 0), key(uint8_t(i + 1), 0), uint8_t(t));
+            horizon_ = blend(key(i, 1), key(uint8_t(i + 1), 1), uint8_t(t));
+            for (uint8_t y = 0; y < f.height(); ++y)
+            {
+                // The horizon colour hugs the horizon: a quadratic falloff.
+                const uint8_t up = y <= kHorizon ? 0 : uint8_t((y - kHorizon) * 255 / (f.height() - 1 - kHorizon));
+                const CRGB row = blend(horizon_, top_, uint8_t(255 - scale8(255 - up, 255 - up)));
+                for (uint8_t x = 0; x < f.width(); ++x) f.at(x, y) = row;
+            }
+        }
+
+        void stars(const core::Frame& f, uint8_t night) const
+        {
+            for (uint8_t i = 0; i < 18; ++i)
+            {
+                const uint8_t x = hash8(uint16_t(i * 31 + 7)) % f.width();
+                const auto y = uint8_t(kHorizon + 2 + hash8(uint16_t(i * 57 + 3)) % (f.height() - kHorizon - 2));
+                const uint8_t tw = inoise8(uint16_t(i * 400), uint16_t(twinkle_ / 6));
+                const uint8_t b = scale8(night, uint8_t(60 + scale8(tw, 170)));
+                f.at(x, y) += CRGB(b, b, uint8_t(b * 7 / 8));
+            }
+        }
+
+        // The sun on an arc from the left horizon to the right, red and big
+        // near the horizon, yellow-white high up, with a glow around it.
+        static void sunDisc(const core::Frame& f, int32_t p, int8_t e100)
+        {
+            const Q8 x = core::q8(0.5) + Q8((p * 14) >> 8);
+            const Q8 y = core::q8(kHorizon) + Q8(int32_t(core::isin16(uint16_t(p >> 1))) * 2432 / 32767);   // 9.5 px
+            const uint8_t low = e100 < 30 ? uint8_t((30 - e100) * 8) : 0;   // 0 high .. 240 at horizon
+            const CRGB core = blend(CRGB(255, 240, 200), CRGB(255, 90, 20), low);
+            core::discWu(f, x, y, core::q8(3.2), CRGB(core).nscale8_video(uint8_t(40 + low / 4)), core::Blend::Add);
+            core::discWu(f, x, y, core::q8(1.4), core, core::Blend::Max);
+        }
+
+        // The moon crosses the night sky in its real phase: lit on the right
+        // while waxing, on the left while waning. All integer: libm's sinf
+        // drags 1 KB of reduction tables into DRAM.
+        static void moon(const core::Frame& f, int32_t p, const core::Clock& c, uint8_t night)
+        {
+            uint16_t phase = 22200;   // a fat crescent when the date is unknown
+            if (c.valid)
+            {
+                // Milli-hours since the new moon of 2000-01-06 18:14 UTC,
+                // modulo the synodic month (29.530589 d = 708734 mh).
+                const int64_t mh = (int64_t(daysFromCivil(c.year, c.month, c.day) - 10962) * 24 + c.hour) * 1000 - 18240;
+                int64_t age = mh % 708734;
+                if (age < 0) age += 708734;
+                phase = uint16_t((age << 16) / 708734);
+            }
+            const int32_t k = core::icos16(phase) / 128;   // Q8: 256 new .. -256 full
+            const bool waxing = phase < 32768;
+            const Q8 cx = core::q8(1.5) + Q8((p * 13) >> 8);
+            const Q8 cy = core::q8(kHorizon + 1) + Q8(int32_t(core::isin16(uint16_t(p >> 1))) * 2048 / 32767);   // 8 px
+            constexpr int32_t r = 410;                              // 1.6 px, Q8
+            constexpr int32_t outer = (r + 128) * (r + 128);        // soft rim from r - 0.5 to r + 0.5
+            constexpr int32_t inner = (r - 128) * (r - 128);
+            const uint8_t level = scale8(night, 190);
+            const int16_t px0 = int16_t(core::q8Round(cx));
+            const int16_t py0 = int16_t(core::q8Round(cy));
+            for (int8_t dy = -3; dy <= 3; ++dy)
+            {
+                const int16_t py = int16_t(py0 + dy);
+                if (py < int16_t(kHorizon) || py >= f.height()) continue;
+                const int32_t fy = core::q8(py) - cy;
+                // Half the width of the disc on this row, Q8.
+                const int32_t chord = r * r - fy * fy;
+                const int32_t w = chord <= 0 ? 3 : int32_t(sqrt16(uint16_t(chord >> 4))) * 4 + 3;
+                for (int8_t dx = -3; dx <= 3; ++dx)
+                {
+                    const int16_t px = int16_t(px0 + dx);
+                    if (px < 0 || px >= f.width()) continue;
+                    const int32_t fx = core::q8(px) - cx;
+                    const int32_t d2 = fx * fx + fy * fy;
+                    if (d2 >= outer) continue;
+                    const int32_t lit = d2 <= inner ? 256 : (outer - d2) * 256 / (outer - inner);
+                    int32_t u = fx * 256 / w;                         // -256 left .. 256 right
+                    u = u < -256 ? -256 : (u > 256 ? 256 : u);
+                    const int32_t side = waxing ? (u - k) : (-u - k);
+                    int32_t shade = side * 3 / 2 + 128;               // AA across the terminator
+                    shade = shade < 0 ? 0 : (shade > 256 ? 256 : shade);
+                    // The dark side keeps a faint earthshine.
+                    const int32_t b = lit * (15 + shade * 241 / 256) / 256;
+                    const auto v = uint8_t(level * b / 256);
+                    f.at(uint8_t(px), uint8_t(py)) += CRGB(v, v, uint8_t(v * 7 / 8));
+                }
+            }
+        }
+
+        // A band of noise clouds, lit by the sky: white by day, pink and
+        // gold at the ends of it, a dark veil at night.
+        void clouds(const core::Frame& f, int8_t e100) const
+        {
+            CRGB lit;
+            // White by day, pink at the ends of it, fading into a dark veil
+            // through the twilight - no step anywhere along e100.
+            const CRGB day = CRGB(215, 220, 232);
+            const CRGB pink = CRGB(255, 120, 110);
+            const CRGB veil = CRGB(14, 16, 28);
+            if (e100 > 25) lit = day;
+            else if (e100 > -12) lit = blend(pink, day, uint8_t((e100 + 12) * 6));
+            else if (e100 > -30) lit = blend(veil, pink, uint8_t((e100 + 30) * 14));
+            else lit = veil;
+            const auto t = uint16_t(cloud_ / 25);
+            // z from the full counter: t / 4 would wrap at 16384 and swap the
+            // whole cloud band at once.
+            const auto z = uint16_t(cloud_ / 100);
+            for (uint8_t y = 8; y < 15; ++y)
+            {
+                const uint8_t band = y < 11 ? uint8_t((y - 7) * 70) : uint8_t((15 - y) * 60);
+                for (uint8_t x = 0; x < f.width(); ++x)
+                {
+                    const uint8_t n = inoise8(uint16_t(x * 38 + t), uint16_t(y * 60), z);
+                    const uint8_t a = scale8(qsub8(n, 100), band);
+                    if (a == 0) continue;
+                    CRGB& px = f.at(x, y);
+                    px = blend(px, lit, qadd8(a, qadd8(a, a)));
+                }
+            }
+        }
+
+        // The landscape in front, a silhouette with a hint of the sky's light.
+        void land(const core::Frame& f, int8_t e100, int32_t dayP) const
+        {
+            const uint8_t light = e100 > 0 ? uint8_t(20 + e100 / 2) : uint8_t(e100 > -30 ? 20 + e100 / 2 : 5);
+            switch (uint8_t(scene))
+            {
+            case 1:   // sea: the sky mirrored and darkened, glitter under the sun
+                for (uint8_t y = 0; y < kHorizon; ++y)
+                    for (uint8_t x = 0; x < f.width(); ++x)
+                    {
+                        const uint8_t wave = inoise8(uint16_t(x * 50), uint16_t(y * 90), uint16_t(twinkle_ / 3));
+                        CRGB w = blend(horizon_, top_, uint8_t((kHorizon - y) * 50));
+                        w.nscale8_video(uint8_t(70 + scale8(wave, 60)));
+                        if (dayP >= 0)
+                        {
+                            const auto sx = int16_t((dayP * 14 + 32768) >> 16);
+                            const int16_t d = int16_t(x) - sx;
+                            if (d >= -1 && d <= 1 && wave > 150) w += CRGB(90, 70, 30);
+                        }
+                        f.at(x, y) = w;
+                    }
+                break;
+            case 2:   // town: blocks of houses, windows lit at night
+                for (uint8_t x = 0; x < f.width(); ++x)
+                {
+                    const uint8_t h = uint8_t(3 + hash8(uint16_t(x / 2 + 40)) % 5);
+                    for (uint8_t y = 0; y < h; ++y)
+                    {
+                        CRGB c = CRGB(uint8_t(4 + light / 3), uint8_t(4 + light / 3), uint8_t(8 + light / 2));
+                        const bool window = y > 0 && y + 1 < h && ((x + y) & 1) == 0 &&
+                                            hash8(uint16_t(x * 16 + y)) < 110 &&
+                                            e100 < int8_t(8 - hash8(uint16_t(x * 16 + y + 99)) % 24);   // one by one at dusk
+                        if (window) c = CRGB(120, 80, 25);
+                        f.at(x, y) = c;
+                    }
+                }
+                break;
+            case 3:   // forest: spruces of different heights
+                for (uint8_t y = 0; y < kHorizon; ++y)
+                    for (uint8_t x = 0; x < f.width(); ++x) f.at(x, y) = CRGB(0, light / 4, light / 8);
+                for (uint8_t i = 0; i < 6; ++i)
+                {
+                    const uint8_t cx = uint8_t(1 + i * 3 - (i > 2 ? 1 : 0));
+                    const uint8_t h = uint8_t(kHorizon + 2 + hash8(uint16_t(i + 9)) % 4);
+                    for (uint8_t y = kHorizon; y < h; ++y)
+                    {
+                        const uint8_t half = uint8_t((h - y) / 2);
+                        for (int8_t dx = int8_t(-half); dx <= half; ++dx)
+                        {
+                            const int16_t x = int16_t(cx + dx);
+                            if (x >= 0 && x < f.width()) f.at(uint8_t(x), y) = CRGB(0, light / 4, light / 8);
+                        }
+                    }
+                }
+                break;
+            default:  // hills: two soft ridges
+                for (uint8_t x = 0; x < f.width(); ++x)
+                {
+                    const uint8_t back = uint8_t(3 + core::isin8(uint8_t(x * 9 + 60)) / 120);
+                    const uint8_t front = uint8_t(1 + core::isin8(uint8_t(x * 17 + 170)) / 128);
+                    for (uint8_t y = 0; y < back; ++y)
+                        f.at(x, y) = y < front ? CRGB(light / 5, light / 3, light / 8)
+                                               : CRGB(light / 8, light / 5, light / 5);
+                }
+                break;
+            }
+        }
+
+        uint32_t dayMs_ = 0;
+        uint32_t cloud_ = 0;
+        uint32_t twinkle_ = 0;
+        CRGB top_;
+        CRGB horizon_;
+    };
+}
+
+REGISTER_EFFECT(SkyWindow, "Небо за окном", Sky)
