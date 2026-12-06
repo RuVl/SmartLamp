@@ -23,6 +23,7 @@
 namespace
 {
     constexpr uint8_t kSize = 16;
+    static_assert(MATRIX_WIDTH == kSize && MATRIX_HEIGHT == kSize, "the sphere table is drawn for a 16x16 matrix");
     // Globe radius 7 px, in polar-table units (16 per pixel).
     constexpr uint8_t kRadius = 7 * core::kPolarRadiusPerPixel;
 
@@ -95,25 +96,31 @@ namespace
         PARAM(sea, "Уровень моря", 1, 100, 50);
         PARAM(phase, "Фаза", 1, 100, 60);
         PARAM(cities, "Города", core::Switch{true});
+        // Grab the globe: sideways spins it (either way), up and down moves
+        // the sun. Springs back to the sliders' setting when let go.
+        PARAM(hand, "Покрутить", core::Joystick{core::Joystick::Spring});
 
-        // Retrofit hook for a joystick (B9): x overrides the spin speed and
-        // direction, y the sun angle; both -100..100. Not active until set.
-        void joy(int8_t x, int8_t y)
+        void begin(core::Frame& f) override
         {
-            joyX_ = x;
-            joyY_ = y;
-            joyActive_ = true;
+            f.clear();
+            fresh_ = true;
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            // One turn in 120 s at 1, in 6 s at 100; the gas giant and the
-            // lava world look best a little livelier.
-            int32_t rate = int32_t(1000.0f / core::sliderMapF(spin, 120.0f, 6.0f));
-            if (joyActive_) rate = int32_t(joyX_) * 2;
-            const uint16_t theta = ground_.advance(dtMs, rate);
+            if (dtMs > 1000) dtMs = 1000; // keeps the float steps below in range
+            // One turn in 120 s at 1, in 6 s at 100. Accumulated in float per
+            // frame rather than whole millihertz, which would make the slow
+            // end of the slider step. The joystick adds up to half a turn a
+            // second either way, eased so that letting go does not jerk.
+            hand_ += (float(hand.x()) / 200.0f - hand_) * (float(dtMs) / 250.0f > 1.0f ? 1.0f : float(dtMs) / 250.0f);
+            const float turns = 1.0f / core::sliderMapF(spin, 120.0f, 6.0f) + hand_;
+            const float perMs = turns * 4294967.296f; // of a 2^32 turn
+            ground_ += uint32_t(int64_t(perMs * float(dtMs)));
             // Clouds overtake the ground, and they slowly change shape.
-            const uint16_t thetaC = clouds_.advance(dtMs, rate * 8 / 5);
+            clouds_ += uint32_t(int64_t(perMs * 1.6f * float(dtMs)));
+            const auto theta = uint16_t(ground_ >> 16);
+            const auto thetaC = uint16_t(clouds_ >> 16);
             // Noise is periodic over 65536 units, so a wrapping 16-bit
             // coordinate drifts forever without a seam: ~40 units a second.
             morph_ += uint32_t(dtMs) * 10;
@@ -122,8 +129,10 @@ namespace
 
             // Sun angle from the viewer: 155 degrees (a thin crescent) at 1,
             // 0 (full) at 100.
-            int32_t sunDeg = 155 - (int32_t(phase) - 1) * 155 / 99;
-            if (joyActive_) sunDeg = 77 - int32_t(joyY_) * 77 / 100;
+            sun_ += (float(hand.y()) - sun_) * (float(dtMs) / 250.0f > 1.0f ? 1.0f : float(dtMs) / 250.0f);
+            int32_t sunDeg = 155 - (int32_t(phase) - 1) * 155 / 99 - int32_t(sun_ * 0.9f);
+            if (sunDeg < 0) sunDeg = 0;
+            if (sunDeg > 170) sunDeg = 170;
             const auto beta = uint16_t(sunDeg * 65536 / 360);
             const int32_t sx = sin16(beta) >> 8; // light comes from the right
             const int32_t sz = cos16(beta) >> 8;
@@ -135,6 +144,14 @@ namespace
             const auto w = uint8_t(world);
             const auto seaLevel = uint8_t(60 + (int32_t(sea) - 1) * 140 / 99);
             const bool lights = cities.on();
+            // 3D noise is the expensive part (a thousand cycles a call, two
+            // or three per pixel), so the globe is repainted in a
+            // checkerboard: half its pixels one frame, half the next. The
+            // surface moves well under a pixel a frame, and the eye cannot
+            // tell. A new world or the first frame is painted whole.
+            if (w != shown_) fresh_ = true;
+            shown_ = w;
+            parity_ ^= 1;
 
             for (uint8_t y = 0; y < kSize; ++y)
                 for (uint8_t x = 0; x < kSize; ++x)
@@ -149,6 +166,7 @@ namespace
                         px = sky(x, y);
                         continue;
                     }
+                    if (!fresh_ && ((x + y + parity_) & 1)) continue;
                     const uint8_t alpha = edge >= 16 ? 255 : uint8_t(edge * 16);
 
                     const auto i = uint16_t(y * kSize + x);
@@ -197,7 +215,9 @@ namespace
                                 if (m > 170)
                                 {
                                     const uint8_t glow = scale8(uint8_t(qsub8(m, 170) * 3), uint8_t(255 - day * 8 / 3));
-                                    const CRGB city = CRGB(255, 150, 50).nscale8(qsub8(glow, random8(24)));
+                                    // Each city shimmers on its own slow phase.
+                                    const uint8_t shimmer = core::osc8(uint16_t(twinkle_.get() * 3 + i * 2654), 190, 255);
+                                    const CRGB city = CRGB(255, 150, 50).nscale8(scale8(glow, shimmer));
                                     c.nscale8(uint8_t(day));
                                     c += city;
                                     emissive = true; // already lit
@@ -213,7 +233,9 @@ namespace
                     if (r > kRadius - 12)
                     {
                         const CRGB air = atmosphere(w);
-                        const uint8_t rim = uint8_t((r - (kRadius - 12)) * 255 / 20 > 255 ? 255 : (r - (kRadius - 12)) * 255 / 20);
+                        // x12.75 = 255 over the 20 units of the rim.
+                        const int32_t rim32 = ((r - (kRadius - 12)) * 51) >> 2;
+                        const auto rim = uint8_t(rim32 > 255 ? 255 : rim32);
                         const uint8_t lit = w == kLava ? 160 : uint8_t(day);
                         c += air.scale8(scale8(rim, lit));
                     }
@@ -227,6 +249,7 @@ namespace
                         px = c;
                     }
                 }
+            fresh_ = false;
         }
 
     private:
@@ -270,7 +293,7 @@ namespace
             const uint8_t h = height(x, y, z, 0);
             // Ice caps, their edge broken up by the terrain.
             const int32_t lat = (y < 0 ? -y : y) + (int32_t(h) - 128) / 6;
-            if (lat > 104) return CRGB(220, 230, 255);
+            if (lat > 104) return CRGB(170, 180, 200); // not brighter than lit land
             if (h < seaLevel)
             {
                 // Deep blue to shallow turquoise near the coast.
@@ -298,23 +321,25 @@ namespace
         {
             // Bands of latitude, their edges stirred by noise.
             const uint8_t turb = inoise8(uint16_t(x * 4 + 32768), uint16_t(y * 12 + 32768), uint16_t(z * 4 + morph / 2));
-            const auto lat = uint8_t(y * 4 + (turb >> 2));
+            // Two pairs of wide bands, cream against rust.
+            const auto lat = uint8_t(y * 2 + (turb >> 3));
             const uint8_t band = sin8(lat);
-            CRGB c = blend(CRGB(190, 100, 40), CRGB(245, 225, 185), scale8(band, band));
+            CRGB c = blend(CRGB(150, 70, 30), CRGB(245, 225, 185), scale8(band, band));
             // Narrow dark belts at twice the frequency.
             const uint8_t belt = sin8(uint8_t(lat * 2 + 40));
             c = blend(c, CRGB(100, 45, 20), scale8(scale8(belt, belt), 170));
             // The great red storm: an oval in the southern hemisphere, on the
             // side that faces the viewer at the start of a turn.
-            const int32_t dx = x * 2 - 0;
+            // Wider than tall: about 4 x 3 px when it faces the viewer.
+            const int32_t dx = x * 3;
             const int32_t dy = (y + 45) * 5;
-            if (z > 40)
+            if (z > 30)
             {
                 const int32_t d2 = dx * dx + dy * dy;
                 if (d2 < 120 * 120)
                 {
-                    const auto k = uint8_t(255 - d2 * 255 / (120 * 120));
-                    c = blend(c, CRGB(190, 45, 20), scale8(k, 230));
+                    const auto k = uint8_t(255 - d2 / 57); // 120^2 / 255
+                    c = blend(c, CRGB(200, 40, 15), qadd8(k, k));
                 }
             }
             return c;
@@ -345,13 +370,15 @@ namespace
             return blend(crust, HeatColor(uint8_t(95 + k / 3)), k);
         }
 
-        core::Phase ground_;
-        core::Phase clouds_;
+        uint32_t ground_ = 0; // spin, 2^32 per turn
+        uint32_t clouds_ = 0;
+        float hand_ = 0;      // joystick spin, eased, turns a second
+        float sun_ = 0;       // joystick sun offset, eased, -100..100
         core::Phase twinkle_;
         uint32_t morph_ = 0; // noise units x256
-        int8_t joyX_ = 0;
-        int8_t joyY_ = 0;
-        bool joyActive_ = false;
+        uint8_t shown_ = 0xFF; // the world last painted
+        uint8_t parity_ = 0;
+        bool fresh_ = true;
     };
 }
 
