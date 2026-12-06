@@ -1,8 +1,13 @@
 // Aquarium: a tiny tank with shimmering caustics, a sand floor, swaying
 // weed, an aerator's bubbles and a few small fish that cruise, turn, hover
 // and dart, drawn at subpixel positions so they glide rather than hop.
+//
+// The lamp is a cylinder: the tank is a round one with no side glass. The
+// fish swim round it the short way to wherever they head, the caustics are
+// noise that closes at the joint, and food can fall anywhere round the lamp.
 #include <FastLED.h>
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Flash.h"
 #include "core/Registry.h"
@@ -23,6 +28,41 @@ namespace
     };
 
     enum Mood : uint8_t { Cruise, Hover, Dart, Feed };
+
+    constexpr float kRound = float(MATRIX_WIDTH);
+
+    // x folded round the lamp into 0..width.
+    float wrapF(float x)
+    {
+        while (x < 0.0f) x += kRound;
+        while (x >= kRound) x -= kRound;
+        return x;
+    }
+
+    // dx the short way round the lamp.
+    float dxF(float dx)
+    {
+        while (dx > kRound / 2) dx -= kRound;
+        while (dx < -kRound / 2) dx += kRound;
+        return dx;
+    }
+
+    // 2-D noise along a row that closes round the lamp: the last columns
+    // fade into the noise that lies just before column 0, so column 15 and
+    // column 0 are neighbours in the noise too. core::CylNoise does this
+    // with 3-D noise, which here tripled the frame (512 samples a frame);
+    // this costs a quarter more 2-D samples instead.
+    // TODO(helpers): a cheap 2-D seamless row like this could live in
+    // core/Cylinder.h next to CylNoise.
+    constexpr uint8_t kBlendFrom = MATRIX_WIDTH - 4;
+
+    uint8_t rowNoise(uint16_t x0, uint8_t x, uint16_t step, uint16_t y)
+    {
+        const uint8_t n = inoise8(uint16_t(x0 + x * step), y);
+        if (x < kBlendFrom) return n;
+        const uint8_t m = inoise8(uint16_t(x0 + (int32_t(x) - MATRIX_WIDTH) * step), y);
+        return lerp8by8(n, m, uint8_t((x - kBlendFrom + 1) * 256 / (MATRIX_WIDTH - kBlendFrom + 1)));
+    }
 
     struct Fish
     {
@@ -77,10 +117,10 @@ namespace
         // button, and now and then on its own.
         void feed()
         {
-            const uint8_t cx = random8(3, 13);
+            const uint8_t cx = random8(16);
             for (auto& fl : flakes_)
             {
-                fl.x = int16_t((cx + random8(5) - 2) * 256 + random8());
+                fl.x = int16_t(core::wrapQ8((cx + random8(5) - 2) * 256 + random8()));
                 fl.y = int16_t((15 * 256) + random8());
             }
         }
@@ -92,10 +132,10 @@ namespace
             for (uint8_t i = 0; i < uint8_t(fish); ++i)
             {
                 Fish& p = fish_[i];
-                const float dx = p.x - x, dy = p.y - y;
+                const float dx = dxF(p.x - x), dy = p.y - y;
                 if (dx * dx + dy * dy > 36.0f) continue;
                 setMood(p, Dart);
-                p.tx = int8_t(dx > 0 ? 13 : 2);
+                p.tx = int8_t(wrapF(p.x + (dx > 0 ? 5.0f : -5.0f)));
                 p.ty = int8_t(random8(3, 13));
             }
         }
@@ -150,7 +190,7 @@ namespace
 
         void spawn(Fish& p) const
         {
-            p.x = float(random8(2, 14));
+            p.x = float(random8(16));
             p.y = float(random8(4, 13));
             p.vx = random8() < 128 ? 1.5f : -1.5f;
             p.vy = 0;
@@ -171,7 +211,7 @@ namespace
             case Feed: p.moodMs = 8000; break;
             default:
                 p.moodMs = uint16_t(3000 + random16(6000));
-                p.tx = int8_t(random8(2, 14));
+                p.tx = int8_t(random8(16));
                 p.ty = int8_t(random8(4, 14));
                 break;
             }
@@ -193,13 +233,13 @@ namespace
                 const uint8_t reach = uint8_t(70 + y * 12); // caustics fade with depth
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const uint8_t n1 = inoise8(uint16_t(x * 70 + a), uint16_t(y * 70));
-                    const uint8_t n2 = inoise8(uint16_t(x * 70 - b + 5000), uint16_t(y * 70 + (a >> 1)));
+                    const uint8_t n1 = rowNoise(a, x, 70, uint16_t(y * 70));
+                    const uint8_t n2 = rowNoise(uint16_t(5000 - b), x, 70, uint16_t(y * 70 + (a >> 1)));
                     const int diff = 255 - 4 * abs(int(n1) - int(n2));
                     uint8_t c = uint8_t(diff < 0 ? 0 : diff);
                     c = scale8(scale8(c, c), reach);
                     CRGB px = base + CRGB(0, c / 4, c / 3);
-                    if (y == 0 || (y == 1 && inoise8(uint16_t(x * 90), 777) > 150))
+                    if (y == 0 || (y == 1 && rowNoise(0, x, 90, 777) > 150))
                     {
                         // Sand, caught by the same light.
                         px = CRGB(70, 50, 22) + CRGB(c / 4, c / 4, c / 6);
@@ -294,7 +334,7 @@ namespace
             for (uint8_t k = 0; k < kFlakes; ++k)
             {
                 if (flakes_[k].y < 0) continue;
-                const float dx = flakes_[k].x / 256.0f - p.x, dy = flakes_[k].y / 256.0f - p.y;
+                const float dx = dxF(flakes_[k].x / 256.0f - p.x), dy = flakes_[k].y / 256.0f - p.y;
                 const float d = dx * dx + dy * dy;
                 if (d < best)
                 {
@@ -308,8 +348,8 @@ namespace
                 tx = flakes_[food].x / 256.0f;
                 ty = flakes_[food].y / 256.0f;
                 cruise = 3.5f;
-                const float mouthX = p.x + 2.0f * p.facing;
-                const float mx = mouthX - tx, my = p.y - ty;
+                const float mouthX = wrapF(p.x + 2.0f * p.facing);
+                const float mx = dxF(mouthX - tx), my = p.y - ty;
                 if (mx * mx + my * my < 0.8f)
                 {
                     flakes_[food].y = -1; // gulp
@@ -326,24 +366,25 @@ namespace
                     setMood(p, r < 150 ? Cruise : (r < 220 ? Hover : Dart));
                     if (p.mood == Dart)
                     {
-                        p.tx = int8_t(p.x < 8 ? random8(10, 14) : random8(2, 6));
+                        p.tx = int8_t(wrapF(p.x + float(random8(4, 8)) * (random8() < 128 ? 1.0f : -1.0f)));
                         p.ty = int8_t(random8(4, 14));
                     }
                 }
                 if (p.mood == Hover) cruise = 0.25f;
                 if (p.mood == Dart) cruise = 7.0f;
                 // Arrived: pick a new spot to cruise to.
-                const float ax = tx - p.x, ay = ty - p.y;
+                const float ax = dxF(tx - p.x), ay = ty - p.y;
                 if (p.mood == Cruise && ax * ax + ay * ay < 1.5f)
                 {
-                    p.tx = int8_t(random8(2, 14));
+                    p.tx = int8_t(random8(16));
                     p.ty = int8_t(random8(4, 14));
                 }
             }
 
             // Steering: the desired velocity points at the target; velocity
             // turns towards it at a limited rate, so fish swing round in arcs.
-            float dx = tx - p.x, dy = (ty - p.y) * 0.6f; // fish prefer level swimming
+            // The short way round to the target; fish prefer level swimming.
+            float dx = dxF(tx - p.x), dy = (ty - p.y) * 0.6f;
             const float len = sqrtf(dx * dx + dy * dy) + 0.01f;
             float wantX = dx / len * cruise, wantY = dy / len * cruise;
             // Keep a fish-length from each other. The distance is floored at
@@ -353,7 +394,7 @@ namespace
             for (uint8_t k = 0; k < n; ++k)
             {
                 if (k == i) continue;
-                const float ox = p.x - fish_[k].x, oy = p.y - fish_[k].y;
+                const float ox = dxF(p.x - fish_[k].x), oy = p.y - fish_[k].y;
                 float d2 = ox * ox + oy * oy;
                 if (d2 < 9.0f)
                 {
@@ -374,11 +415,9 @@ namespace
             const float turn = (p.mood == Dart ? 6.0f : 1.6f) * s;
             p.vx += (wantX - p.vx) * (turn > 1 ? 1 : turn);
             p.vy += (wantY - p.vy) * (turn > 1 ? 1 : turn);
-            p.x += p.vx * s;
+            p.x = wrapF(p.x + p.vx * s);
             p.y += p.vy * s;
-            // Glass and sand.
-            if (p.x < 1.5f) { p.x = 1.5f; p.vx = 0.3f; }
-            if (p.x > 13.5f) { p.x = 13.5f; p.vx = -0.3f; }
+            // Sand and surface; no glass at the sides of a round tank.
             if (p.y < 3.0f) { p.y = 3.0f; p.vy = 0.2f; }
             if (p.y > 14.0f) { p.y = 14.0f; p.vy = -0.2f; }
             // Turn round only past a small dead zone, or a hovering fish would

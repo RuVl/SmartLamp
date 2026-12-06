@@ -5,10 +5,14 @@
 // streak is continuous at any speed; the tails are the frame fading behind
 // it, dt-scaled and proportional to speed so «Шлейф» is a length on the
 // matrix rather than a time.
+//
+// The lamp is a cylinder: flakes and shooting stars fly round it, their
+// streaks drawn across the joint from the unwrapped position.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -111,8 +115,6 @@ namespace
             // speeds it up by two thirds.
             const int32_t vy = int32_t(fall_) * (150 - windY) / 150;
             const uint8_t active = uint8_t(4 + (int(density) * (kFlakes - 4)) / 100);
-            const int16_t wrap = int16_t(f.width() << 8);
-
             for (uint8_t i = 0; i < active; ++i)
             {
                 Flake& k = flakes_[i];
@@ -121,11 +123,10 @@ namespace
                 // Own drift +-1 px/s, light flakes (dim) blown harder.
                 const int32_t vx = blow * (384 - k.bri) / 256 + int32_t(k.drift) * 26;
                 k.y = int16_t(k.y - move((vy * (192 + (k.bri >> 2))) >> 8, dtMs));
-                k.x = int16_t(k.x + move(vx, dtMs));
-
-                bool jumped = false;
-                if (k.x < 0) { k.x = int16_t(k.x + wrap); jumped = true; }
-                if (k.x >= wrap) { k.x = int16_t(k.x - wrap); jumped = true; }
+                // The streak runs to the unwrapped end; lineWu wraps it across
+                // the joint, so a flake leaves no gap there.
+                const int32_t x1 = int32_t(x0) + move(vx, dtMs);
+                k.x = int16_t(core::wrapQ8(x1));
                 if (k.y < -256 || k.y > int16_t((f.height() + 1) << 8))
                 {
                     spawn(k, f, false);
@@ -133,7 +134,7 @@ namespace
                 }
 
                 const CRGB c = CHSV(k.hue, 40, k.bri);
-                if (!jumped) core::lineWu(f, x0, y0, k.x, k.y, c, core::Blend::Max);
+                core::lineWu(f, x0, y0, x1, k.y, c, core::Blend::Max);
                 // A small soft disc, not a Wu dot: a dot between pixels is four
                 // grey quarters, a flake should read as a speck of snow.
                 core::discWu(f, k.x, k.y, kHead, c, core::Blend::Max);
@@ -169,8 +170,9 @@ namespace
                 // Direction: drift is the sideways part per unit of fall, /64.
                 const int32_t v = int32_t(fall_) * (160 + (s.bri >> 2)) >> 8;
                 s.y = int16_t(s.y - move(v, dtMs));
-                s.x = int16_t(s.x + move(v * s.drift / 64, dtMs));
-                if (s.y < -512 || s.x < -512 || s.x > int16_t((f.width() + 2) << 8))
+                const int32_t x1 = int32_t(x0) + move(v * s.drift / 64, dtMs);
+                s.x = int16_t(core::wrapQ8(x1));
+                if (s.y < -512)
                 {
                     s.wait = random16(pause, uint16_t(pause * 4));
                     continue;
@@ -178,7 +180,7 @@ namespace
                 // A bright tip on a thinner, dimmer streak: the line (and the
                 // fading frame behind it) at 60 %, the head at full light.
                 const CRGB c = CHSV(s.hue, 30, s.bri);
-                core::lineWu(f, x0, y0, s.x, s.y, CRGB(c).nscale8_video(153), core::Blend::Max);
+                core::lineWu(f, x0, y0, x1, s.y, CRGB(c).nscale8_video(153), core::Blend::Max);
                 // One in five is a big one: a two-pixel head.
                 if (s.bri == 255) core::discWu(f, s.x, s.y, core::q8(0.8), CRGB(255, 250, 230), core::Blend::Max);
                 else core::discWu(f, s.x, s.y, core::q8(0.5), c, core::Blend::Max);
@@ -190,10 +192,9 @@ namespace
             // Mostly diagonal, leaning with the wind: drift is dx per dy, /64.
             int16_t d = int16_t(random8(24, 72)) * (random8() & 1 ? 1 : -1) + windX / 2;
             s.drift = int8_t(d < -100 ? -100 : (d > 100 ? 100 : d));
-            // Start above the top, upwind, so the whole path crosses the lamp.
-            const int16_t w = int16_t(f.width() << 8);
-            const auto along = int16_t(random16(uint16_t(w * 2 / 3)));
-            s.x = int16_t(s.drift > 0 ? along - 256 : w / 3 + along + 256);
+            // Start above the top, anywhere round the lamp: no side edge to
+            // fly off, the star just goes round.
+            s.x = int16_t(random16(uint16_t(f.width() << 8)));
             s.y = int16_t((f.height() << 8) + 256);
             s.bri = random8(5) == 0 ? 255 : random8(190, 250);
             s.hue = random8(2) ? random8(130, 170) : random8(20, 45); // cold or warm white

@@ -2,8 +2,12 @@
 // drifting past. The bell pulses - contracts, thrusts, relaxes, sinks - and
 // four long tentacles trail behind with real inertia; a pulse of light runs
 // down them on every contraction.
+//
+// The lamp is a cylinder: the jellies wander round it, taking the short way
+// to where they head, and drift across the joint tentacles and all.
 #include <FastLED.h>
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Osc.h"
@@ -21,6 +25,22 @@ namespace
     constexpr uint8_t kNodes = 6;
     constexpr uint8_t kSnow = 10;
     constexpr int32_t kSegment = 256; // one pixel between nodes, Q8
+    constexpr float kRound = float(MATRIX_WIDTH);
+
+    // dx the short way round the lamp.
+    float dxF(float dx)
+    {
+        while (dx > kRound / 2) dx -= kRound;
+        while (dx < -kRound / 2) dx += kRound;
+        return dx;
+    }
+
+    float wrapF(float x)
+    {
+        while (x < 0.0f) x += kRound;
+        while (x >= kRound) x -= kRound;
+        return x;
+    }
 
     struct Jelly
     {
@@ -78,7 +98,7 @@ namespace
             j.y = i == 0 ? 9.0f : 11.0f;
             j.vx = j.vy = 0;
             j.heading = 16384;
-            j.tx = int8_t(random8(3, 13));
+            j.tx = int8_t(random8(16));
             j.ty = int8_t(random8(7, 12));
             j.retargetMs = 0;
             j.pulse.set(uint16_t(i * 30000));
@@ -97,7 +117,7 @@ namespace
         {
             Jelly& a = jellies_[0];
             Jelly& b = jellies_[1];
-            const float dx = b.x - a.x, dy = b.y - a.y;
+            const float dx = dxF(b.x - a.x), dy = b.y - a.y;
             const float d2 = dx * dx + dy * dy;
             if (d2 > 49.0f || d2 < 0.01f) return;
             const float k = 3.0f * float(dtMs) / 1000.0f / d2 * 7.0f;
@@ -106,7 +126,8 @@ namespace
             b.vx += dx * k;
             b.vy += dy * k;
             // And they pick targets on their own sides.
-            if ((a.tx - b.tx) * dx > 0) a.tx = int8_t(dx > 0 ? random8(3, 7) : random8(9, 13));
+            if (dxF(float(a.tx - b.tx)) * dx > 0)
+                a.tx = int8_t(wrapF(a.x + (dx > 0 ? -1.0f : 1.0f) * float(random8(2, 6))));
         }
 
         // 0..255: a quick squeeze over the first quarter of the cycle, then a
@@ -121,20 +142,21 @@ namespace
         void swim(Jelly& j, uint16_t p, uint8_t c, uint16_t dtMs) const
         {
             const float s = float(dtMs) / 1000.0f;
-            // Wander: a new spot every few seconds or on arrival. Keep it away
-            // from the edges so the tentacles stay on the matrix.
+            // Wander: a new spot every few seconds or on arrival, anywhere
+            // round the lamp; the height stays clear of the top and bottom so
+            // the tentacles stay on the matrix.
             j.retargetMs = j.retargetMs > dtMs ? uint16_t(j.retargetMs - dtMs) : 0;
-            const float ax = j.tx - j.x, ay = j.ty - j.y;
+            const float ax = dxF(j.tx - j.x), ay = j.ty - j.y;
             if (j.retargetMs == 0 || ax * ax + ay * ay < 2.0f)
             {
-                j.tx = int8_t(random8(3, 13));
+                j.tx = int8_t(random8(16));
                 j.ty = int8_t(random8(7, 12));
                 j.retargetMs = uint16_t(5000 + random16(5000));
             }
             // Turn slowly towards the target (about 40 degrees a second), but
             // never more than ~25 degrees off upright: a jelly steers by
             // tilting, it does not swim upside down. Going down is sinking.
-            uint16_t want = core::angle16(int32_t((j.tx - j.x) * 256.0f), int32_t((j.ty - j.y) * 256.0f));
+            uint16_t want = core::angle16(int32_t(dxF(j.tx - j.x) * 256.0f), int32_t((j.ty - j.y) * 256.0f));
             constexpr uint16_t kTilt = 4600;
             if (want > 49152) want = 16384 - kTilt;            // pointing down-right
             else if (want > 32768) want = 16384 + kTilt;        // down-left
@@ -157,8 +179,21 @@ namespace
             j.vy = j.vy * drag - 0.25f * s;
             j.x += j.vx * s;
             j.y += j.vy * s;
-            if (j.x < 2.5f) { j.x = 2.5f; j.vx = 0; }
-            if (j.x > 12.5f) { j.x = 12.5f; j.vx = 0; }
+            // Across the joint the whole jelly moves a turn back or on,
+            // tentacles included, so the strands do not stretch round the
+            // lamp after it. Drawing wraps x, so nothing jumps on screen.
+            if (j.x < 0.0f || j.x >= kRound)
+            {
+                const float turn = j.x < 0.0f ? kRound : -kRound;
+                j.x += turn;
+                const auto q = int16_t(turn * 256.0f);
+                for (uint8_t t = 0; t < kTentacles; ++t)
+                    for (uint8_t k = 0; k < kNodes; ++k)
+                    {
+                        j.node[t][k][0] = int16_t(j.node[t][k][0] + q);
+                        j.prev[t][k][0] = int16_t(j.prev[t][k][0] + q);
+                    }
+            }
             if (j.y < 6.5f) { j.y = 6.5f; j.vy = 0; }
             if (j.y > 12.5f) { j.y = 12.5f; j.vy = 0; }
         }
@@ -264,7 +299,7 @@ namespace
             for (int32_t py = y0; py <= y0 + 8; ++py)
                 for (int32_t px = x0; px <= x0 + 8; ++px)
                 {
-                    if (!core::inside(f, px, py)) continue;
+                    if (py < 0 || py >= f.height()) continue;
                     const int32_t dx = core::q8(px) - ox, dy = core::q8(py) - oy;
                     const int32_t u = (dx * d.dx + dy * d.dy) >> 15; // along the heading
                     const int32_t w = (dy * d.dx - dx * d.dy) >> 15; // across
@@ -290,7 +325,7 @@ namespace
                     const uint8_t sat = uint8_t(e > 200 || u < 64 ? 120 : 220); // pale glowing edges, tinted body
                     CRGB col = CHSV(h, sat, glow);
                     col.nscale8_video(uint8_t(a > 255 ? 255 : a));
-                    f.at(uint8_t(px), uint8_t(py)) += col;
+                    f.at(uint8_t(core::wrapX(px)), uint8_t(py)) += col;
                 }
         }
 

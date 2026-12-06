@@ -1,5 +1,5 @@
 // Ripples: a pond seen from above. Raindrops send out rings that interfere,
-// bounce off the edges and die away; the floor - pebbles or tiles - wobbles
+// run round the lamp, bounce off the top and bottom and die away; the floor - pebbles or tiles - wobbles
 // through the refracting surface, and the slopes catch white glints.
 //
 // The water is the classic two-buffer height field (Hugo Elias, "2D water"):
@@ -8,6 +8,7 @@
 // velocities.
 #include <FastLED.h>
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
 #include "core/Registry.h"
@@ -145,7 +146,7 @@ namespace
         // into a ring.
         void drop(uint8_t x, uint8_t y, int8_t depth)
         {
-            if (x >= kW || y >= kH) return;
+            if (y >= kH) return;
             dent(x, y, depth);
             dent(x - 1, y, int8_t(depth / 2));
             dent(x + 1, y, int8_t(depth / 2));
@@ -179,7 +180,8 @@ namespace
     private:
         void dent(int x, int y, int8_t depth)
         {
-            if (x < 0 || y < 0 || x >= kW || y >= kH) return;
+            if (y < 0 || y >= kH) return;
+            x = core::wrapX(x);
             const int v = cur_[(y * kW) + x] - depth;
             cur_[(y * kW) + x] = int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
         }
@@ -191,14 +193,15 @@ namespace
                 untilDrop_ -= dtMs;
                 return;
             }
-            drop(uint8_t(random8(1, kW - 1)), uint8_t(random8(1, kH - 1)), int8_t(random8(90, 127)));
+            drop(random8(kW), uint8_t(random8(1, kH - 1)), int8_t(random8(90, 127)));
             // Irregular, around the mean, so drops do not land on a beat.
             const float mean = 1000.0f / core::sliderMapF(rain, 0.2f, 6.0f);
             untilDrop_ = uint16_t(mean * (0.3f + float(random8()) / 182.0f));
         }
 
-        // One step of the wave equation, then damping. Edges reflect: a cell
-        // off the matrix reads as the cell on the edge.
+        // One step of the wave equation, then damping. The top and bottom
+        // reflect (a cell off the matrix reads as the edge cell); sideways
+        // the pond closes round the lamp, so a ring crosses the joint.
         void step()
         {
             // Energy kept per step: 252/256 at 1 (long rings), 222/256 at 100.
@@ -207,8 +210,8 @@ namespace
                 for (uint8_t x = 0; x < kW; ++x)
                 {
                     const uint16_t i = uint16_t(y * kW + x);
-                    const int l = cur_[x > 0 ? i - 1 : i];
-                    const int r = cur_[x + 1 < kW ? i + 1 : i];
+                    const int l = cur_[x > 0 ? i - 1 : i + kW - 1];
+                    const int r = cur_[x + 1 < kW ? i + 1 : i + 1 - kW];
                     const int d = cur_[y > 0 ? i - kW : i];
                     const int u = cur_[y + 1 < kH ? i + kW : i];
                     int v = ((l + r + u + d) >> 1) - prev_[i];
@@ -240,12 +243,12 @@ namespace
             for (uint8_t y = 0; y < kH; ++y)
             {
                 const int8_t* row = hb + uint16_t(y) * kW;
-                // Edges reflect: a cell off the matrix reads as the edge cell.
+                // Top and bottom reflect; columns wrap round the lamp.
                 const int8_t* up = y + 1 < kH ? row + kW : row;
                 const int8_t* down = y > 0 ? row - kW : row;
                 for (uint8_t x = 0; x < kW; ++x)
                 {
-                    const int gx = row[x + 1 < kW ? x + 1 : x] - row[x > 0 ? x - 1 : 0];
+                    const int gx = row[x + 1 < kW ? x + 1 : 0] - row[x > 0 ? x - 1 : kW - 1];
                     const int gy = up[x] - down[x];
                     // Refraction: the floor seen through a tilted surface is
                     // displaced along the slope, gradient / 21 pixels.

@@ -8,9 +8,14 @@
 //
 // Until the lamp knows the time, and with Ускоренный день, a whole day passes
 // in two minutes.
+//
+// The lamp is a cylinder, so the view is a panorama: the landscape and the
+// clouds close round it. The sun and the moon cross the front, rising and
+// setting near the joint at the back.
 
 #include <FastLED.h>
 
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Osc.h"
@@ -207,7 +212,6 @@ namespace
                 for (int8_t dx = -3; dx <= 3; ++dx)
                 {
                     const int16_t px = int16_t(px0 + dx);
-                    if (px < 0 || px >= f.width()) continue;
                     const int32_t fx = core::q8(px) - cx;
                     const int32_t d2 = fx * fx + fy * fy;
                     if (d2 >= outer) continue;
@@ -220,7 +224,7 @@ namespace
                     // The dark side keeps a faint earthshine.
                     const int32_t b = lit * (15 + shade * 241 / 256) / 256;
                     const auto v = uint8_t(level * b / 256);
-                    f.at(uint8_t(px), uint8_t(py)) += CRGB(v, v, uint8_t(v * 7 / 8));
+                    f.at(uint8_t(core::wrapX(px)), uint8_t(py)) += CRGB(v, v, uint8_t(v * 7 / 8));
                 }
             }
         }
@@ -239,16 +243,22 @@ namespace
             else if (e100 > -12) lit = blend(pink, day, uint8_t((e100 + 12) * 6));
             else if (e100 > -30) lit = blend(veil, pink, uint8_t((e100 + 30) * 14));
             else lit = veil;
-            const auto t = uint16_t(cloud_ / 25);
-            // z from the full counter: t / 4 would wrap at 16384 and swap the
-            // whole cloud band at once.
+            // The wind turns the cloud ring round the lamp: a column (38
+            // noise units) every 950 counts, the full turn every 15200, taken
+            // modulo so the counter's wrap never shows.
+            const auto turn = uint16_t(((cloud_ % 15200u) << 16) / 15200u);
+            // z from the full counter: a shorter one would wrap and swap the
+            // whole cloud band at once. Moving the ring's centre with it
+            // reshapes the clouds as they go.
             const auto z = uint16_t(cloud_ / 100);
+            core::CylNoise ring;
+            ring.setup(38, turn, z, uint16_t(z >> 1));
             for (uint8_t y = 8; y < 15; ++y)
             {
                 const uint8_t band = y < 11 ? uint8_t((y - 7) * 70) : uint8_t((15 - y) * 60);
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const uint8_t n = inoise8(uint16_t(x * 38 + t), uint16_t(y * 60), z);
+                    const uint8_t n = inoise8(ring.u(x), ring.v(x), uint16_t(y * 60));
                     const uint8_t a = scale8(qsub8(n, 100), band);
                     if (a == 0) continue;
                     CRGB& px = f.at(x, y);
@@ -264,21 +274,26 @@ namespace
             switch (uint8_t(scene))
             {
             case 1:   // sea: the sky mirrored and darkened, glitter under the sun
+            {
+                const auto t = uint16_t(twinkle_ / 3);
+                core::CylNoise ring;
+                ring.setup(50, 0, uint16_t(t >> 1));
                 for (uint8_t y = 0; y < kHorizon; ++y)
                     for (uint8_t x = 0; x < f.width(); ++x)
                     {
-                        const uint8_t wave = inoise8(uint16_t(x * 50), uint16_t(y * 90), uint16_t(twinkle_ / 3));
+                        const uint8_t wave = inoise8(ring.u(x), ring.v(x), uint16_t(y * 90 + t));
                         CRGB w = blend(horizon_, top_, uint8_t((kHorizon - y) * 50));
                         w.nscale8_video(uint8_t(70 + scale8(wave, 60)));
                         if (dayP >= 0)
                         {
                             const auto sx = int16_t((dayP * 14 + 32768) >> 16);
-                            const int16_t d = int16_t(x) - sx;
+                            const auto d = int16_t(core::dxWrap(int32_t(x) - sx));
                             if (d >= -1 && d <= 1 && wave > 150) w += CRGB(90, 70, 30);
                         }
                         f.at(x, y) = w;
                     }
                 break;
+            }
             case 2:   // town: blocks of houses, windows lit at night
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
@@ -306,17 +321,16 @@ namespace
                         const uint8_t half = uint8_t((h - y) / 2);
                         for (int8_t dx = int8_t(-half); dx <= half; ++dx)
                         {
-                            const int16_t x = int16_t(cx + dx);
-                            if (x >= 0 && x < f.width()) f.at(uint8_t(x), y) = CRGB(0, light / 4, light / 8);
+                            f.at(uint8_t(core::wrapX(cx + dx)), y) = CRGB(0, light / 4, light / 8);
                         }
                     }
                 }
                 break;
-            default:  // hills: two soft ridges
+            default:  // hills: two soft ridges, whole periods round the lamp
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const uint8_t back = uint8_t(3 + core::isin8(uint8_t(x * 9 + 60)) / 120);
-                    const uint8_t front = uint8_t(1 + core::isin8(uint8_t(x * 17 + 170)) / 128);
+                    const uint8_t back = uint8_t(2 + (core::isin8(uint8_t(x * 16 + 60)) + core::isin8(uint8_t(x * 32 + 200)) / 2) / 110);
+                    const uint8_t front = uint8_t(1 + core::isin8(uint8_t(x * 48 + 170)) / 110);
                     for (uint8_t y = 0; y < back; ++y)
                         f.at(x, y) = y < front ? CRGB(light / 5, light / 3, light / 8)
                                                : CRGB(light / 8, light / 5, light / 5);

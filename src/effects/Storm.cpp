@@ -2,8 +2,12 @@
 // splashes on the ground; the clouds flicker from inside, and now and then a
 // branching bolt forks to the ground with the several return strokes of real
 // lightning; the room brightens once, softly, while the channel flickers.
+//
+// The lamp is a cylinder: the cloud deck is a noise ring the wind turns
+// round the lamp, rain blows across the joint, and bolts strike anywhere.
 #include <FastLED.h>
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Flash.h"
 #include "core/Osc.h"
@@ -16,6 +20,10 @@ namespace
     constexpr uint8_t kMaxSplashes = 6;
     constexpr int8_t kPenUp = -128; // separates the trunk from the branches in the polyline
     constexpr uint8_t kCloudBase = 10;
+    // Cloud noise: 56 units a column, kept in 1/256 units modulo one turn
+    // round the lamp so the ring never jumps (65536 / kDriftTurn = 2 / 7).
+    constexpr int32_t kCloudStep = 56;
+    constexpr int32_t kDriftTurn = kCloudStep * MATRIX_WIDTH * 256;
 
     // Flash envelopes, {duration in 10 ms, level} per stage. The last stage
     // decays to zero. A cloud-to-ground bolt is a leader then return strokes
@@ -81,12 +89,13 @@ namespace
             }
             const int16_t windNow = int16_t(wind) - 50; // -49..50, 50 = 1 px sideways per px of fall
 
-            // Noise coordinates in 1/256 of a noise unit; a pixel is 40 units.
-            // The clouds boil slowly and ride the wind (0.6 px/s in a calm).
-            // Both wrap modulo 2^32 on purpose (the lamp runs for days); only
-            // their low bits reach the noise, where the wrap is seamless.
+            // Noise coordinates in 1/256 of a noise unit. The clouds boil
+            // slowly and ride the wind round the lamp. churn_ wraps modulo
+            // 2^32 on purpose (the lamp runs for days); only its low bits
+            // reach the noise, where the wrap is seamless. drift_ is the turn
+            // of the cloud ring, kept within one turn.
             churn_ += uint32_t(dtMs) * 12;
-            drift_ += uint32_t(int32_t(dtMs) * (6 + windNow / 3));
+            drift_ = (drift_ + int32_t(dtMs) * (6 + windNow / 3) + kDriftTurn) % kDriftTurn;
             // Cloud and rain light with the smoothed room level: a large area must
             // not follow the stroke-by-stroke flicker.
             drawSky(f, roomLevel_, uint16_t(churn_ >> 8));
@@ -144,7 +153,7 @@ namespace
             }
             else
             {
-                fx_ = int8_t(random8(2, 14));
+                fx_ = int8_t(random8(16));
                 fy_ = int8_t(random8(kCloudBase + 1, 16));
             }
         }
@@ -173,14 +182,15 @@ namespace
 
         // A jagged channel from the cloud base to the ground: each step goes
         // down one or two rows and sideways by up to a pixel, pulled back
-        // towards where it started so it does not wander off the matrix.
+        // towards where it started so it stays a bolt, not a zigzag round
+        // the lamp. x may leave 0..15 by a few columns: drawing wraps it.
         // Branches fork off the trunk, stored after it behind a pen-up mark.
         void buildBolt()
         {
             int8_t forkX[4], forkY[4];
             uint8_t forks = 0;
             uint8_t n = 0;
-            const auto x0 = int8_t(random8(3, 13));
+            const auto x0 = int8_t(random8(16));
             int8_t x = x0;
             int8_t y = int8_t(kCloudBase + random8(2));
             points_[n++] = x;
@@ -285,7 +295,9 @@ namespace
             const CRGB sky(2, 3, 7);
             const CRGB dark(2, 2, 6);
             const CRGB light(46, 50, 68);
-            const auto dx = uint16_t(drift_ >> 8);
+            // The wind carries the deck towards +x: the ring turns back.
+            core::CylNoise ring;
+            ring.setup(kCloudStep, uint16_t(0 - uint16_t(drift_ * 2 / 7)), tz);
             for (uint8_t y = 0; y < f.height(); ++y)
             {
                 // Overcast at the top, ragged and thinner towards the base.
@@ -296,7 +308,7 @@ namespace
                     uint8_t density = 0;
                     if (cover > 0)
                     {
-                        const uint8_t n = inoise8(uint16_t(x * 56 - dx), uint16_t(y * 70), tz);
+                        const uint8_t n = inoise8(ring.u(x), ring.v(x), uint16_t(y * 70));
                         const int v = (n + cover - 190) * 2;
                         density = uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v));
                         const int shade = (n - 85) * 3; // stretch: inoise8 seldom leaves 50..200
@@ -306,7 +318,7 @@ namespace
                     {
                         // Lit from inside around the discharge point: a cheap
                         // octagonal distance is plenty at this size.
-                        const int ax = abs(int(x) - fx_), ay = abs(int(y) - fy_);
+                        const int ax = abs(int(core::dxWrap(int32_t(x) - fx_))), ay = abs(int(y) - fy_);
                         const int d = ax > ay ? ax + ay / 2 : ay + ax / 2;
                         // Only cloud lights up, and only near the discharge:
                         // the clear air below stays dark.
@@ -333,7 +345,7 @@ namespace
                 Drop& d = drops_[i];
                 const int32_t fall = int32_t(d.speed) * dtMs * 256 / 1000;
                 d.y = int16_t(d.y - fall);
-                d.x = int16_t(d.x + (fall * windNow) / 50);
+                d.x = int16_t(core::wrapQ8(d.x + (fall * windNow) / 50));
                 if (d.y < 0)
                 {
                     addSplash(int8_t(d.x >> 8));
@@ -374,11 +386,8 @@ namespace
 
         void respawn(Drop& d, bool anywhere) const
         {
-            // Wind-blown rain starts upwind so it still crosses the matrix.
-            const int16_t windNow = int16_t(wind) - 50;
-            const int lo = windNow > 10 ? -6 : 0;
-            const int hi = windNow < -10 ? 21 : 15;
-            d.x = int16_t((lo + random8(uint8_t(hi - lo + 1))) * 256 + random8());
+            // Any column: the wind blows rain round the lamp, not off it.
+            d.x = int16_t(random16(MATRIX_WIDTH * 256));
             d.y = int16_t((anywhere ? random8(kCloudBase) : kCloudBase - 1 + random8(3)) * 256 + random8());
             d.speed = random8(14, 22);
         }
@@ -387,7 +396,7 @@ namespace
         Splash splashes_[kMaxSplashes] = {};
         int8_t points_[kMaxPoints] = {};
         uint32_t churn_ = 0;
-        uint32_t drift_ = 0;
+        int32_t drift_ = 0;
         CRGB boltColor_ = CRGB(0xC8, 0xC8, 0xFF); // the «Цвет молнии» colour widget will set this
         uint16_t untilNext_ = 0;
         uint16_t stageMs_ = 0;

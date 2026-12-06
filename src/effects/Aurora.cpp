@@ -5,12 +5,15 @@
 //
 // Per column, not per pixel: the hem height and the ray brightness are one
 // noise sample each per column (32 inoise8 a frame); every pixel is then a
-// table lookup by its distance above the hem.
+// table lookup by its distance above the hem. Both are CylNoise rings, so
+// the curtain closes round the lamp (the lamp is a cylinder); the rays
+// scroll by turning their ring.
 // Idea: WLED PolarLights / FireLamp. Own implementation.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
 #include "core/Registry.h"
@@ -67,7 +70,7 @@ namespace
         {
             f.clear();
             slow_ = uint32_t(random16()) << 8;
-            fast_ = uint32_t(random16()) << 8;
+            fast_ = random16();
             storm_ = 0;
             stormClock_ = 0;
         }
@@ -81,14 +84,20 @@ namespace
 
             // A storm speeds the rays up 2.5x and the hem 1.5x.
             const uint32_t boost = 256 + ((uint32_t(storm_) * 384) >> 8);
-            fast_ += (uint32_t(rate_) * dtMs * boost) >> 8;
+            // The ray scroll is the ring's turn: kept within one turn round
+            // the lamp (70 noise units a column, 1/256 units) so it never
+            // jumps.
+            constexpr uint32_t kRayTurn = 70u * MATRIX_WIDTH * 256u;
+            fast_ = (fast_ + ((uint32_t(rate_) * dtMs * boost) >> 8)) % kRayTurn;
             slow_ += (uint32_t(rate_) * dtMs * (256 + (boost - 256) / 3)) >> 10;
             twinkle_ += dtMs;
 
             const uint8_t w = f.width();
             const uint8_t h = f.height();
-            const auto fast = uint16_t(fast_ >> 8);
             const auto slow = uint16_t(slow_ >> 8);
+            core::CylNoise hemRing, rayRing;
+            hemRing.setup(22);
+            rayRing.setup(70, uint16_t(fast_ * 8 / 35), 9000); // fast_ * 65536 / kRayTurn
 
             const uint8_t gain = uint8_t(floor_ + ((uint16_t(255 - floor_) * storm_) >> 8));
             const uint8_t pal = uint8_t(palette) < 3 ? uint8_t(palette) : 0;
@@ -108,8 +117,8 @@ namespace
                 // waves slowly around row 4-5, just above the tree tops; the
                 // rays are finer noise scrolling sideways, contrast-stretched
                 // so dark gaps open between folds.
-                const int32_t hem = core::q8(4.5) + (int16_t(inoise8(uint16_t(x * 22), slow)) - 128) * 4;
-                int16_t r = int16_t(inoise8(uint16_t(x * 70 + fast), uint16_t(slow * 2 + 9000)));
+                const int32_t hem = core::q8(4.5) + (int16_t(inoise8(hemRing.u(x), hemRing.v(x), slow)) - 128) * 4;
+                int16_t r = int16_t(inoise8(rayRing.u(x), rayRing.v(x), uint16_t(slow * 2)));
                 r = int16_t((r - 90) * 3);
                 if (r < 0) r = 0;
                 if (r > 255) r = 255;
