@@ -73,9 +73,9 @@ namespace
         void render(core::Frame& f, uint16_t dtMs) override
         {
             const uint8_t n = uint8_t(count) + 1;
-            // Contraction to contraction: 3 s at 1, 0.8 s at 100.
-            const float period = 3.0f - 2.2f * float(int(rhythm) - 1) / 99.0f;
-            const auto rate = int32_t(1000.0f / period);
+            // Contraction to contraction: 6 s at 1 (a drifting, resting
+            // jelly), 1.2 s at 100 (one swimming hard); 2.6 s at the default.
+            const auto rate = int32_t(core::sliderMapF(rhythm, 1000.0f / 6.0f, 1000.0f / 1.2f));
 
             background(f, dtMs);
             if (n == 2) keepApart(dtMs);
@@ -99,7 +99,7 @@ namespace
             j.vx = j.vy = 0;
             j.heading = 16384;
             j.tx = int8_t(random8(16));
-            j.ty = int8_t(random8(7, 12));
+            j.ty = int8_t(random8(7, 11));
             j.retargetMs = 0;
             j.pulse.set(uint16_t(i * 30000));
             for (uint8_t t = 0; t < kTentacles; ++t)
@@ -150,7 +150,7 @@ namespace
             if (j.retargetMs == 0 || ax * ax + ay * ay < 2.0f)
             {
                 j.tx = int8_t(random8(16));
-                j.ty = int8_t(random8(7, 12));
+                j.ty = int8_t(random8(7, 11));
                 j.retargetMs = uint16_t(5000 + random16(5000));
             }
             // Turn slowly towards the target (about 40 degrees a second), but
@@ -195,7 +195,7 @@ namespace
                     }
             }
             if (j.y < 6.5f) { j.y = 6.5f; j.vy = 0; }
-            if (j.y > 12.5f) { j.y = 12.5f; j.vy = 0; }
+            if (j.y > 11.5f) { j.y = 11.5f; j.vy = 0; } // the dome, up to 2.6 px tall, stays on the matrix
         }
 
         // Unit vectors of the bell: `dir` along the heading, `side` across it.
@@ -272,7 +272,9 @@ namespace
                     const int32_t x = j.node[t][k][0], y = j.node[t][k][1];
                     const int32_t dist = abs(int32_t(k + 1) * 256 - pulsePos);
                     const int32_t boost = dist < 256 ? (256 - dist) * 55 >> 8 : 0;
-                    const auto v = uint8_t(240 - k * 28 + boost);
+                    // Dimmer than the bell, so the dome reads as the body
+                    // and the strands as what trails behind it.
+                    const auto v = uint8_t(190 - k * 24 + boost);
                     core::lineWu(f, px, py, x, y, CHSV(uint8_t(h + 16), 150, v), core::Blend::Add);
                     px = x;
                     py = y;
@@ -280,10 +282,10 @@ namespace
             }
         }
 
-        // Bell half-width and height, Q8: 2.8 x 1.8 px relaxed, 2 x 2.4 px
+        // Bell half-width and height, Q8: 3.1 x 2 px relaxed, 2.3 x 2.6 px
         // squeezed - a contraction big enough to see from across the room.
-        static int32_t bellRx(uint8_t c) { return 717 - (c * 205 >> 8); }
-        static int32_t bellRy(uint8_t c) { return 460 + (c * 160 >> 8); }
+        static int32_t bellRx(uint8_t c) { return 800 - (c * 205 >> 8); }
+        static int32_t bellRy(uint8_t c) { return 512 + (c * 160 >> 8); }
 
         // The bell: a half-ellipse dome on the heading axis, dark inside,
         // bright at the rim and along the opening. Integer per pixel over its
@@ -294,7 +296,7 @@ namespace
             const auto ox = int32_t(j.x * 256.0f), oy = int32_t(j.y * 256.0f);
             const int32_t rx = bellRx(c), ry = bellRy(c);
             const int32_t irx = (256 << 8) / rx, iry = (256 << 8) / ry;
-            const uint8_t glow = uint8_t(204 + (c * 51 >> 8)); // a squeeze brightens it by a quarter
+            const uint8_t glow = uint8_t(225 + (c * 30 >> 8)); // a squeeze brightens it a little
             const int32_t x0 = core::q8Floor(ox) - 4, y0 = core::q8Floor(oy) - 4;
             for (int32_t py = y0; py <= y0 + 8; ++py)
                 for (int32_t px = x0; px <= x0 + 8; ++px)
@@ -307,18 +309,18 @@ namespace
                     const int32_t un = (u * iry) >> 8, wn = (w * irx) >> 8; // 256 = on the ellipse
                     const int32_t e = (un * un + wn * wn) >> 8;
                     if (e > 310) continue;
-                    // A glowing outline over a near-dark body reads as a jelly
-                    // at this size; a filled shape reads as a blob. Bright rim
-                    // over the dome, one bright line along the opening, a
-                    // faint fill and a small glowing core.
-                    int32_t a = e < 256 ? 14 : 0;
+                    // A glowing dome: a bright pale rim over a lit, tinted
+                    // body, a bright line along the opening and a glowing
+                    // core. An outline over a dark body was lost at 16 px:
+                    // the rim alone read as a crown of dots, not a bell.
+                    int32_t a = e < 256 ? 110 : 0;
                     const int32_t rim = 300 - abs(e - 250) * 4;
                     if (rim > 0) a += rim;
                     if (e < 256)
                     {
                         const int32_t margin = 220 - abs(u) * 4;
                         if (margin > 0) a += margin;
-                        if (e < 60 && u > 96) a += 50;
+                        if (e < 90 && u > 64) a += 90;
                     }
                     if (u < 0) a = a * (u + 96) / 96; // soft cut below the opening
                     if (a <= 0) continue;
@@ -334,7 +336,7 @@ namespace
         {
             for (uint8_t y = 0; y < f.height(); ++y)
             {
-                const CRGB c(0, uint8_t(2 + y / 3), uint8_t(9 + y));
+                const CRGB c(0, uint8_t(4 + y / 2), uint8_t(16 + y * 3 / 2));
                 for (uint8_t x = 0; x < f.width(); ++x) f.at(x, y) = c;
             }
             drift_ = uint16_t(drift_ + dtMs * 5);
