@@ -8,8 +8,10 @@
 // pixel per frame glides.
 //
 // Pixel (x, y) has its centre at exactly (q8(x), q8(y)); the matrix centre is
-// (q8(7.5), q8(7.5)). Anything may lie partly or wholly outside the matrix:
-// what falls outside is dropped, never wrapped onto the edge.
+// (q8(7.5), q8(7.5)). Anything may lie partly or wholly outside the matrix.
+// The lamp is a cylinder (core/Cylinder.h): what goes past the last column
+// comes back at column 0, so a dot can circle the lamp without a jump; past
+// the top or the bottom it is dropped.
 //
 // All of it goes through Frame::at(), so the matrix geometry stays in Matrix.h.
 

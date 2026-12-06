@@ -17,8 +17,9 @@
 namespace core
 {
     // FastLED's blur1d along every row, then every column: each pixel keeps
-    // 255 - amount of itself and gives amount/2 to each neighbour. Light that
-    // would leave the matrix is lost, so a blurred frame also slowly dims.
+    // 255 - amount of itself and gives amount/2 to each neighbour. Rows are
+    // rings round the lamp (core/Cylinder.h); light that would leave over the
+    // top or the bottom is lost, so a blurred frame also slowly dims.
     // `amount` is per frame: 16 is a soft glow, 64 a haze, 128+ a smear.
     void blur2d(const Frame& f, fract8 amount);
     void blurRows(const Frame& f, fract8 amount);

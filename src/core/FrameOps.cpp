@@ -1,5 +1,7 @@
 #include "FrameOps.h"
 
+#include "Cylinder.h"
+
 namespace core
 {
     namespace
@@ -41,13 +43,20 @@ namespace core
         }
 
         // FastLED's blur1d: a pixel keeps 255 - amount and seeps amount/2
-        // into each neighbour. Sequential and in place, through at().
+        // into each neighbour. Sequential and in place, through at(). On a
+        // ring (wrap) the two ends seep into each other as well.
         template <typename At>
-        void blurLine(uint8_t n, fract8 amount, At at)
+        void blurLine(uint8_t n, fract8 amount, At at, bool wrap = false)
         {
             const uint8_t keep = uint8_t(255 - amount);
             const uint8_t seep = uint8_t(amount >> 1);
             CRGB carry = CRGB::Black;
+            CRGB first = CRGB::Black; // what pixel 0 gives to pixel n-1
+            if (wrap && n > 1)
+            {
+                first = at(0);
+                first.nscale8(seep);
+            }
             for (uint8_t i = 0; i < n; ++i)
             {
                 CRGB cur = at(i);
@@ -59,13 +68,18 @@ namespace core
                 at(i) = cur;
                 carry = part;
             }
+            if (wrap && n > 1)
+            {
+                at(0) += carry;         // from pixel n-1
+                at(uint8_t(n - 1)) += first;
+            }
         }
     }
 
     void blurRows(const Frame& f, fract8 amount)
     {
         for (uint8_t y = 0; y < f.height(); ++y)
-            blurLine(f.width(), amount, [&](uint8_t x) -> CRGB& { return f.at(x, y); });
+            blurLine(f.width(), amount, [&](uint8_t x) -> CRGB& { return f.at(x, y); }, kWrapX);
     }
 
     void blurColumns(const Frame& f, fract8 amount)

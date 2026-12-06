@@ -57,6 +57,13 @@ effects show - "stock" is the first firmware, before the ranges were tuned.
   hues     how many of 12 hue sectors (30 deg each) hold >= 3 % of the lit,
            saturated pixels: 1-2 is a monochrome palette, 10-12 a rainbow.
   sat      mean saturation of lit pixels: 0 is white/grey, 1 is pure colour.
+  seam     the lamp is a cylinder: column 15 touches column 0. The colour
+           step across that joint divided by the mean step between
+           neighbouring columns: ~1 (or below) is seamless. "step" is the
+           joint's mean |dR|+|dG|+|dB|. Marked "seam" at >= 1.8 with a step
+           of >= 24. It sees a picture cut at the joint, not a sprite that
+           bounces off it - look with --roll 8, which turns the lamp so the
+           joint is in the middle of every picture.
 
 How to read perf. Host time per render() is measured (best of several blocks,
 warm cache, defaults and each single param change); the lamp's time is that
@@ -268,6 +275,21 @@ def metrics(run):
                       if (b - a) * (c - b) < 0 and abs(b - a) >= 16 and abs(c - b) >= 16)
     triples = max(1, run.frames - 2)
 
+    # Seam: the lamp is a cylinder, its last column touches column 0. The
+    # colour step across that joint against the mean step between
+    # neighbouring columns inside the picture: ~1 is seamless, a picture
+    # drawn for a flat square shows a step there.
+    edge = inner = 0
+    w3 = run.w * 3
+    for i in range(0, run.frames, 3):
+        f = run.frame(i)
+        for row in range(0, run.size, w3):
+            a, b = row + w3 - 3, row
+            edge += abs(f[a] - f[b]) + abs(f[a + 1] - f[b + 1]) + abs(f[a + 2] - f[b + 2])
+            inner += sum(map(abs, map(operator.sub, f[row:row + w3 - 3], f[row + 3:row + w3])))
+    seam_rows = max(1, len(range(0, run.frames, 3)) * run.h)
+    seam = edge * (run.w - 1) / inner if inner else (0.0 if edge == 0 else 99.0)
+
     # Colour statistics on every third frame: the palette does not change
     # faster than that, and colorsys is the slow part of this script.
     bins = [0] * 12
@@ -296,10 +318,14 @@ def metrics(run):
         "strobe": round(strobe / (triples * n), 4),
         "hues": hues,
         "sat": round(sats / lit_samples, 2) if lit_samples else 0.0,
+        "seam": round(seam, 2),
+        "seamstep": round(edge / seam_rows, 1),
     }
 
 
 STROBE_WARN = 0.03
+SEAM_WARN = 1.8      # joint step vs the mean step inside the picture
+SEAM_MIN_STEP = 24   # sum of |dR|+|dG|+|dB| across the joint: below it nobody sees it
 STILL_WARN = 0.3
 STEP_WARN = 5.0  # % of full scale changed per frame that does change
 
@@ -309,6 +335,8 @@ def warnings(m):
     w = []
     if m["strobe"] >= STROBE_WARN:
         w.append("strobe")
+    if m["seam"] >= SEAM_WARN and m["seamstep"] >= SEAM_MIN_STEP:
+        w.append("seam")
     # Many identical frames are fine for a slow sprite (it can only move a
     # whole LED) or a static picture; they are not when every change that
     # does happen repaints a large part of the matrix - that reads as steps.
@@ -324,7 +352,8 @@ def metrics_lines(m):
     return [(f"bright {m['bright']:.2f}  lit {m['lit']:.2f}", DIM),
             (f"motion {m['motion']:.2f}%  still {m['still']:.2f}", WARN if "steps" in warn else DIM),
             (f"jumps {m['jumps']:.3f}  strobe {m['strobe']:.3f}", WARN if "strobe" in warn else DIM),
-            (f"hues {m['hues']}  sat {m['sat']:.2f}", DIM)]
+            (f"hues {m['hues']}  sat {m['sat']:.2f}", DIM),
+            (f"seam {m['seam']:.2f}  step {m['seamstep']:.0f}", WARN if "seam" in warn else DIM)]
 
 
 def metrics_text(m):
@@ -371,8 +400,9 @@ def display_lut(mode):
 class LedPainter:
     """Draws a frame as round LEDs on a dark panel, not as a blurry upscale."""
 
-    def __init__(self, w, h, pitch, display):
+    def __init__(self, w, h, pitch, display, roll=0):
         self.w, self.h, self.p = w, h, pitch
+        self.roll = roll % w
         self.lut = display_lut(display)
         dot = Image.new("L", (pitch, pitch))
         base = Image.new("L", (pitch, pitch))
@@ -397,6 +427,8 @@ class LedPainter:
 
     def paint(self, raw):
         img = Image.frombytes("RGB", (self.w, self.h), bytes(raw)).point(self.lut)
+        if self.roll:  # turn the cylinder: the joint moves into view
+            img = ImageChops.offset(img, self.roll, 0)
         img = img.resize((self.w * self.p, self.h * self.p), Image.NEAREST)
         return ImageChops.lighter(ImageChops.multiply(img, self.mask), self.unlit)
 
@@ -475,7 +507,7 @@ def header_lines(args, effect, run):
 
 def contact_sheet(args, effect, run, m):
     pitch = args.pitch
-    painter = LedPainter(run.w, run.h, pitch, args.display)
+    painter = LedPainter(run.w, run.h, pitch, args.display, args.roll)
     spread_idx, burst_idx = pick_frames(run, args.frames, args.burst)
     cols = args.cols
     fw, fh = run.w * pitch, run.h * pitch
@@ -517,7 +549,7 @@ def contact_sheet(args, effect, run, m):
 def animation(args, run, path):
     """For humans; the sheets are what an agent should read. Smaller LEDs than
     the sheet: 360 frames at sheet pitch make a 5 MB file."""
-    painter = LedPainter(run.w, run.h, 8, args.display)
+    painter = LedPainter(run.w, run.h, 8, args.display, args.roll)
     # GIF timing is in 10 ms units and browsers clamp below 20 ms: 30 fps.
     step = max(1, round(run.fps / 30)) if args.anim == "gif" else 1
     frames = [painter.paint(run.frame(i)) for i in range(0, run.frames, step)]
@@ -674,7 +706,7 @@ def sweep_sheet(args, effect, param, rows):
         draw.text((x, head_h - 18), caption, fill=DIM, font=font(12))
 
     for r, (value, run, m) in enumerate(rows):
-        painter = LedPainter(run.w, run.h, pitch, args.display)
+        painter = LedPainter(run.w, run.h, pitch, args.display, args.roll)
         y = head_h + r * row_h
         lines = [(value_label(param, value), TEXT)] + metrics_lines(m)
         text_block(draw, (gap, y + 4), lines, size=13, spacing=5)
@@ -741,7 +773,7 @@ def cmd_all(args, effects):
     draw.text((gap, 10), f"{len(results)} effects at defaults, frame at ~2/3 of {args.seconds:g} s; "
                          f"m = motion %, j = jumps, s = strobe", fill=TEXT, font=font(13))
     for k, (effect, run, m, _) in enumerate(results):
-        painter = LedPainter(run.w, run.h, pitch, args.display)
+        painter = LedPainter(run.w, run.h, pitch, args.display, args.roll)
         x, y = gap + (k % cols) * cell_w, 40 + (k // cols) * cell_h
         sheet.paste(painter.paint(run.frame(run.frames * 2 // 3)), (x, y))
         lines = wrap(effect["name"], cell_w - gap, 12)[:2]
@@ -1005,6 +1037,9 @@ def main():
     common.add_argument("--warmup", type=float, default=0.0,
                         help="simulated seconds run before recording starts (skip start-up)")
     common.add_argument("--fps", type=float, default=60.0, help="frame rate, default 60 like the lamp")
+    common.add_argument("--roll", type=int, default=0, metavar="N",
+                        help="turn the lamp by N columns in the pictures: --roll 8 puts the joint "
+                             "of column 15 and column 0 in the middle")
     common.add_argument("--seed", type=int, default=1, help="random8() seed, same seed = same frames")
     common.add_argument("--jitter", action="store_true", help="uneven dt with occasional 200 ms stalls")
     common.add_argument("--brightness", type=int, default=None,

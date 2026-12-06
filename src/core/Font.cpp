@@ -162,6 +162,18 @@ namespace core
         return n;
     }
 
+    namespace
+    {
+        // Text is clipped at the joint of the cylinder, not wrapped round it:
+        // a line longer than the lamp would land on top of itself. The text
+        // window starts and ends at the joint - the back of the lamp.
+        void plotFlat(const Frame& f, int32_t x, int32_t y, CRGB c, Blend mode, uint16_t cover = 256)
+        {
+            if (x < 0 || x >= int32_t(f.width())) return;
+            plot(f, x, y, c, mode, cover);
+        }
+    }
+
     uint8_t drawGlyph(const Frame& f, const Font& font, uint8_t glyph, Q8 x, int16_t top,
                       CRGB c, uint8_t scaleY, Blend mode)
     {
@@ -181,8 +193,8 @@ namespace core
                 for (uint8_t k = 0; k < scaleY; ++k)
                 {
                     const int32_t y = int32_t(top) - row * scaleY - k;
-                    plot(f, px + col, y, c, mode, uint16_t(256 - frac));
-                    if (frac != 0) plot(f, px + col + 1, y, c, mode, frac);
+                    plotFlat(f, px + col, y, c, mode, uint16_t(256 - frac));
+                    if (frac != 0) plotFlat(f, px + col + 1, y, c, mode, frac);
                 }
             }
         }
@@ -214,6 +226,6 @@ namespace core
     {
         for (uint8_t y = 0; y < font.height; ++y)
             for (uint8_t dx = 0; dx < font.width; ++dx)
-                if (digitPixel(font, glyph, dx, y)) plot(f, x + dx, int32_t(top) - y, c, mode);
+                if (digitPixel(font, glyph, dx, y)) plotFlat(f, x + dx, int32_t(top) - y, c, mode);
     }
 }

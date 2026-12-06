@@ -1,5 +1,7 @@
 #include "Draw.h"
 
+#include "Cylinder.h"
+
 namespace core
 {
     namespace
@@ -14,11 +16,18 @@ namespace core
         }
 
         // Pixel range [lo, hi] covering the Q8 span [a, b], clipped to [0, n).
-        // Returns false when nothing is left.
-        bool span(Q8 a, Q8 b, uint8_t n, int32_t& lo, int32_t& hi)
+        // Returns false when nothing is left. Round the lamp (wrap) nothing
+        // is clipped - plot() folds x back - but a span never covers a column
+        // twice.
+        bool span(Q8 a, Q8 b, uint8_t n, int32_t& lo, int32_t& hi, bool wrap = false)
         {
             lo = q8Floor(a);
             hi = q8Floor(b) + 1;
+            if (wrap)
+            {
+                if (hi > lo + n - 1) hi = lo + n - 1;
+                return lo <= hi;
+            }
             if (lo < 0) lo = 0;
             if (hi > n - 1) hi = n - 1;
             return lo <= hi;
@@ -27,6 +36,7 @@ namespace core
 
     void plot(const Frame& f, int32_t x, int32_t y, CRGB c, Blend mode, uint16_t cover)
     {
+        x = wrapX(x);
         if (cover == 0 || !inside(f, x, y)) return;
         CRGB& px = f.at(uint8_t(x), uint8_t(y));
         const bool full = cover >= 256;
@@ -90,7 +100,10 @@ namespace core
             share[big].raw[ch] = uint8_t(share[big].raw[ch] + (v - given));
         }
         for (uint8_t k = 0; k < 4; ++k)
-            if (w[k] != 0 && inside(f, px[k], py[k])) f.at(uint8_t(px[k]), uint8_t(py[k])) += share[k];
+        {
+            const int32_t x = wrapX(px[k]);
+            if (w[k] != 0 && inside(f, x, py[k])) f.at(uint8_t(x), uint8_t(py[k])) += share[k];
+        }
     }
 
     void lineWu(const Frame& f, Q8 x0, Q8 y0, Q8 x1, Q8 y1, CRGB c, Blend mode)
@@ -125,8 +138,16 @@ namespace core
 
         int32_t first = q8Floor(x0 + 128);
         int32_t last = q8Floor(x1 + 128);
-        if (first < 0) first = 0;
-        if (last > limit - 1) last = limit - 1;
+        if (kWrapX && !steep)
+        {
+            // Walking along x round the lamp: plot() folds each column back.
+            if (last > first + limit - 1) last = first + limit - 1;
+        }
+        else
+        {
+            if (first < 0) first = 0;
+            if (last > limit - 1) last = limit - 1;
+        }
 
         for (int32_t X = first; X <= last; ++X)
         {
@@ -167,7 +188,7 @@ namespace core
         const Q8 inner = r > kQ8One ? r - kQ8One : 0;
 
         int32_t x0, x1, y0, y1;
-        if (!span(cx - outer, cx + outer, f.width(), x0, x1)) return;
+        if (!span(cx - outer, cx + outer, f.width(), x0, x1, kWrapX)) return;
         if (!span(cy - outer, cy + outer, f.height(), y0, y1)) return;
 
         const uint32_t out2 = uint32_t(outer) * uint32_t(outer);
@@ -196,7 +217,7 @@ namespace core
         const Q8 solid = r - kQ8One / 2; // inside this every pixel is fully covered
 
         int32_t x0, x1, y0, y1;
-        if (!span(cx - outer, cx + outer, f.width(), x0, x1)) return;
+        if (!span(cx - outer, cx + outer, f.width(), x0, x1, kWrapX)) return;
         if (!span(cy - outer, cy + outer, f.height(), y0, y1)) return;
 
         const uint32_t out2 = uint32_t(outer) * uint32_t(outer);

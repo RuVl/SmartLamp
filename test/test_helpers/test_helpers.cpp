@@ -227,10 +227,13 @@ namespace {
         plot(f, 16, 16, w);
         TEST_ASSERT_TRUE(cv.guardsIntact());
 
-        // A dot just off the right edge lights only the column it overlaps.
+        // A dot across the joint of the cylinder: half on the last column,
+        // half on column 0, none of the light lost.
         Canvas c2;
         pointWu(c2.frame(), q8(15) + 128, q8(3), CRGB(200, 0, 0));
-        TEST_ASSERT_EQUAL_UINT32(100, c2.sum(0));
+        TEST_ASSERT_EQUAL_UINT32(200, c2.sum(0));
+        TEST_ASSERT_EQUAL_UINT8(100, c2.frame().at(15, 3).r);
+        TEST_ASSERT_EQUAL_UINT8(100, c2.frame().at(0, 3).r);
         // Nothing off the matrix ends up on the clamped corner pixel.
         Canvas c3;
         pointWu(c3.frame(), q8(40), q8(40), CRGB::White);
@@ -324,11 +327,13 @@ namespace {
         TEST_ASSERT_TRUE(g.at(9, 9).b > 0);
         TEST_ASSERT_LESS_OR_EQUAL_UINT32(255, c2.sum(2));
         TEST_ASSERT_GREATER_THAN_UINT32(255 - 16, c2.sum(2));
-        // Corner light is lost off the edge rather than wrapped.
+        // Rows are rings round the lamp: light crosses the joint. Columns are
+        // not: light that leaves over the bottom is lost, never wrapped to the top.
         Canvas c3;
         c3.frame().at(0, 0) = CRGB(0, 0, 255);
         blur2d(c3.frame(), 128);
-        TEST_ASSERT_EQUAL_UINT8(0, c3.frame().at(15, 0).b);
+        TEST_ASSERT_TRUE(c3.frame().at(15, 0).b > 0);
+        TEST_ASSERT_EQUAL_UINT8(c3.frame().at(1, 0).b, c3.frame().at(15, 0).b);
         TEST_ASSERT_EQUAL_UINT8(0, c3.frame().at(0, 15).b);
         TEST_ASSERT_TRUE(cv.guardsIntact() && c2.guardsIntact() && c3.guardsIntact());
     }
