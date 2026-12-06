@@ -16,16 +16,20 @@ namespace
     struct Matrix final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 50);
-        PARAM(density, "Плотность", 1, 100, 20);
+        PARAM(density, "Плотность", 1, 100, 40);
 
         void begin(core::Frame& f) override
         {
-            // Already raining: half the columns have a drop somewhere on the
-            // way down, the rest wait a random stretch.
+            // Already raining: as many columns have a drop on the way down as
+            // the density would have at steady state (a drop's run over its
+            // run plus the gap), the rest wait a random stretch.
+            configure();
+            const uint32_t run = uint32_t(f.height()) << 8;
+            const auto share = uint8_t(run * 255 / (run + gap_));
             for (Column& c : cols_)
             {
                 start(c, f.height());
-                if (random8() & 1) c.y = int16_t(random16(uint16_t(f.height() << 8)));
+                if (random8() < share) c.y = int16_t(random16(uint16_t(f.height() << 8)));
                 else idle(c);
             }
             for (uint8_t& v : trail_) v = 0;
@@ -33,20 +37,7 @@ namespace
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            const int16_t sp = speed;
-            const int16_t de = density;
-            if (sp != speedSeen_ || de != densitySeen_)
-            {
-                speedSeen_ = sp;
-                densitySeen_ = de;
-                // Average drop speed, Q8 px/s: 1.5 px/s at 1, 30 at 100.
-                fall_ = uint16_t(core::sliderMapF(sp, 1.5f, 30.0f) * 256.0f);
-                // Mean gap between drops in a column, as distance the drop
-                // would have fallen: 40 px at 1 (a lone drop now and then), one
-                // pixel at 100 (unbroken rain). In pixels rather than time, so
-                // a faster rain is not a sparser one.
-                gap_ = uint16_t(core::sliderMapF(de, 40.0f, 1.0f) * 256.0f);
-            }
+            configure();
 
             const uint8_t w = f.width() < MATRIX_WIDTH ? f.width() : MATRIX_WIDTH;
             const uint8_t h = f.height() < MATRIX_HEIGHT ? f.height() : MATRIX_HEIGHT;
@@ -58,10 +49,26 @@ namespace
     private:
         static constexpr int16_t kIdle = INT16_MIN;
 
+        void configure()
+        {
+            const int16_t sp = speed;
+            const int16_t de = density;
+            if (sp == speedSeen_ && de == densitySeen_) return;
+            speedSeen_ = sp;
+            densitySeen_ = de;
+            // Average drop speed, Q8 px/s: 1.5 px/s at 1, 30 at 100.
+            fall_ = uint16_t(core::sliderMapF(sp, 1.5f, 30.0f) * 256.0f);
+            // Mean gap between drops in a column, as distance the drop would
+            // have fallen: 160 px at 1 (a lone drop now and then), half a
+            // pixel at 100 (unbroken rain). In pixels rather than time, so a
+            // faster rain is not a sparser one.
+            gap_ = uint32_t(core::sliderMapF(de, 160.0f, 0.5f) * 256.0f);
+        }
+
         struct Column
         {
             int16_t y; // head, Q8 px; kIdle between drops
-            uint16_t wait; // Q8 px the column stays dark for: the gap to the next drop
+            uint32_t wait; // Q8 px the column stays dark for: the gap to the next drop
             uint8_t pace; // this drop's speed, 0.6x..1.4x of the average
             uint8_t len; // this drop's trail, px
         };
@@ -92,7 +99,7 @@ namespace
             if (c.y == kIdle)
             {
                 const uint32_t d = move(v, dtMs);
-                if (c.wait > d) c.wait = uint16_t(c.wait - d);
+                if (c.wait > d) c.wait -= d;
                 else start(c, h);
                 return;
             }
@@ -103,7 +110,9 @@ namespace
             // the trail is continuous whatever the speed.
             for (int16_t y = int16_t(before >> 8); y > (c.y >> 8) && y >= 0; --y)
                 if (y < h) at(trail_, x, uint8_t(y)) = 255;
-            if (c.y < -(int16_t(c.len) << 8)) idle(c);
+            // The trail lives in trail_ and fades on its own: the column is
+            // free for the next drop as soon as the head is off the bottom.
+            if (c.y < -256) idle(c);
         }
 
         void start(Column& c, uint8_t h) const
@@ -116,7 +125,7 @@ namespace
         void idle(Column& c) const
         {
             c.y = kIdle;
-            c.wait = random16(uint16_t(gap_ * 2u > 65535u ? 65535u : gap_ * 2u));
+            c.wait = random16(uint16_t(gap_ >> 1)) * 4u; // 0..2x the mean gap
         }
 
         // A few times a second a glyph somewhere in a trail flares up and
@@ -163,7 +172,7 @@ namespace
         Column cols_[MATRIX_WIDTH] = {};
         uint8_t trail_[MATRIX_WIDTH * MATRIX_HEIGHT] = {};
         uint16_t fall_ = 0;
-        uint16_t gap_ = 20 * 256;
+        uint32_t gap_ = 20 * 256;
         uint16_t glitchMs_ = 0;
         int16_t speedSeen_ = -1;
         int16_t densitySeen_ = -1;
