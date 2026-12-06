@@ -1,12 +1,34 @@
 // Ocean: slow layered swells in blue-green water with whitecaps where the
 // crests pile up.
 //
-// Port of FastLED examples/Pacifica (c) 2019 Mark Kriegsman, Mary Corey March.
-// MIT licence. Changes: two-dimensional (each layer's colour index runs along
-// a row and is offset per row, so the swells travel diagonally and each layer
-// at its own angle); every beatsin/beat oscillator replaced by an accumulated
-// core::Phase, because the originals read millis() and would jump when the
-// speed slider moves; speed, foam and water-tint controls.
+// Port of the Pacifica example from FastLED (examples/Pacifica), by Mark
+// Kriegsman and Mary Corey March, 2019. Changes: two-dimensional (each layer's
+// colour index runs along a row and is offset per row, so the swells travel
+// diagonally and each layer at its own angle); three layers instead of four
+// (the fourth was barely visible and cost a millisecond); every beatsin/beat
+// oscillator replaced by an accumulated core::Phase, because the originals
+// read millis() and would jump when the speed slider moves; speed, foam and
+// water-tint controls.
+//
+// Copyright (c) 2013 FastLED
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to
+// deal in the Software without restriction, including without limitation the
+// rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+// sell copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+// IN THE SOFTWARE.
 #include <FastLED.h>
 #include "core/Curve.h"
 #include "core/Flash.h"
@@ -72,27 +94,23 @@ namespace
             ci1_ += uint16_t(d1 * osc16(m1_.advance(dt, 66), 10, 13));
             ci2_ -= uint16_t(d21 * osc16(m2_.advance(dt, 51), 8, 11));
             ci3_ -= uint16_t(d1 * osc16(m3_.advance(dt, 33), 5, 7));
-            ci4_ -= uint16_t(d2 * osc16(m4_.advance(dt, 17), 4, 6));
 
             // Layer phases (beat16(301) etc. read as 1.18..2.35 bpm).
             const uint16_t off1 = uint16_t(0 - o1_.advance(dt, 20));
             const uint16_t off2 = o2_.advance(dt, 26);
             const uint16_t off3 = uint16_t(0 - o3_.advance(dt, 33));
-            const uint16_t off4 = o4_.advance(dt, 39);
             const uint16_t scale1 = osc16(s1_.advance(dt, 50), 11 * 256, 14 * 256);
             const uint16_t scale2 = osc16(s2_.advance(dt, 67), 6 * 256, 9 * 256);
             const uint8_t bri1 = core::osc8(b1_.advance(dt, 167), 70, 130);
             const uint8_t bri2 = core::osc8(b2_.advance(dt, 283), 40, 80);
             const uint8_t bri3 = core::osc8(b3_.advance(dt, 150), 10, 38);
-            const uint8_t bri4 = core::osc8(b4_.advance(dt, 133), 10, 28);
 
             f.fill(CRGB(2, 6, 10));
-            // Row offsets differ per layer so the four swell systems cross at
+            // Row offsets differ per layer so the swell systems cross at
             // different angles instead of all running along the rows.
             layer(f, kPacifica1, ci1_, scale1, bri1, off1, 3150, 97);
             layer(f, kPacifica2, ci2_, scale2, bri2, off2, uint16_t(-1950), 61);
             layer(f, kPacifica3, ci3_, 6 * 256, bri3, off3, 4500, 151);
-            layer(f, kPacifica3, ci4_, 5 * 256, bri4, off4, 1350, 37);
 
             whitecaps(f, dt);
             deepen(f);
@@ -123,7 +141,13 @@ namespace
                     const auto s16 = uint16_t(sin16(angle) + 32768);
                     ci += uint16_t(((scale16(s16, half) + half) * 3) >> 1);
                     const auto idx = uint8_t(scale16(uint16_t(sin16(ci) + 32768), 240));
-                    f.at(x, y) += ColorFromPalette(pal, idx, bri, LINEARBLEND);
+                    // Saturating add per channel, inline: CRGB::operator+= is
+                    // an out-of-line call, and this runs 768 times a frame.
+                    const CRGB c = ColorFromPalette(pal, idx, bri, LINEARBLEND);
+                    CRGB& px = f.at(x, y);
+                    px.r = qadd8(px.r, c.r);
+                    px.g = qadd8(px.g, c.g);
+                    px.b = qadd8(px.b, c.b);
                 }
             }
         }
@@ -132,7 +156,7 @@ namespace
         // across the matrix so the foam breaks in patches, not everywhere at once.
         void whitecaps(core::Frame& f, uint16_t dt)
         {
-            const int foamOffset = 20 - ((int(foam) - 1) * 60) / 99; // 1 -> +20, 100 -> -40
+            const int foamOffset = -((int(foam) - 1) * 70) / 99; // 1 -> no caps, 100 -> frothy
             const int base = core::osc8(t1_.advance(dt, 150), 55, 65) + foamOffset;
             const uint8_t wave = core::saw8(t2_.advance(dt, 117));
             for (uint8_t y = 0; y < f.height(); ++y)
@@ -167,11 +191,11 @@ namespace
             }
         }
 
-        core::Phase sf1_, sf2_, m1_, m2_, m3_, m4_;
-        core::Phase o1_, o2_, o3_, o4_, s1_, s2_;
-        core::Phase b1_, b2_, b3_, b4_, t1_, t2_;
+        core::Phase sf1_, sf2_, m1_, m2_, m3_;
+        core::Phase o1_, o2_, o3_, s1_, s2_;
+        core::Phase b1_, b2_, b3_, t1_, t2_;
         uint32_t clock_ = 0;
-        uint16_t ci1_ = 0, ci2_ = 0, ci3_ = 0, ci4_ = 0;
+        uint16_t ci1_ = 0, ci2_ = 0, ci3_ = 0;
         uint16_t mult_ = 256;
         int16_t speedSeen_ = -1;
     };
