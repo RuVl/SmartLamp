@@ -69,7 +69,7 @@ namespace
     {
         PARAM(count, "Птицы", 4, kMaxBirds, 10);
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(cohesion, "Сплочённость", 1, 100, 50);
+        PARAM(cohesion, "Сплочённость", 1, 100, 30);
         PARAM(predator, "Хищник", core::Switch{true});
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
 
@@ -159,8 +159,9 @@ namespace
             int32_t sepX = 0, sepY = 0, avX = 0, avY = 0, cX = 0, cY = 0;
             uint8_t aligned = 0;
             uint8_t flock = 0;
-            // Personal space: wider when the flock is loose.
-            const int32_t sep2 = loose ? 9 * 256 : 4 * 256;
+            // Personal space, squared: 3 px, 4 when the flock is loose. On a
+            // 16x16 lamp anything tighter packs ten birds into one blob.
+            const int32_t sep2 = loose ? 16 * 256 : 9 * 256;
             for (uint8_t j = 0; j < n; ++j)
             {
                 if (j == i) continue;
@@ -284,7 +285,9 @@ namespace
             const int32_t jy = int32_t(b.y) - oy;
             if (!fresh_ && jx < 256 && jx > -256 && jy < 256 && jy > -256 && (jx != 0 || jy != 0))
                 core::lineWu(f, b.x - jx, oy, b.x, b.y, c, core::Blend::Max);
-            core::pointWu(f, b.x, b.y, c);
+            // Max: birds that pass close stay their own colour instead of
+            // adding up to a white blob.
+            core::pointWu(f, b.x, b.y, c, core::Blend::Max);
         }
 
         Bird birds_[kMaxBirds] = {};
