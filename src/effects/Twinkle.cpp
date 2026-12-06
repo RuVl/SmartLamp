@@ -2,9 +2,13 @@
 // its own pace, over a dim background in the palette's colour; incandescent
 // palettes redden as they dim, like a cooling filament.
 //
-// Port of FastLED examples/TwinkleFox (c) 2015 Mark Kriegsman. MIT licence.
+// Port of FastLED examples/TwinkleFox (c) 2015 Mark Kriegsman. MIT licence:
+// https://github.com/FastLED/FastLED/blob/master/LICENSE
 // Changes: the clock is the effect's own accumulated time (no millis()), the
 // speed is a continuous multiplier, palettes live in flash, Russian names.
+// Tuned for a 16x16 lamp rather than a strip: twinkles peak at full value
+// even in the dim palettes, the background of light palettes is darker and
+// the incandescent cooling is strong enough to see.
 //
 // Stateless: each pixel's clock offset, speed and colour come from a tiny
 // PRNG reseeded to the same value every frame, so the whole effect is 4
@@ -87,7 +91,7 @@ namespace
     struct Twinkle final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(density, "Плотность", 1, 8, 5);
+        PARAM(density, "Плотность", 1, 8, 3);
         PARAM(palette, "Палитра", core::Select{FSTR("Ретро;Феи;Снег;Остролист;Лёд;Праздник;Сине-белый"), 1});
         PARAM(warm, "Тёплое затухание", core::Switch{true});
 
@@ -159,11 +163,17 @@ namespace
             if (bright == 0) return CRGB::Black;
 
             const auto hue = uint8_t(slowCycle8 - salt);
-            CRGB c = ColorFromPalette(pal, hue, bright, NOBLEND);
-            // A dimming incandescent bulb loses blue and green first.
+            // At full value before dimming: Snow, Holly and Ice peak at
+            // 72-128 and over a background of the same colour they would
+            // hardly twinkle.
+            CRGB c = ColorFromPalette(pal, hue, 255, NOBLEND);
+            c.maximizeBrightness();
+            c.nscale8(bright);
+            // A dimming incandescent bulb loses blue and green first. The
+            // original's >> 4 is invisible at 8 bits on a lamp.
             if (incandescent && fastCycle >= 128)
             {
-                const auto cooling = uint8_t((fastCycle - 128) >> 4);
+                const auto cooling = uint8_t((fastCycle - 128) >> 2);
                 c.g = qsub8(c.g, cooling);
                 c.b = qsub8(c.b, uint8_t(cooling * 2));
             }
@@ -180,7 +190,7 @@ namespace
             CRGB bg = first;
             const uint8_t light = bg.getAverageLight();
             if (light > 64)
-                bg.nscale8_video(16);
+                bg.nscale8_video(8);
             else if (light > 16)
                 bg.nscale8_video(64);
             else
