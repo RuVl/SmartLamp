@@ -1,9 +1,9 @@
 // Soap film: iridescent colours swirling, folding and marbling into each
 // other. Almost nothing is drawn: every frame each row of the old picture is
 // dragged sideways by its own slowly changing noise value, then each column
-// up or down, and what slides in at the edges is fresh paint. The drags of
-// neighbouring rows differ only a little, so bands shear into swirls rather
-// than tear.
+// up or down, round a torus. Neighbouring rows are dragged by different
+// amounts, so bands shear and fold into swirls; a slow noise "pump" turns the
+// colours in place so that the endless resampling never blurs the film flat.
 //
 // The picture that is dragged is a map of palette positions, not colours:
 // resampling colours every frame averages red and cyan into grey and the
@@ -31,15 +31,14 @@ namespace
 
     // An oil slick on a puddle: dark with thin bright interference bands.
     const TProgmemRGBPalette16 kOil FL_PROGMEM = {
-        0x0C0418, 0x3A0870, 0x1830C0, 0x0070A0, 0x00804A, 0x305000, 0x907800, 0xC04010,
-        0x900848, 0x400460, 0x0C0418, 0x081860, 0x00A0A0, 0x60A000, 0xD08000, 0x500830};
+        0x0C0418, 0x0C0418, 0x3A0870, 0x1830C0, 0x0070A0, 0x0C0820, 0x0C0820, 0x00804A,
+        0x907800, 0xC04010, 0x140410, 0x140410, 0x900848, 0x00A0A0, 0x60A000, 0x0C0418};
 
     struct Soap final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 35);
-        PARAM(smooth, "Плавность", 1, 100, 50);
         PARAM(amp, "Смазывание", 1, 100, 50);
-        PARAM(palette, "Палитра", core::Select{FSTR("Радуга;Перламутр;Масло"), 0});
+        PARAM(palette, "Палитра", core::Select{FSTR("Радуга;Перламутр;Масло"), 1});
 
         void begin(core::Frame& f) override
         {
@@ -53,18 +52,18 @@ namespace
             {
                 speedSeen_ = speed;
                 ampSeen_ = amp;
-                // A full turn of the noise in 16-bit phase units: ~0.1 to ~6
-                // lattice cells a second.
-                rate_ = int32_t(core::sliderMapF(speedSeen_, 0.4f, 25.0f) + 0.5f);
+                // Noise time in units per ms, Q12: ~0.1 to ~3 lattice cells a
+                // second. Fine units, so the slow end of the slider still moves.
+                rate_ = uint32_t(core::sliderMapF(speedSeen_, 0.026f, 0.8f) * 4096.0f + 0.5f);
                 // Drag at the strongest noise, Q8 px per 16 ms frame.
                 drag_ = int16_t(core::sliderMapF(ampSeen_, 40.0f, 400.0f));
             }
 
-            const uint16_t t = time_.advance(dtMs, rate_);
+            // Drags are per frame; a long frame must not tear the film apart.
+            const uint16_t step = dtMs > 33 ? 33 : dtMs;
+            time_ += rate_ * dtMs;
+            const auto t = uint16_t(time_ >> 12); // inoise8 repeats every 65536: wrapping is seamless
             const uint16_t hue = hue_.advance(dtMs, 9);
-            // Smoothing of the per-line noise, as a time constant: what share
-            // of the way to the new value one frame goes.
-            const uint8_t follow = core::dtFade(dtMs, uint8_t(core::sliderMap(smooth, 200, 6)));
 
             const uint8_t w = f.width() < kSide ? f.width() : kSide;
             const uint8_t h = f.height() < kSide ? f.height() : kSide;
@@ -72,30 +71,40 @@ namespace
             {
                 for (uint8_t y = 0; y < h; ++y)
                     for (uint8_t x = 0; x < w; ++x)
-                        idx_[y][x] = uint8_t(inoise8(uint16_t(x * 40), uint16_t(y * 40), t) * 3);
+                        idx_[y][x] = uint16_t(inoise8(uint16_t(x * 40), uint16_t(y * 40), t) * 3 << 8);
             }
 
-            const int32_t scale = int32_t(drag_) * dtMs; // / (16 * 64) below
+            const int32_t scale = int32_t(drag_) * step; // / (16 * 64) below
             for (uint8_t y = 0; y < h; ++y)
             {
-                const uint8_t n = follow8(rowN_[y], inoise8(uint16_t(y * 30), t, 7000), follow);
-                rowN_[y] = n;
+                const uint8_t n = inoise8(uint16_t(y * 70), t, 7000);
                 const auto d = core::Q8((int32_t(n) - 128) * scale / (16 * 64));
-                drag(w, d, uint8_t(n * 3), [&](uint8_t x) -> uint8_t& { return idx_[y][x]; });
+                drag(w, d, [&](uint8_t x) -> uint16_t& { return idx_[y][x]; });
             }
             for (uint8_t x = 0; x < w; ++x)
             {
-                const uint8_t n = follow8(colN_[x], inoise8(uint16_t(x * 30), t, 21000), follow);
-                colN_[x] = n;
+                const uint8_t n = inoise8(uint16_t(x * 70), t, 21000);
                 const auto d = core::Q8((int32_t(n) - 128) * scale / (16 * 64));
-                drag(h, d, uint8_t(~n * 3), [&](uint8_t y) -> uint8_t& { return idx_[y][x]; });
+                drag(h, d, [&](uint8_t y) -> uint16_t& { return idx_[y][x]; });
             }
             fresh_ = false;
+
+            // The film is dragged round a torus and never gets fresh paint, so
+            // resampling would slowly blur it to one colour. A gentle pump - a
+            // slow noise field turning each pixel's palette position - keeps
+            // making new bands for the drags to fold.
+            const auto pump = int32_t(step) * drag_ / 128; // more drag blurs more, so it needs more pump
+            for (uint8_t y = 0; y < h; ++y)
+                for (uint8_t x = 0; x < w; ++x)
+                {
+                    const int32_t n = int32_t(inoise8(uint16_t(x * 30), uint16_t(y * 30), uint16_t(t + 30000))) - 128;
+                    idx_[y][x] = uint16_t(idx_[y][x] + n * pump);
+                }
 
             // The whole film also drifts slowly through the palette.
             const auto shift = uint8_t(hue >> 8);
             for (uint8_t y = 0; y < h; ++y)
-                for (uint8_t x = 0; x < w; ++x) f.at(x, y) = colour(uint8_t(idx_[y][x] + shift));
+                for (uint8_t x = 0; x < w; ++x) f.at(x, y) = colour(uint8_t((idx_[y][x] >> 8) + shift));
             // Soften the staircase where a row was dragged past its neighbour.
             core::blur2d(f, 48);
         }
@@ -111,47 +120,34 @@ namespace
             }
         }
 
-        uint8_t follow8(uint8_t old, uint8_t target, uint8_t k) const
-        {
-            if (fresh_) return target;
-            return uint8_t(old + ((int32_t(target) - old) * k + (target > old ? 255 : 0)) / 256);
-        }
-
-        // Moves a line of palette positions by d (Q8 px). Blending the two
-        // source pixels with an eased weight instead of a linear one keeps the
-        // bands crisp. Positions are on a circle: 250 and 6 are neighbours, and
-        // the blend takes the short way round. What slides in from outside is
-        // new paint, a run of the palette.
+        // Moves a line of palette positions (Q8.8) by d (Q8 px) round a
+        // torus: what leaves one edge comes back at the other, so no flat
+        // block of new paint is ever pushed in. Positions are on a circle:
+        // 250 and 6 are neighbours, and the blend takes the short way round.
         template <typename At>
-        static void drag(uint8_t n, core::Q8 d, uint8_t paint, At at)
+        static void drag(uint8_t n, core::Q8 d, At at)
         {
-            uint8_t tmp[kSide];
+            uint16_t tmp[kSide];
             for (uint8_t i = 0; i < n; ++i) tmp[i] = at(i);
             const int32_t whole = core::q8Floor(d);
-            const uint8_t frac = core::q8Frac(d);
-            const int32_t wb = ease8InOutCubic(frac);
-            auto src = [&](int32_t s) -> uint8_t {
-                if (s >= 0 && s < n) return tmp[s];
-                return uint8_t(paint + s * 9);
-            };
+            const int32_t frac = core::q8Frac(d);
+            auto src = [&](int32_t s) -> uint16_t { return tmp[((s % n) + n) % n]; };
             for (uint8_t i = 0; i < n; ++i)
             {
                 const int32_t s = int32_t(i) - whole;
-                const uint8_t a = src(s);
-                const auto diff = int8_t(uint8_t(src(s - 1) - a));
-                at(i) = uint8_t(a + (diff * wb + 128) / 256);
+                const uint16_t a = src(s);
+                const auto diff = int16_t(uint16_t(src(s - 1) - a));
+                at(i) = uint16_t(a + ((diff * frac + 128) >> 8));
             }
         }
 
-        core::Phase time_;
+        uint32_t time_ = 0;
         core::Phase hue_;
-        int32_t rate_ = 1;
+        uint32_t rate_ = 1;
         int16_t drag_ = 0;
         int16_t speedSeen_ = -1;
         int16_t ampSeen_ = -1;
-        uint8_t idx_[kSide][kSide] = {};
-        uint8_t rowN_[kSide] = {};
-        uint8_t colN_[kSide] = {};
+        uint16_t idx_[kSide][kSide] = {}; // palette position, Q8.8
         bool fresh_ = true;
     };
 }
