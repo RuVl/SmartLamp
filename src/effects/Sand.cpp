@@ -1,10 +1,19 @@
-// Sand: layered coloured grains in a closed box. Gravity slowly turns, the pile
+// Sand: layered coloured grains in a tube. Gravity slowly turns, the pile
 // avalanches and the strata fold over each other; hold the joystick and you
 // are gravity. "Драже" pours bright grains from the top into a heap, opens the
 // floor when it is full and lets it run out.
+//
+// The lamp is a cylinder, and the sand is in it: a floor and a ceiling, but
+// no side walls. Gravity's sideways part tips the tube over towards one side:
+// round the surface the sand runs to that lowest side from both directions,
+// through the joint, and piles there, so the floor of sand turns into a wave
+// round the lamp, thick on the low side and thin on the high one, like water
+// in a tilted glass. Seen from the front it pours against the lamp's side as
+// it poured against the box's wall.
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -186,22 +195,48 @@ namespace
             // Gravity between two of the eight directions is dithered: each step
             // picks one of the two, in proportion to how close it is. Over many
             // steps the pile settles at the slope in between.
-            const uint16_t angle = core::angle16(gx_, gy_);
-            uint8_t d = uint8_t(angle >> 13);
-            if ((random16() & 0x1FFF) < (angle & 0x1FFF)) d = uint8_t((d + 1) & 7);
-            const int8_t gx = dirX(d);
-            const int8_t gy = dirY(d);
+            const uint8_t d = dither(gx_, gy_);
+
+            // Each column's own pull (direction, and the chance to move this
+            // step): on a flat panel all the same, round the lamp the tube's.
+            uint8_t dir[kW];
+            uint8_t pull[kW];
+            for (uint8_t x = 0; x < kW; ++x)
+            {
+                dir[x] = d;
+                pull[x] = 255;
+                if (!core::kWrapX) continue;
+                // The joystick's x tips the lamp sideways. Round the tube that
+                // pull is along the surface only where the surface faces the
+                // viewer; on the side facing the pull it is zero, behind it is
+                // reversed. So the sand runs round to the lowest side from both
+                // ways and piles there - from the front it looks like the box
+                // with a wall on that side, and nothing marks the joint.
+                const int32_t c = core::icos16(uint16_t(x * (65536 / kW) + 32768 / kW - 32768)); // 1 at the front, 7.5
+                const auto cx = int16_t((int32_t(gx_) * c) >> 15);
+                const uint32_t mag = core::hypot32(cx, gy_) / 64; // 0..100
+                dir[x] = dither(cx, gy_);
+                // Weak pull, slow creep; none at all and nothing moves.
+                pull[x] = uint8_t(mag < 6 ? 0 : (mag >= 100 ? 255 : mag * 255 / 100));
+            }
             // A grain that cannot fall straight slides aside only now and
             // then: avalanches roll down a slope instead of teleporting.
             // (Not a slider: it barely shows, and Sand already has the
             // largest panel page of the catalogue - docs/memory.md.)
             constexpr uint8_t flowP = 170;
 
-            // Cells nearest the floor first, so a grain only ever moves into a
-            // row (column) that has already had its turn and moves at most
-            // once per step. Along the floor the order alternates at random,
-            // or every pile would lean the same way.
+            // Cells nearest the floor first, so a grain mostly moves into a
+            // row (column) that has already had its turn and a falling column
+            // moves together. Along the floor the order alternates at random,
+            // or every pile would lean the same way. Round the lamp it goes
+            // by rows from wherever the tube's floor or ceiling is, each row
+            // from a random column (a ring has no first one), and a grain
+            // that moved is marked so none moves twice in a step.
+            for (uint8_t& m : moved_) m = 0;
+            const int8_t gx = dirX(d);
+            const int8_t gy = core::kWrapX ? int8_t(gy_ > 0 ? 1 : -1) : dirY(d);
             const bool byRow = gy != 0;
+            const uint8_t start = core::kWrapX ? random8(kW) : 0;
             for (uint8_t o = 0; o < 16; ++o)
             {
                 const uint8_t outer = byRow ? (gy < 0 ? o : uint8_t(15 - o)) : (gx < 0 ? o : uint8_t(15 - o));
@@ -209,14 +244,17 @@ namespace
                 const bool rev = across > 0 || (across == 0 && (random8() & 1));
                 for (uint8_t i = 0; i < 16; ++i)
                 {
-                    const uint8_t inner = rev ? uint8_t(15 - i) : i;
+                    uint8_t inner = rev ? uint8_t(15 - i) : i;
+                    if (byRow) inner = uint8_t(core::wrapX(inner + start));
                     const uint8_t x = byRow ? inner : outer;
                     const uint8_t y = byRow ? outer : inner;
-                    if (cell(x, y) == 0) continue;
-                    if (move(x, y, d, true)) continue;
+                    if (cell(x, y) == 0 || wasMoved(x, y)) continue;
+                    if (pull[x] != 255 && random8() >= pull[x]) continue;
+                    const uint8_t dx = dir[x];
+                    if (move(x, y, dx, true)) continue;
                     const bool left = random8() & 1;
-                    const uint8_t a = uint8_t((d + (left ? 1 : 7)) & 7);
-                    const uint8_t b = uint8_t((d + (left ? 7 : 1)) & 7);
+                    const uint8_t a = uint8_t((dx + (left ? 1 : 7)) & 7);
+                    const uint8_t b = uint8_t((dx + (left ? 7 : 1)) & 7);
                     if (random8() < flowP && move(x, y, a, false)) continue;
                     if (random8() < flowP) move(x, y, b, false);
                 }
@@ -224,9 +262,20 @@ namespace
             feed(d);
         }
 
+        // One of the eight directions for a gravity vector, dithered between
+        // the two either side of it.
+        static uint8_t dither(int16_t x, int16_t y)
+        {
+            const uint16_t angle = core::angle16(x, y);
+            auto d = uint8_t(angle >> 13);
+            if ((random16() & 0x1FFF) < (angle & 0x1FFF)) d = uint8_t((d + 1) & 7);
+            return d;
+        }
+
         bool move(uint8_t x, uint8_t y, uint8_t d, bool primary)
         {
-            const int8_t nx = int8_t(x + dirX(d));
+            // No side walls round the lamp: x goes on through the joint.
+            const auto nx = int8_t(core::wrapX(x + dirX(d)));
             const int8_t ny = int8_t(y + dirY(d));
             if (nx < 0 || ny < 0 || nx >= kW || ny >= kH)
             {
@@ -241,7 +290,20 @@ namespace
             if (to != 0) return false;
             to = cell(x, y);
             cell(x, y) = 0;
+            markMoved(uint8_t(nx), uint8_t(ny));
             return true;
+        }
+
+        [[nodiscard]] bool wasMoved(uint8_t x, uint8_t y) const
+        {
+            const uint16_t i = uint16_t(y) * kW + x;
+            return (moved_[i >> 3] >> (i & 7)) & 1;
+        }
+
+        void markMoved(uint8_t x, uint8_t y)
+        {
+            const uint16_t i = uint16_t(y) * kW + x;
+            moved_[i >> 3] = uint8_t(moved_[i >> 3] | (1 << (i & 7)));
         }
 
         // New grains: the button's pour, and in "Драже" the steady stream.
@@ -269,11 +331,14 @@ namespace
             }
         }
 
-        // One grain at the wall opposite gravity, near its middle.
+        // One grain at the wall opposite gravity, near its middle. Round the
+        // lamp the only walls are the floor and the ceiling: the grain comes
+        // in at the front, at the top or bottom - or half way up when gravity
+        // lies flat and rolls everything round.
         bool drop(uint8_t d, uint8_t colour)
         {
             const uint8_t up = uint8_t((d + 4) & 7);
-            const int8_t ux = dirX(up);
+            const int8_t ux = core::kWrapX ? 0 : dirX(up);
             const int8_t uy = dirY(up);
             for (uint8_t attempt = 0; attempt < 4; ++attempt)
             {
@@ -335,6 +400,7 @@ namespace
         }
 
         uint8_t grid_[kCells] = {};
+        uint8_t moved_[kCells / 8] = {};
         core::Phase spin_;
         int16_t gx_ = 0;
         int16_t gy_ = -6400;
