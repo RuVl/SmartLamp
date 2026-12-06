@@ -97,7 +97,7 @@ namespace
     struct Aquarium final : core::Effect
     {
         PARAM(fish, "Рыбки", 1, kMaxFish, 3);
-        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(speed, "Скорость", 1, 100, 30);
         PARAM(kind, "Рыбы", core::Select{FSTR("Неоны;Золотые;Гуппи;Смешанные"), 3});
         PARAM(bubbles, "Аэратор", core::Switch{true});
         PARAM(food, "Покормить", core::Button{});
@@ -145,7 +145,7 @@ namespace
             if (int16_t(speed) != speedSeen_)
             {
                 speedSeen_ = speed;
-                mult_ = uint16_t(core::sliderMapF(speedSeen_, 0.4f, 3.5f) * 256.0f + 0.5f);
+                mult_ = uint16_t(core::sliderMapF(speedSeen_, 0.3f, 2.0f) * 256.0f + 0.5f);
             }
             clock_ += uint32_t(dtMs) * mult_;
             const auto dt = uint16_t(clock_ >> 8);
@@ -159,7 +159,7 @@ namespace
 
             if (food.pressed()) feed();
             // On the speed-scaled clock: at «Скорость» 100 the fish are fed
-            // ~3.5 times as often, as everything else in the tank speeds up.
+            // ~2 times as often, as everything else in the tank speeds up.
             if (untilFeed_ > dt) untilFeed_ = uint16_t(untilFeed_ - dt);
             else
             {
