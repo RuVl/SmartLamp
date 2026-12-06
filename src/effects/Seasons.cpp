@@ -15,6 +15,7 @@
 #include "core/Env.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -47,7 +48,7 @@ namespace
         int16_t x, y;   // Q8
         CRGB c;
         uint8_t kind;
-        uint8_t phase;
+        uint16_t phase;   // Q8 of a 256-step swing cycle
         uint8_t speed;
     };
 
@@ -83,14 +84,14 @@ namespace
         void begin(core::Frame& f) override
         {
             f.clear();
-            grow(random16());
+            grow();
             for (Flake& k : flakes_) k.kind = None;
             yearPos_ = 0;
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            if (reseed.pressed()) grow(random16());
+            if (reseed.pressed()) grow();
             if (growMs_ < kGrowMs) growMs_ = uint16_t(growMs_ + dtMs > kGrowMs ? kGrowMs : growMs_ + dtMs);
 
             const uint16_t t = yearPhase(dtMs);   // 0 = 1 December
@@ -114,8 +115,12 @@ namespace
             const uint8_t m = uint8_t(mode);
             if (m >= 2)
             {
-                static const uint8_t kFixed[4] = {128, 150, 128, 90};
-                return uint16_t(((m - 2) << 14) | (kFixed[m - 2] << 6));
+                // Mid-season, but early in autumn, while the colours are on
+                // the tree. A switch: a const array would sit in DRAM.
+                uint8_t at = 128;
+                if (m == 3) at = 150;
+                else if (m == 5) at = 90;
+                return uint16_t(((m - 2) << 14) | (at << 6));
             }
             if (m == 0 && c.valid)
             {
@@ -125,15 +130,16 @@ namespace
             }
             // A year in 6 minutes (slider 1) .. 40 s (100).
             const uint32_t yearMs = uint32_t(core::sliderMap(year, 360, 40)) * 1000UL;
-            yearPos_ = (yearPos_ + dtMs) % yearMs;
-            return uint16_t((uint64_t(yearPos_) * 65536ULL) / yearMs);
+            // A phase that advances by the speed: moving the slider changes
+            // how fast the year goes, never where in it we are.
+            yearPos_ += uint32_t((uint64_t(dtMs) << 32) / yearMs);
+            return uint16_t(yearPos_ >> 16);
         }
 
         // A fresh tree: a trunk splitting three times, each branch shorter
         // and turned a little; leaves cluster round the outer branches.
-        void grow(uint16_t seed)
+        void grow()
         {
-            random16_set_seed(seed);
             growMs_ = 0;
             // Angles are 65536 a turn, clockwise from straight up; lengths Q8.
             // Integer on purpose: libm's sinf drags 1 KB of tables into DRAM.
@@ -235,16 +241,21 @@ namespace
                 const uint64_t bit = uint64_t(1) << i;
                 if (!on)
                 {
-                    // A leaf that was on the tree a moment ago falls.
-                    if ((attached_ & bit) && season == Autumn) spawn(Leaf, core::q8(l.x), core::q8(l.y), last_[i % 8]);
+                    // A leaf that was on the tree a moment ago falls, in the
+                    // colour it had on its last day there.
+                    if ((attached_ & bit) && season == Autumn)
+                    {
+                        CRGB last;
+                        leaf(l.h, Autumn, uint8_t(109 + scale8(l.h, 140)), last);
+                        spawn(Leaf, core::q8(l.x), core::q8(l.y), last);
+                    }
                     attached_ &= ~bit;
                     continue;
                 }
                 attached_ |= bit;
-                last_[i % 8] = c;
                 const Q8 y = core::q8(l.y);
                 // Leaves flutter a little on their own.
-                const int16_t flutter = int16_t(scale8(sin8(uint8_t(gust_.get() >> 6) + l.h), 90)) - 45;
+                const int16_t flutter = int16_t(scale8(core::isin8(uint8_t(gust_.get() >> 6) + l.h), 90)) - 45;
                 core::pointWu(f, core::q8(l.x) + bend(windQ, y) + flutter, y, c, core::Blend::Over);
             }
         }
@@ -293,7 +304,7 @@ namespace
             for (Flake& k : flakes_)
                 if (k.kind == None)
                 {
-                    k = Flake{int16_t(x), int16_t(y), c, kind, random8(), uint8_t(random8(60))};
+                    k = Flake{int16_t(x), int16_t(y), c, kind, uint16_t(random8() << 8), uint8_t(random8(60))};
                     return;
                 }
         }
@@ -306,6 +317,7 @@ namespace
             if (season == Winter) every = 160;
             else if (season == Spring && frac < 170) every = 900;
             else if (season == Autumn) every = 1400;
+            else if (season == Summer) every = 1600;   // fluff drifting off the crown
             if (every != 0 && spawnMs_ >= every && growMs_ >= kGrowMs)
             {
                 spawnMs_ = 0;
@@ -315,7 +327,9 @@ namespace
                 {
                     const LeafAt& l = leaves_[random8(kLeaves)];
                     CRGB c;
-                    if (leaf(l.h, season, frac, c) && (season == Autumn || (l.h & 3) == 0))
+                    if (season == Summer)
+                        spawn(Petal, core::q8(l.x), core::q8(l.y), CRGB(150, 160, 110));
+                    else if (leaf(l.h, season, frac, c) && (season == Autumn || (l.h & 3) == 0))
                         spawn(season == Spring ? Petal : Leaf, core::q8(l.x), core::q8(l.y), c);
                 }
             }
@@ -328,8 +342,9 @@ namespace
                 // Fall speed px/s: snow 1.6.., petals drift slow, leaves swing.
                 const uint16_t fall = k.kind == Snow ? uint16_t(160 + k.speed) : (k.kind == Petal ? 90u : uint16_t(170 + k.speed));
                 k.y = int16_t(k.y - int32_t(uint32_t(fall) * 256 / 100 * dtMs / 1000));
-                k.phase = uint8_t(k.phase + dtMs / (k.kind == Leaf ? 5 : 9));
-                const int16_t swing = int16_t(sin8(k.phase)) - 128;   // -128..127
+                // Q8 steps, so the swing keeps its speed at any frame rate.
+                k.phase = uint16_t(k.phase + dtMs * 256u / (k.kind == Leaf ? 5u : 9u));
+                const int16_t swing = int16_t(core::isin8(uint8_t(k.phase >> 8))) - 128;   // -128..127
                 const int32_t drift = int32_t(windQ) * 2 + swing * (k.kind == Leaf ? 3 : 1);
                 k.x = int16_t(k.x + drift * int32_t(dtMs) / 1000);
                 if (k.y < core::q8(1) || k.x < -core::q8(2) || k.x > core::q8(18))
@@ -344,7 +359,6 @@ namespace
         Segment seg_[kSegments] = {};
         LeafAt leaves_[kLeaves] = {};
         Flake flakes_[kFlakes] = {};
-        CRGB last_[8] = {};
         uint64_t attached_ = 0;
         uint32_t yearPos_ = 0;
         core::Phase gust_;
@@ -353,4 +367,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Seasons, "Времена года", Nature)
+REGISTER_EFFECT(Seasons, "Времена года", Sky)
