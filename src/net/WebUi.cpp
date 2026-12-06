@@ -277,13 +277,11 @@ namespace net::web
             if (b.Button(kIdMqttReconnect, "Переподключить")) g_pending = Pending::MqttReconnect;
         }
 
-        void buildSystemMenu(sets::Builder& b)
+        // The "Состояние" line of "Система", as of the page build: reopening the
+        // menu refreshes it. Not pushed - riding on pushLog() would cost ~330 B
+        // of the worst-case heap (tools/memory_budget.py) for a live number.
+        String statusLine()
         {
-            sets::Menu menu(b, "Система");
-            if (b.Input(kLampName, "Имя лампы")) trimVal(kLampName);
-            if (b.Input(kPairName, "Парная лампа")) trimVal(kPairName);
-            if (b.Pass(kPanelPass, "Пароль панели")) trimVal(kPanelPass);
-
             String info;
             info += F("IP ");
             info += WiFi.localIP().toString();
@@ -303,7 +301,28 @@ namespace net::web
             {
                 info += F("время не синхронизировано");
             }
-            b.Paragraph(kIdInfo, "Состояние", info);
+            // What the effect's render() takes of the 16.7 ms frame, average
+            // and worst of the last seconds (app::Lamp::RenderCost).
+            const app::RenderCost cost = app::lamp().renderCost();
+            if (cost.frames != 0)
+            {
+                info += F(" · кадр эффекта ");
+                info += msText(cost.avgUs);
+                info += F(" мс (макс ");
+                info += msText(cost.maxUs);
+                info += ')';
+            }
+            return info;
+        }
+
+        void buildSystemMenu(sets::Builder& b)
+        {
+            sets::Menu menu(b, "Система");
+            if (b.Input(kLampName, "Имя лампы")) trimVal(kLampName);
+            if (b.Input(kPairName, "Парная лампа")) trimVal(kPairName);
+            if (b.Pass(kPanelPass, "Пароль панели")) trimVal(kPanelPass);
+
+            b.Paragraph(kIdInfo, "Состояние", statusLine());
 
             // Russia has had no daylight saving since 2014: the offset from
             // Moscow is the whole rule. Index = offset + 1 (hal/Clock.h).

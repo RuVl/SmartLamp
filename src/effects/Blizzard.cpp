@@ -83,4 +83,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Blizzard, "Метель", Nature)
+REGISTER_EFFECT(Blizzard, "Метель", Sky)

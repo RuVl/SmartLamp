@@ -5,6 +5,7 @@
 
 #include "core/FrameOps.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -54,7 +55,7 @@ namespace
         uint8_t wave(uint16_t bpm, uint8_t lo, uint8_t hi) const
         {
             const uint8_t phase = uint8_t((t_ * bpm * 256UL / 60000UL) & 0xFF);
-            return uint8_t(lo + scale8(sin8(phase), uint8_t(hi - lo)));
+            return uint8_t(lo + scale8(core::isin8(phase), uint8_t(hi - lo)));
         }
 
         uint32_t t_ = 0;
