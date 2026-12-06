@@ -1,6 +1,7 @@
 // Candle: a wax column with a teardrop flame on a wick that sways like a real
 // one - stretches when the air is still, bends and gutters in a draught - and
-// lights the room around it.
+// lights the room around it. «Задуть» blows it out: a wisp of smoke from the
+// glowing wick, then it lights again.
 //
 // The flame is drawn, not simulated: its axis bends with a damped spring (the
 // wick), its width follows a teardrop profile, and the colour runs from a blue
@@ -10,6 +11,7 @@
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
 #include "core/Registry.h"
@@ -25,7 +27,7 @@ namespace
     // Flame colour by "coolness": 0 is the hottest core, 255 the edge of the
     // tip. Five stops per flame, three flames (Select order).
     constexpr uint8_t kStops = 5;
-    constexpr uint8_t kStopAt[kStops] = {0, 80, 150, 210, 255};
+    const uint8_t kStopAt[kStops] CORE_PROGMEM = {0, 80, 150, 210, 255};
     const uint8_t kFlameRgb[3][kStops][3] CORE_PROGMEM = {
         {{255, 250, 225}, {255, 215, 90}, {255, 140, 20}, {230, 60, 0}, {110, 12, 0}},  // Свеча
         {{255, 205, 120}, {255, 150, 30}, {240, 80, 0}, {190, 30, 0}, {80, 5, 0}},      // Тёплая
@@ -41,18 +43,27 @@ namespace
     constexpr core::Q8 kBase = core::q8(5.2); // bottom of the flame, just above the wick
     constexpr core::Q8 kHalfWidth = core::q8(1.8);
 
+    // Blowing out, in ms from the press: the flame is knocked over and
+    // shrinks, the wick smokes, then it lights again and grows back.
+    constexpr uint16_t kGoneMs = 300;
+    constexpr uint16_t kRelightMs = 4300;
+    constexpr uint16_t kBackMs = 5300;
+    constexpr uint16_t kIdle = 0xFFFF;
+
     struct CandleFlame final : core::Effect
     {
-        PARAM(draft, "Сквозняк", 1, 100, 25);
+        PARAM(draft, "Сквозняк", 1, 100, 35);
         PARAM(height, "Высота", 1, 100, 50);
         PARAM(flame, "Пламя", core::Select{FSTR("Свеча;Тёплая;Спиртовка"), 0});
         PARAM(ambient, "Свет в комнату", core::Switch{true});
+        PARAM(blow, "Задуть", core::Button{});
 
         void begin(core::Frame& f) override
         {
             f.clear();
             sway_ = 0;
             vel_ = 0;
+            blowMs_ = kIdle;
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
@@ -60,6 +71,14 @@ namespace
             if (dtMs > 60) dtMs = 60; // a stall must not kick the spring
             const float dt = float(dtMs) * 0.001f;
             configure();
+            if (blow.pressed() && blowMs_ == kIdle)
+            {
+                blowMs_ = 0;
+                vel_ += 25.0f; // the breath knocks the flame over
+            }
+            if (blowMs_ != kIdle)
+                blowMs_ = uint32_t(blowMs_) + dtMs >= kBackMs ? kIdle : uint16_t(blowMs_ + dtMs);
+            const uint8_t alive = life();
 
             // Turbulence: a slow noise always pushes the flame a little, and
             // gusts arrive at random (Poisson) - the rate and the strength both
@@ -79,8 +98,13 @@ namespace
             force += -kStiff * sway_ - kDamp * vel_;
             vel_ += force * dt;
             sway_ += vel_ * dt;
-            if (sway_ > 3.5f) sway_ = 3.5f;
-            if (sway_ < -3.5f) sway_ = -3.5f;
+            // At the stop the wick stops too: otherwise the speed keeps
+            // growing against it and the flame stays pinned.
+            if (sway_ > 3.5f || sway_ < -3.5f)
+            {
+                sway_ = sway_ > 0 ? 3.5f : -3.5f;
+                vel_ = 0;
+            }
 
             // Height breathes with a faster noise and shrinks when the flame is
             // bent over, as a guttering flame does; brightness follows.
@@ -88,14 +112,20 @@ namespace
             const float bend = sway_ < 0 ? -sway_ : sway_;
             float hpx = h0_ + (float(breath) - 128.0f) / 128.0f * (0.4f + amp_ * 0.35f) - bend * 0.45f;
             if (hpx < 3.0f) hpx = 3.0f;
+            hpx = hpx * float(alive) / 255.0f;
             const auto energy = uint8_t(215 + (breath >> 3) - uint8_t(bend * 12.0f));
+            // The room follows the flame; the wax keeps a little light from
+            // the glowing wick while the candle is out.
+            const uint8_t lit = scale8(energy, alive);
 
             const auto sQ8 = core::Q8(sway_ * 256.0f);
             const auto hQ8 = core::Q8(hpx * 256.0f);
 
-            room(f, sQ8, hQ8, energy);
-            wax(f, energy);
-            drawFlame(f, sQ8, hQ8, energy);
+            room(f, sQ8, hQ8, lit);
+            wax(f, uint8_t(lit > 60 ? lit : 60));
+            wick(f, alive);
+            if (hQ8 > core::q8(0.5)) drawFlame(f, sQ8, hQ8, energy, alive);
+            if (blowMs_ != kIdle && blowMs_ >= kGoneMs / 2 && blowMs_ < kRelightMs) smoke(f);
         }
 
     private:
@@ -107,9 +137,59 @@ namespace
             draftSeen_ = d;
             heightSeen_ = h;
             gustRate_ = core::sliderMapF(d, 0.05f, 3.0f);    // gusts a second
-            amp_ = 0.4f + 2.6f * float(d - 1) / 99.0f;        // px of sway they cause
-            if (d == 1) amp_ = 0.12f;                         // still air: barely alive
-            h0_ = 5.5f + 5.0f * float(h - 1) / 99.0f;         // flame height, px
+            amp_ = 0.12f + 2.88f * float(d - 1) / 99.0f;      // px of sway they cause
+            // Flame height, px. Taller than 9 the flame slims to a stick.
+            h0_ = 5.5f + 3.5f * float(h - 1) / 99.0f;
+        }
+
+        // How much flame there is, 0..255, through a blow-out.
+        uint8_t life() const
+        {
+            if (blowMs_ == kIdle) return 255;
+            if (blowMs_ < kGoneMs) return uint8_t(255 - uint32_t(blowMs_) * 255 / kGoneMs);
+            if (blowMs_ < kRelightMs) return 0;
+            // Relit: it catches small and grows, an ease-in.
+            const auto t = uint8_t((uint32_t(blowMs_ - kRelightMs) * 255) / (kBackMs - kRelightMs));
+            return uint8_t(40 + scale8(scale8(t, t), 215));
+        }
+
+        // The wick: a black stub in the flame's cup, an ember after a blow-out
+        // that cools while the smoke rises.
+        void wick(core::Frame& f, uint8_t alive)
+        {
+            CRGB c(12, 6, 3);
+            if (blowMs_ != kIdle && blowMs_ < kRelightMs)
+            {
+                const uint16_t t = blowMs_ < kGoneMs ? 0 : uint16_t(blowMs_ - kGoneMs);
+                const auto glow = uint8_t(t >= 3000 ? 30 : 200 - (t * 170) / 3000);
+                c = CRGB(glow, uint8_t(glow / 5), 0);
+            }
+            // Half covered by the cup while it burns, bare when it is out.
+            CRGB& px = f.at(7, kWaxTop + 1);
+            px = blend(px, c, uint8_t(255 - scale8(alive, 120)));
+            CRGB& px2 = f.at(8, kWaxTop + 1);
+            px2 = blend(px2, c, uint8_t(160 - scale8(alive, 100)));
+        }
+
+        // A thin wisp of smoke from the wick: a line of dots, each left by the
+        // wick at an earlier moment and risen since, swaying on a noise
+        // curve. It thins as the wick cools.
+        void smoke(core::Frame& f) const
+        {
+            const uint16_t out = uint16_t(blowMs_ - kGoneMs / 2);
+            for (uint8_t k = 0; k < 24; ++k)
+            {
+                const int32_t age = int32_t(out) - int32_t(k) * 100; // ms since this dot left the wick
+                if (age < 0 || age > 2400) continue;
+                const int32_t born = int32_t(out) - age;           // when it left
+                const auto y = core::Q8(core::q8(kWaxTop + 1) + (age * 256 * 4) / 1000); // 4 px/s
+                const int32_t sw = int32_t(inoise8(uint16_t(y >> 1), uint16_t(clock_ >> 5))) - 128;
+                const auto x = core::Q8(kCx + ((sw * (age + 200)) >> 8));
+                // Older dots and later wisps are fainter.
+                const int32_t fade = (2400 - age) * (4000 - (born > 4000 ? 4000 : born)) / 4000;
+                const auto v = uint8_t((fade * 90) / 2400);
+                core::pointWu(f, x, y, CRGB(v, v, uint8_t(v + (v >> 3))), core::Blend::Max);
+            }
         }
 
         // The light the candle throws on the wall: a faint warm halo around the
@@ -161,7 +241,7 @@ namespace
                 }
         }
 
-        void drawFlame(core::Frame& f, core::Q8 s, core::Q8 h, uint8_t energy)
+        void drawFlame(core::Frame& f, core::Q8 s, core::Q8 h, uint8_t energy, uint8_t alive)
         {
             const uint8_t kind = uint8_t(flame) < 3 ? uint8_t(flame) : 0;
             const CRGB cup(CORE_READ_BYTE(&kCupRgb[kind][0]), CORE_READ_BYTE(&kCupRgb[kind][1]),
@@ -170,7 +250,7 @@ namespace
             for (int32_t y = core::q8Floor(kBase); y <= yTop && y < f.height(); ++y)
             {
                 // u: 0 at the base, 256 at the tip.
-                const int32_t u = ((core::q8(int(y)) - kBase) << 8) / h;
+                const int32_t u = ((core::q8(int(y)) - kBase) * 256) / h;
                 if (u < -40 || u > 256) continue;
                 const int32_t uc = u < 0 ? 0 : u;
                 // The axis bends quadratically: the base stays on the wick, the
@@ -183,8 +263,10 @@ namespace
                 const uint8_t w1 = CORE_READ_BYTE(&kTeardrop[i < 16 ? i + 1 : 16]);
                 const int32_t prof = w0 + (((int32_t(w1) - w0) * fr) >> 8);
                 // The flame gets slimmer as it stretches: same amount of wax
-                // vapour spread over more height.
-                const core::Q8 w = core::Q8((int64_t(kHalfWidth) * prof * 7) / (255 * (h >> 8 > 0 ? (h >> 8) : 1)));
+                // vapour spread over more height. Its full height sets that, so
+                // a flame shrinking in a blow-out keeps its shape.
+                const int32_t full = (h * 255) / alive;
+                const core::Q8 w = core::Q8((int64_t(kHalfWidth) * prof * 7 * alive) / (int64_t(255) * 255 * (full >> 8 > 0 ? (full >> 8) : 1)));
                 const core::Q8 wq = w < 64 ? 64 : w;
 
                 for (int32_t x = core::q8Floor(ax - wq) - 1; x <= core::q8Floor(ax + wq) + 1; ++x)
@@ -220,9 +302,10 @@ namespace
         static CRGB colour(uint8_t kind, uint8_t t)
         {
             uint8_t i = 0;
-            while (i + 2 < kStops && kStopAt[i + 1] < t) ++i;
-            const uint8_t span = uint8_t(kStopAt[i + 1] - kStopAt[i]);
-            const auto k = uint8_t(((t - kStopAt[i]) * 255) / span);
+            while (i + 2 < kStops && CORE_READ_BYTE(&kStopAt[i + 1]) < t) ++i;
+            const uint8_t lo = CORE_READ_BYTE(&kStopAt[i]);
+            const uint8_t hi = CORE_READ_BYTE(&kStopAt[i + 1]);
+            const auto k = t >= hi ? uint8_t(255) : uint8_t(((t - lo) * 255) / (hi - lo));
             const CRGB a(CORE_READ_BYTE(&kFlameRgb[kind][i][0]), CORE_READ_BYTE(&kFlameRgb[kind][i][1]),
                          CORE_READ_BYTE(&kFlameRgb[kind][i][2]));
             const CRGB b(CORE_READ_BYTE(&kFlameRgb[kind][i + 1][0]), CORE_READ_BYTE(&kFlameRgb[kind][i + 1][1]),
@@ -236,6 +319,7 @@ namespace
         float amp_ = 0;       // px
         float h0_ = 7;        // px
         uint32_t clock_ = 0;
+        uint16_t blowMs_ = kIdle; // since «Задуть»; kIdle when burning
         int16_t draftSeen_ = -1;
         int16_t heightSeen_ = -1;
     };
