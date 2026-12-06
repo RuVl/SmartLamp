@@ -36,9 +36,13 @@ namespace
 
     const core::DigitFont& kDigits = core::kDigits3x5;
 
+    constexpr uint16_t kTrickleMs = 2000;   // a grain before the clock is known
+    constexpr uint16_t kRepourMs = 20000;   // and the dashes poured anew
+
     // Slots: hours tens, units on rows 14..10; minutes on rows 8..4.
-    constexpr uint8_t kSlotX[4] = {4, 9, 4, 9};
-    constexpr uint8_t kSlotTop[4] = {14, 14, 8, 8};
+    // Functions, not arrays: a const array would sit in DRAM.
+    constexpr uint8_t slotX(uint8_t i) { return (i & 1) ? 9 : 4; }
+    constexpr uint8_t slotTop(uint8_t i) { return i < 2 ? 14 : 8; }
 
     struct Flyer
     {
@@ -88,13 +92,27 @@ namespace
                 settle_ = kSettleMs;
             }
 
-            if (c.valid && sec.on() && c.second != lastSecond_)
-            {
-                // One grain a second, from a random place at the top.
-                const uint8_t x = random8(kW);
-                if (grid_[(kH - 1) * kW + x] == 0) grid_[(kH - 1) * kW + x] = kWarm;
-            }
+            if (c.valid && sec.on() && c.second != lastSecond_) drop();
             lastSecond_ = c.second;
+            if (!c.valid)
+            {
+                // Before the clock is known: a trickle, and every 20 s the
+                // dashes come down and are poured again - waiting, not frozen.
+                waitMs_ = uint16_t(waitMs_ + dtMs);
+                if (waitMs_ % kTrickleMs < dtMs) drop();
+                if (waitMs_ >= kRepourMs)
+                {
+                    waitMs_ = 0;
+                    for (uint8_t i = 0; i < 4; ++i)
+                    {
+                        crumble(i);
+                        poured_[i] = 0;
+                    }
+                    settle_ = kSettleMs;
+                }
+            }
+            else
+                waitMs_ = 0;
 
             step_ += dtMs;
             while (step_ >= kStepMs)
@@ -132,6 +150,23 @@ namespace
 
         static uint16_t cell(uint8_t x, uint8_t y) { return uint16_t(y * kW + x); }
 
+        // One loose grain from a random place at the top.
+        void drop()
+        {
+            const uint8_t x = random8(kW);
+            if (grid_[cell(x, kH - 1)] == 0) grid_[cell(x, kH - 1)] = kWarm;
+        }
+
+        // Slot whose 3x5 box holds (x, y), or 0xFF.
+        static uint8_t slotAt(uint8_t x, uint8_t y)
+        {
+            for (uint8_t i = 0; i < 4; ++i)
+                if (x >= slotX(i) && x < slotX(i) + kDigits.width && y <= slotTop(i) &&
+                    y > slotTop(i) - kDigits.height)
+                    return i;
+            return 0xFF;
+        }
+
         // The set grains of slot i come loose. Flyers still on their way to
         // it are dropped where they are, as loose sand.
         void crumble(uint8_t i)
@@ -139,12 +174,11 @@ namespace
             for (uint8_t r = 0; r < kDigits.height; ++r)
                 for (uint8_t dx = 0; dx < kDigits.width; ++dx)
                 {
-                    uint8_t& g = grid_[cell(uint8_t(kSlotX[i] + dx), uint8_t(kSlotTop[i] - r))];
+                    uint8_t& g = grid_[cell(uint8_t(slotX(i) + dx), uint8_t(slotTop(i) - r))];
                     if (g & kSet) g = kWarm;
                 }
             for (Flyer& fl : flyers_)
-                if (fl.live && fl.x >= kSlotX[i] && fl.x < kSlotX[i] + kDigits.width &&
-                    fl.ty <= kSlotTop[i] && fl.ty > kSlotTop[i] - kDigits.height)
+                if (fl.live && slotAt(fl.x, fl.ty) == i)
                 {
                     fl.live = false;
                     const auto y = uint8_t(core::q8Round(fl.y));
@@ -179,7 +213,7 @@ namespace
                         {
                             if (fl.live) continue;
                             poured_[i] |= bit;
-                            fl = Flyer{core::q8(kH - 1), 0, uint8_t(kSlotX[i] + dx), uint8_t(kSlotTop[i] - r), true};
+                            fl = Flyer{core::q8(kH - 1), 0, uint8_t(slotX(i) + dx), uint8_t(slotTop(i) - r), true};
                             return true;
                         }
                         return false;   // all flyers busy: try again next time
@@ -202,6 +236,16 @@ namespace
                 {
                     fl.live = false;
                     grid_[cell(fl.x, fl.ty)] = kSet;   // a loose grain there is absorbed
+                    // Loose sand inside the digit's box would be walled into
+                    // the hole of a 0, 6, 8 or 9 until the next crumble: the
+                    // pour sweeps it away (it is lost in the fall anyway).
+                    const uint8_t i = slotAt(fl.x, fl.ty);
+                    for (uint8_t r = 0; i != 0xFF && r < kDigits.height; ++r)
+                        for (uint8_t dx = 0; dx < kDigits.width; ++dx)
+                        {
+                            uint8_t& g = grid_[cell(uint8_t(slotX(i) + dx), uint8_t(slotTop(i) - r))];
+                            if (!(g & kSet)) g = 0;
+                        }
                 }
             }
         }
@@ -299,6 +343,7 @@ namespace
         uint16_t step_ = 0;
         uint16_t feedMs_ = 0;
         uint16_t settle_ = 0;
+        uint16_t waitMs_ = 0;
         uint8_t tick_ = 0;
         uint8_t lastSecond_ = 0xFF;
     };
