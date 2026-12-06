@@ -1,9 +1,10 @@
 // Conway's Game of Life and three relatives on a 16x16 torus. Newborn cells
 // flash white and settle into colour, dying ones fade out. In "Племена" each
-// cell inherits the average colour of its parents, so colour tribes grow,
-// collide and blend. When the world settles into still lifes and blinkers, a
-// meteor of fresh cells lands somewhere and stirs it up again - the picture
-// never freezes and is never cut.
+// cell takes the colour of most of its parents, so colour tribes grow and
+// fight over borders; when one tribe has taken over, two rival ones land.
+// When the world settles into still lifes and blinkers, a meteor of fresh
+// cells lands somewhere and stirs it up again - the picture never freezes
+// and is never cut.
 // Own implementation.
 
 #include <FastLED.h>
@@ -14,6 +15,7 @@
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -30,13 +32,23 @@ namespace
     {
         return uint16_t((1u << a | 1u << b | 1u << c | 1u << d | 1u << e) & 0x1FF);
     }
-    constexpr Rule kRules[] = {
-        {bits(3), bits(2, 3)}, // Conway, B3/S23
-        {bits(3, 6), bits(2, 3)}, // HighLife, B36/S23: replicators
-        {bits(3, 6, 7, 8), bits(3, 4, 6, 7, 8)}, // Day & Night, B3678/S34678: blobs
-        {bits(3), bits(2, 3)}, // Tribes: Conway with inherited colour
-    };
+    // A switch, not a table: a runtime-indexed constexpr array would sit in
+    // DRAM.
+    Rule ruleOf(uint8_t i)
+    {
+        switch (i)
+        {
+        case 1: return {bits(3, 6), bits(2, 3)}; // HighLife, B36/S23: replicators
+        case 2: return {bits(3, 6, 7, 8), bits(3, 4, 6, 7, 8)}; // Day & Night, B3678/S34678: blobs
+        default: return {bits(3), bits(2, 3)}; // Conway, B3/S23; Tribes is Conway with inherited colour
+        }
+    }
+    constexpr uint8_t kDayNight = 2;
     constexpr uint8_t kTribes = 3;
+    // A tribe holding this share of the living (of 256) for this many
+    // generations has won; rivals land.
+    constexpr uint8_t kWonShare = 166;
+    constexpr uint8_t kWonGenerations = 20;
 
     struct Life final : core::Effect
     {
@@ -87,16 +99,17 @@ namespace
         {
             const uint8_t s = uint8_t(5 + random8(3));
             seed(random8(kN), random8(kN), s, s, false);
+            won_ = 0;
         }
 
     private:
-        [[nodiscard]] bool tribes() const { return ruleSeen_ == 3; }
+        [[nodiscard]] bool tribes() const { return ruleSeen_ == kTribes; }
 
         // The starting tribes hold vertical bands, so they meet head-on.
         uint8_t tribeHue(uint8_t x, uint8_t y) const
         {
             (void)y;
-            return uint8_t(tribeBase_ + (x * kTribes / kN) * (256 / kTribes));
+            return uint8_t(tribeBase_ + (x * 3 / kN) * (256 / 3));
         }
 
         [[nodiscard]] bool alive(uint8_t x, uint8_t y) const { return (rows_[y & 15] >> (x & 15)) & 1; }
@@ -105,11 +118,16 @@ namespace
         // of whatever lives there.
         void seed(uint8_t x0, uint8_t y0, uint8_t w, uint8_t h, bool whole)
         {
-            const uint8_t chance = uint8_t(25 + (int32_t(density) - 1) * 130 / 99); // 10 .. 60 %
-            // A meteor's tribe is roughly opposite to whoever lives at a
-            // random spot: over time the board drifts to one colour, and a
-            // look-alike newcomer would not stir it.
-            const uint8_t hue = uint8_t(cell_[random8()] + 96 + random8(64));
+            uint8_t chance = uint8_t(25 + (int32_t(density) - 1) * 130 / 99); // 10 .. 60 %
+            // Day & Night needs about half the board alive to start, or it
+            // collapses into a few blobs.
+            if (whole && ruleSeen_ == kDayNight && chance < 128) chance = 128;
+            // A meteor in Tribes is two rival tribes, a third of the wheel
+            // either side of the one that rules the board, landing as the
+            // two halves of the splash: they fight each other as well as
+            // the old tribe, so no single newcomer takes over next.
+            const uint8_t dom = dominant_;
+            const bool across = random8() & 1;
             if (whole) tribeBase_ = random8();
             for (uint8_t dy = 0; dy < h; ++dy)
                 for (uint8_t dx = 0; dx < w; ++dx)
@@ -126,14 +144,15 @@ namespace
                     if (random8() >= (whole ? chance : uint8_t(chance + 40))) continue;
                     rows_[y] = uint16_t(rows_[y] | (1u << x));
                     const uint16_t i = uint16_t(y * kN + x);
-                    // A meteor is a new tribe of its own colour.
-                    cell_[i] = tribes() ? (whole ? tribeHue(x, y) : hue) : 1;
+                    uint8_t c = 1;
+                    if (tribes()) c = whole ? tribeHue(x, y) : uint8_t(dom + ((across ? 2 * dx < w : 2 * dy < h) ? 85 : 171) + random8(9) - 4);
+                    cell_[i] = c;
                 }
         }
 
         void generation()
         {
-            const Rule r = kRules[ruleSeen_ < 4 ? ruleSeen_ : 0];
+            const Rule r = ruleOf(ruleSeen_);
             uint16_t next[kN];
             uint16_t changed = 0;
             uint16_t population = 0;
@@ -168,29 +187,59 @@ namespace
                 changed = uint16_t(changed + __builtin_popcount(uint16_t(rows_[y] ^ next[y])));
                 rows_[y] = next[y];
             }
+            if (tribes()) census(population);
             watch(changed, population);
         }
 
-        // A newborn's hue: the circular mean of its living neighbours', so
-        // red and blue parents make magenta, not green. A small mutation
-        // keeps a tribe from becoming one flat colour.
+        // Which tribe rules the board, and for how long: the living hues in
+        // sixteen sectors of the wheel, and the busiest window of three, so
+        // a tribe on a sector border still counts as one.
+        void census(uint16_t population)
+        {
+            uint16_t sector[16] = {};
+            for (uint8_t y = 0; y < kN; ++y)
+                for (uint8_t x = 0; x < kN; ++x)
+                    if (alive(x, y)) ++sector[cell_[y * kN + x] >> 4];
+            uint16_t most = 0;
+            uint8_t best = 0;
+            for (uint8_t i = 0; i < 16; ++i)
+            {
+                const uint16_t w = uint16_t(sector[i] + sector[(i + 1) & 15] + sector[(i + 2) & 15]);
+                if (w > most)
+                {
+                    most = w;
+                    best = i;
+                }
+            }
+            dominant_ = uint8_t((best + 1) << 4) + 8;
+            const bool won = population > 0 && uint32_t(most) * 256 >= uint32_t(population) * kWonShare;
+            won_ = won ? uint8_t(won_ < 255 ? won_ + 1 : 255) : 0;
+        }
+
+        // A newborn's hue: that of the majority of its parents (B3 always
+        // has three), plus a small mutation. Averaging would blend tribes
+        // into each other and, generation by generation, into one colour;
+        // a majority keeps them crisp and lets the border between them move.
         uint8_t inherit(uint8_t x, uint8_t y) const
         {
-            int16_t sx = 0;
-            int16_t sy = 0;
-            for (int8_t dy = -1; dy <= 1; ++dy)
-                for (int8_t dx = -1; dx <= 1; ++dx)
+            uint8_t h[3] = {};
+            uint8_t n = 0;
+            for (int8_t dy = -1; dy <= 1 && n < 3; ++dy)
+                for (int8_t dx = -1; dx <= 1 && n < 3; ++dx)
                 {
                     if (dx == 0 && dy == 0) continue;
                     const auto nx = uint8_t((x + dx) & 15);
                     const auto ny = uint8_t((y + dy) & 15);
-                    if (!alive(nx, ny)) continue;
-                    const uint8_t h = cell_[ny * kN + nx];
-                    sx = int16_t(sx + int16_t(cos8(h)) - 128);
-                    sy = int16_t(sy + int16_t(sin8(h)) - 128);
+                    if (alive(nx, ny)) h[n++] = cell_[ny * kN + nx];
                 }
-            if (sx == 0 && sy == 0) return random8();
-            return uint8_t(core::angle8(sx, sy) + random8(5) - 2);
+            const auto near = [](uint8_t a, uint8_t b) { return uint8_t(a - b + 24) <= 48; };
+            uint8_t pick = h[random8(n == 0 ? 1 : n)];
+            if (n == 3)
+            {
+                if (near(h[0], h[1]) || near(h[0], h[2])) pick = h[0];
+                else if (near(h[1], h[2])) pick = h[1];
+            }
+            return uint8_t(pick + random8(9) - 4);
         }
 
         // Stagnation: the board repeats a recent state (still lifes,
@@ -209,7 +258,7 @@ namespace
             else if (boring_ > 0) --boring_;
             // A repeating board waits a few generations so the eye sees it
             // settle; a nearly empty one gets help sooner.
-            if (population < 12 || boring_ > (repeat ? 12 : 25))
+            if (population < 12 || boring_ > (repeat ? 12 : 25) || won_ > kWonGenerations)
             {
                 meteor();
                 if (population < 20) meteor();
@@ -242,7 +291,7 @@ namespace
                         // generation (pure white would whiten the whole
                         // board - in busy Life most cells are young).
                         target = p(uint8_t(drift + (c > 24 ? 24 : c) * 7));
-                        if (c <= 1) target = blend(target, CRGB::White, 150);
+                        if (c <= 1) target = blend(target, CRGB::White, 100);
                     }
                     nblend(px, target, birth);
                 }
@@ -258,6 +307,8 @@ namespace
         uint8_t ruleSeen_ = 3;
         uint8_t boring_ = 0;
         uint8_t tribeBase_ = 0;
+        uint8_t dominant_ = 0;
+        uint8_t won_ = 0;
     };
 }
 
