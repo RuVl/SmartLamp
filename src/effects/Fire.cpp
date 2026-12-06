@@ -21,8 +21,11 @@ namespace
     // Flame colours, cold to hot: 5 stops at fixed heat values. Each is a
     // metal salt or a fuel the colour comes from, which is how people know
     // fire colours. Index 0 (Обычный) is rebuilt from the hue parameter.
+    // The stops sit low, so most of the flame's body is past the red stop
+    // and the yellow core reaches half way up. Tables indexed at run time go
+    // to flash: a constexpr array would be copied into RAM.
     constexpr uint8_t kStops = 5;
-    constexpr uint8_t kStopAt[kStops] = {0, 50, 110, 175, 255};
+    const uint8_t kStopAt[kStops] CORE_PROGMEM = {0, 40, 90, 150, 230};
     constexpr uint8_t kFlames = 7;
     const uint8_t kFlameRgb[kFlames][kStops][3] CORE_PROGMEM = {
         {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}},                         // Обычный
@@ -101,8 +104,9 @@ namespace
             sparkRise_ = uint16_t(pxPerS * 1.4f * 256.0f * 65536.0f / 255000.0f + 0.5f);
 
             // "Остывание" keeps its old meaning: more = a lower flame. It is the
-            // heat every row above the bed loses, in palette units.
-            loss_ = uint8_t(3 + ((c - 10) * 15) / 90);
+            // heat every row above the bed loses, in palette units. Even the
+            // bottom of the slider keeps tongues rather than a wall of fire.
+            loss_ = uint8_t(5 + ((c - 10) * 11) / 90);
 
             buildPalette(uint8_t(p), uint8_t(h));
         }
@@ -119,7 +123,7 @@ namespace
                 // 0 wraps a little into crimson.
                 const auto b = uint8_t(tint - 8);
                 stop[0] = CRGB::Black;
-                stop[1] = CHSV(b, 255, 150);
+                stop[1] = CHSV(b, 255, 190);
                 stop[2] = CHSV(uint8_t(b + 14), 255, 255);
                 stop[3] = CHSV(uint8_t(b + 30), 200, 255);
                 stop[4] = CHSV(uint8_t(b + 40), 90, 255);
@@ -135,9 +139,10 @@ namespace
             {
                 const uint8_t at = uint8_t(e * 17);
                 uint8_t i = 0;
-                while (i + 2 < kStops && kStopAt[i + 1] < at) ++i;
-                const uint8_t span = uint8_t(kStopAt[i + 1] - kStopAt[i]);
-                const uint8_t t = uint8_t(((at - kStopAt[i]) * 255) / span);
+                while (i + 2 < kStops && CORE_READ_BYTE(&kStopAt[i + 1]) < at) ++i;
+                const uint8_t lo = CORE_READ_BYTE(&kStopAt[i]);
+                const uint8_t hi = CORE_READ_BYTE(&kStopAt[i + 1]);
+                const uint8_t t = at >= hi ? 255 : uint8_t(((at - lo) * 255) / (hi - lo));
                 pal_[e] = blend(stop[i], stop[i + 1], t);
             }
         }
@@ -166,7 +171,7 @@ namespace
                 // Heat this row loses. Growing faster than the height (y * (8 + y))
                 // keeps the body of the flame full and thins out only the tips;
                 // a straight ramp gives a flat-topped wall of fire.
-                const int16_t lift = int16_t((uint16_t(loss_) * y * (8 + y)) >> 4);
+                const int16_t lift = y < 2 ? 0 : int16_t((uint16_t(loss_) * (y - 1) * (8 + y)) >> 4);
                 // The bottom rows are the bed of embers: always burning.
                 const int16_t bed = y < 4 ? int16_t(100 - y * 30) : 0;
 
@@ -195,10 +200,11 @@ namespace
         }
 
         // Sparks: a few bright dots that leave the flame tips and climb on,
-        // wobbling, until they burn out. "Искры" 10 is none, 200 is eight.
+        // wobbling, until they burn out. "Искры" 10 is none, 11 is one, 200 is
+        // eight.
         void sparks(core::Frame& f, uint16_t dtMs)
         {
-            const uint8_t want = uint8_t((int16_t(spark) - 10) * kMaxSparks / 190);
+            const uint8_t want = uint8_t(((int16_t(spark) - 10) * kMaxSparks + 189) / 190);
             const uint8_t w = f.width();
             const uint8_t h = f.height();
             for (uint8_t i = 0; i < kMaxSparks; ++i)
@@ -231,10 +237,13 @@ namespace
                 s.life = s.life > decay ? uint8_t(s.life - decay) : 0;
                 if (s.y >= int16_t(core::q8(h)) || s.x < 0 || s.x > int16_t(core::q8(w - 1))) s.life = 0;
                 if (s.life == 0) continue;
-                // A Wu dot spreads one pixel of light over four; doubled, the
-                // spark stays a bright point wherever it is between pixels.
-                CRGB c = ColorFromPalette(pal_, scale8(s.life, 200) + 55, s.life, LINEARBLEND_NOWRAP);
-                c += c;
+                // Orange to yellow as it cools, never the near-white top of the
+                // palette. A Wu dot spreads one pixel of light over four, so the
+                // colour is pushed to full brightness and then scaled by life:
+                // doubling the channels would clip red first and turn the
+                // spark khaki.
+                CRGB c = ColorFromPalette(pal_, uint8_t(100 + scale8(s.life, 60)), 255, LINEARBLEND_NOWRAP);
+                c.maximizeBrightness(s.life);
                 core::pointWu(f, s.x, s.y, c, core::Blend::Max);
             }
         }
