@@ -9,6 +9,7 @@
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Flash.h"
 #include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Polar.h"
@@ -22,6 +23,12 @@ namespace
         kHypnosis,
         kHypnosisRainbow,
     };
+
+    // Background stars, scattered by hand over the dark corners: a hash of
+    // the coordinates lined them up in rows.
+    constexpr uint8_t kStarCount = 12;
+    alignas(4) const uint8_t kStars[kStarCount][2] CORE_PROGMEM = {
+        {0, 1}, {2, 14}, {14, 0}, {15, 12}, {1, 5}, {12, 15}, {15, 3}, {4, 0}, {0, 12}, {11, 1}, {14, 9}, {6, 15}};
 
     struct Galaxy final : core::Effect
     {
@@ -72,12 +79,22 @@ namespace
                     }
                     if (m == kHypnosisRainbow)
                     {
-                        px = CHSV(uint8_t(r * 2 + (spin >> 6)), 255, scale8(arm, arm));
+                        px = CHSV(uint8_t(r * 2 + (spin >> 6)), 255, arm);
                         continue;
                     }
 
                     // Narrower arms with dark lanes between them.
                     arm = scale8(arm, arm);
+                    // Arms keep their light to a third of the way out, then
+                    // fade to nothing at 8.5 px, so the corners are empty sky
+                    // and the galaxy reads as an object, not a pattern.
+                    // 742/256 = 255/88.
+                    const uint8_t fall = r <= 48 ? 255 : (r >= 136 ? 0 : uint8_t(255 - (((r - 48) * 742) >> 8)));
+                    if (fall == 0 || arm == 0)
+                    {
+                        px = CRGB::Black;
+                        continue;
+                    }
                     // Dust and star clouds, in the galaxy's own frame.
                     const int32_t dx = int32_t(2 * x) - (f.width() - 1);
                     const int32_t dy = int32_t(2 * y) - (f.height() - 1);
@@ -85,9 +102,6 @@ namespace
                     const int32_t ry = (dx * s + dy * c) >> 15;
                     const uint8_t clump = inoise8(uint16_t(rx * 40 + 32768), uint16_t(ry * 40 + 32768), dz);
                     arm = scale8(arm, uint8_t(96 + scale8(clump, 159)));
-                    // Arms keep their light to the middle of the disc, then
-                    // fade out towards the corners.
-                    const uint8_t fall = r <= 64 ? 255 : (r >= 176 ? 0 : uint8_t(255 - (r - 64) * 255 / 112));
                     const uint8_t bri = scale8(arm, fall);
                     // Colour from the palette by radius: young blue arms
                     // outside, older warm light inside.
@@ -98,15 +112,18 @@ namespace
                         const auto core8 = uint8_t((64 - r) * 4 - 1);
                         col += CRGB(255, 200, 130).nscale8(scale8(core8, core8));
                     }
-                    // A few fixed background stars twinkle where it is dark.
-                    const uint8_t h = uint8_t((x * 37 + y * 113 + (x * y) * 7) & 0xFF);
-                    if (h < 9 && r > 48 && bri < 48)
-                    {
-                        const uint8_t tw = core::osc8(uint16_t(twinkle * (1 + (h & 3)) + h * 4000), 10, 120);
-                        col += CRGB(tw, tw, uint8_t(tw + 20 > 255 ? 255 : tw + 20));
-                    }
                     px = col;
                 }
+            if (m != kGalaxy) return;
+            // Faint stars twinkle where the sky is dark; kept below the arms'
+            // brightness so they do not outshine the galaxy.
+            for (uint8_t i = 0; i < kStarCount; ++i)
+            {
+                CRGB& px = f.at(CORE_READ_BYTE(&kStars[i][0]), CORE_READ_BYTE(&kStars[i][1]));
+                if (px.getAverageLight() > 24) continue;
+                const uint8_t tw = core::osc8(uint16_t(twinkle * (1 + (i & 3)) + i * 9000), 8, 64);
+                px += CRGB(tw, tw, uint8_t(tw + 12));
+            }
         }
 
     private:
