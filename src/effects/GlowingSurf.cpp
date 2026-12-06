@@ -61,12 +61,15 @@ namespace
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            // One wave per period; 14 s apart at 1, 4 s at 100.
-            const float period = core::sliderMapF(waves, 14.0f, 4.0f);
+            // One wave per period; 12 s apart at 1, 3.5 s at 100, ~6.5 s at
+            // the default. A wave rolls in over 64 % of it, glowing all the
+            // way, so one is nearly always on its way to the beach.
+            const float period = core::sliderMapF(waves, 12.0f, 3.5f);
             const uint16_t p = wave_.advance(dtMs, int32_t(1000.0f / period));
             const int32_t front = waveFront(p);
             const int32_t edge = waterEdge(p, front);
             noise_ += uint32_t(dtMs) * 20;
+            shimmer_ += uint32_t(dtMs) * 3;
 
             fade(dtMs);
             breakWave(p, front);
@@ -210,6 +213,19 @@ namespace
             // bioluminescence; the faint afterglow stays fully saturated.
             const CRGB glowColor = CHSV(uint8_t(hue), 255, 255);
             const CRGB hotColor = CHSV(uint8_t(hue - 8), 110, 255);
+            // The open water is never black: plankton everywhere glow faintly
+            // and shimmer, two slow sine ripples crossing (whole periods
+            // round the lamp, so the joint is invisible).
+            const auto t1 = uint8_t(shimmer_ >> 4), t2 = uint8_t(shimmer_ >> 5);
+            // The rolling crest glows the plankton colour, faint far out and
+            // brighter as it shoals.
+            int32_t crest = 0;
+            if (p < 42000)
+            {
+                crest = 150 - ((front - kShore) * 90) / (kFar - kShore);
+                if (crest > 150) crest = 150;
+                if (crest < 60) crest = 60;
+            }
             for (uint8_t y = 0; y < kH; ++y)
                 for (uint8_t x = 0; x < kW; ++x)
                 {
@@ -227,12 +243,21 @@ namespace
                         // the water is soft over half a pixel.
                         const int32_t depth = s - kShore > 0 ? (s - kShore) >> 8 : 0;
                         c = CRGB(0, 1, uint8_t(4 + (depth > 16 ? 8 : depth / 2)));
+                        const uint16_t wave = uint16_t(core::isin8(uint8_t(x * 16 + y * 37 + t1)) +
+                                                       core::isin8(uint8_t(x * 48 - y * 23 - t2)));
+                        CRGB amb = glowColor;
+                        amb.nscale8_video(uint8_t(16 + (wave >> 4)));
+                        c += amb;
                         if (s < edge + 128) c = blend(CRGB(8, 5, 2), c, uint8_t((s - edge + 128)));
-                        // The rolling crest catches a little starlight before it breaks.
-                        if (p < 42000)
+                        if (crest > 0)
                         {
                             const int32_t d = abs(s - front);
-                            if (d < 256) c += CRGB(uint8_t((256 - d) >> 5), uint8_t((256 - d) >> 5), uint8_t((256 - d) >> 4));
+                            if (d < 384)
+                            {
+                                CRGB l = glowColor;
+                                l.nscale8_video(uint8_t(crest * (384 - d) / 384));
+                                c += l;
+                            }
                         }
                     }
                     const uint8_t g = glow_[(y * kW) + x];
@@ -249,6 +274,7 @@ namespace
         uint8_t glow_[kW * kH] = {};
         core::Phase wave_;
         uint32_t noise_ = 0;
+        uint32_t shimmer_ = 0;
         uint32_t sparkAcc_ = 0;
         uint16_t fadeAcc_ = 0;
         uint16_t untilRing_ = 0;
