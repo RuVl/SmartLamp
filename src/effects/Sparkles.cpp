@@ -19,7 +19,7 @@ namespace
     struct Sparkles final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 60);
-        PARAM(density, "Плотность", 1, 30, 8);
+        PARAM(density, "Плотность", 1, 30, 12);
         PARAM(fade, "Затухание", 5, 100, 40);
         PARAM(palette, "Палитра", core::Select{FSTR("Радуга;Тёплые;Холодные;Праздник"), 0});
 
@@ -71,7 +71,7 @@ namespace
             const long amount = lroundf((1.0f - keep) * 256.0f);
             fadePerFrame_ = uint8_t(amount < 1 ? 1 : (amount > 255 ? 255 : amount));
             // Dots alive at once, ten per step (overlaps make the lit share
-            // lower: ~5 % of the lamp at 1, ~20 % at the default, half at 30),
+            // lower: ~3 % of the lamp lit at 1, ~36 % at the default 12, ~64 % at 30),
             // divided by the lifetime: births per second, x1000.
             const float alive = 10.0f * float(de);
             perSecond_ = uint32_t(alive * 1000.0f * 1000.0f / lifeMs);
