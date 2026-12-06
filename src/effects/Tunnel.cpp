@@ -48,7 +48,7 @@ namespace
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(rot, "Вращение", 1, 100, 60);
         PARAM(bend, "Изгиб", 1, 100, 30);
-        PARAM(tex, "Текстура", core::Select{FSTR("Полосы;Шахматка;Кирпичи"), 0});
+        PARAM(tex, "Текстура", core::Select{FSTR("Полосы;Шахматка;Кирпичи"), 1});
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
         // Steer the flight: the far end swings the way the stick points, and
         // drifts back when it is let go.

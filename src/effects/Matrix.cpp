@@ -16,7 +16,7 @@ namespace
     struct Matrix final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 50);
-        PARAM(density, "Плотность", 1, 100, 40);
+        PARAM(density, "Плотность", 1, 100, 28);
 
         void begin(core::Frame& f) override
         {
@@ -59,10 +59,11 @@ namespace
             // Average drop speed, Q8 px/s: 1.5 px/s at 1, 30 at 100.
             fall_ = uint16_t(core::sliderMapF(sp, 1.5f, 30.0f) * 256.0f);
             // Mean gap between drops in a column, as distance the drop would
-            // have fallen: 160 px at 1 (a lone drop now and then), half a
-            // pixel at 100 (unbroken rain). In pixels rather than time, so a
-            // faster rain is not a sparser one.
-            gap_ = uint32_t(core::sliderMapF(de, 160.0f, 0.5f) * 256.0f);
+            // have fallen: 60 px at 1 (about three drops on the lamp; at 160
+            // it went black for seconds), 16 at the default, half a pixel at
+            // 100 (unbroken rain). In pixels rather than time, so a faster
+            // rain is not a sparser one.
+            gap_ = uint32_t(core::sliderMapF(de, 60.0f, 0.5f) * 256.0f);
         }
 
         struct Column

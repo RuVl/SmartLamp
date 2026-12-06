@@ -57,8 +57,8 @@ namespace
             {
                 speedSeen_ = speed;
                 windSeen_ = wind;
-                // Waves a second past a point: 0.15 at 1, ~0.6 at 40, 2.5 at 100.
-                rate_ = int32_t(core::sliderMapF(speedSeen_, 150.0f, 2500.0f));
+                // Waves a second past a point: 0.15 at 1, ~0.5 at 40, 1.6 at 100.
+                rate_ = int32_t(core::sliderMapF(speedSeen_, 150.0f, 1600.0f));
                 // Stripe displacement at the crest, Q8 px: a ripple at 1, a
                 // flag in a gale at 100.
                 amp_ = int32_t(core::sliderMapF(windSeen_, 0.3f, 2.6f) * 256.0f);

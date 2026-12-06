@@ -48,13 +48,13 @@ namespace
                                 "Интерференция;Мерцание"),
                            0});
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(pos, "Цвет +", core::Color{0x40D0FF});
-        PARAM(neg, "Цвет −", core::Color{0xFF2060});
+        PARAM(pos, "Цвет 1", core::Color{0x40D0FF});
+        PARAM(neg, "Цвет 2", core::Color{0xFF2060});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
             // Time in radians, as a 16-bit angle: one turn is 2 pi seconds at 1x.
-            const float rate = core::sliderMapF(speed, 0.2f, 3.0f);
+            const float rate = core::sliderMapF(speed, 0.2f, 1.6f);
             const auto milliHz = int32_t(159.155f * rate);
             p_ = t_.advance(dtMs, milliHz);
             // Rows of travel for the scrolling ones: 2.5 rows a radian, Q8.

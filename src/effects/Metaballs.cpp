@@ -63,7 +63,7 @@ namespace
             if (speed != speedSeen_)
             {
                 speedSeen_ = speed;
-                pace_ = uint16_t(core::sliderMapF(speedSeen_, 0.1f, 2.0f) * 256.0f);
+                pace_ = uint16_t(core::sliderMapF(speedSeen_, 0.1f, 1.0f) * 256.0f);
             }
             if (scale != scaleSeen_)
             {

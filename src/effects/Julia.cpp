@@ -77,15 +77,25 @@ namespace
             if (int16_t(speed) != speedSeen_)
             {
                 speedSeen_ = speed;
-                rate_ = int32_t(core::sliderMapF(speedSeen_, 5.0f, 200.0f) + 0.5f); // mHz = 0.005..0.2 rev/s
+                rate_ = int32_t(core::sliderMapF(speedSeen_, 5.0f, 300.0f) + 0.5f); // mHz = 0.005..0.3 rev/s
+                // The breathing and the turn of the view go with the slider
+                // too, x0.4..x4 (x0.9 at the default): with them fixed the
+                // slider only changed the morph, which the eye barely sees.
+                pace_ = int32_t(core::sliderMapF(speedSeen_, 0.4f, 4.0f) * 256.0f + 0.5f);
+                // How much of each new sample is blended in. The sub-pixel
+                // jitter below flickers through unless the blend is slow, but
+                // a slow blend also drags fast motion into a smear: slow at
+                // the slow end, where the flicker would be all there is to
+                // see, quicker as the picture itself starts to move.
+                blend_ = uint8_t(core::sliderMap(speedSeen_, 8, 28));
             }
             const uint16_t a = walk_.advance(dtMs, rate_);
             followPath(a);
 
             // Breathing zoom and a slow turn of the view, both on their own
             // clocks so the speed slider does not make them jump.
-            const uint16_t breath = breath_.advance(dtMs, 37);
-            const uint16_t turn = turn_.advance(dtMs, 13);
+            const uint16_t breath = breath_.advance(dtMs, (37 * pace_) >> 8);
+            const uint16_t turn = turn_.advance(dtMs, (13 * pace_) >> 8);
             if (int16_t(zoom) != zoomSeen_)
             {
                 zoomSeen_ = zoom;
@@ -97,7 +107,10 @@ namespace
             const int32_t maxIter = 8 + (int32_t(iter) - 1) * 24 / 99;
             const core::PaletteRef pal = core::palette(uint8_t(palette));
             const uint8_t hue = uint8_t(hue_.advance(dtMs, 20) >> 8);
-            const uint8_t blendAmt = core::dtFade(dtMs, 36);
+            // The first frame is taken whole: a slow blend would otherwise
+            // fade the picture in from black for a second and a half.
+            const uint8_t blendAmt = primed_ ? core::dtFade(dtMs, blend_) : 255;
+            primed_ = true;
 
             const uint8_t w = f.width() < kW ? f.width() : kW;
             const uint8_t h = f.height();
@@ -239,10 +252,13 @@ namespace
         int32_t cx_ = 0;
         int32_t cy_ = 0;
         int32_t rate_ = 0;
+        int32_t pace_ = 256;
+        uint8_t blend_ = 8;
         int32_t base_ = 0;
         int16_t speedSeen_ = -1;
         int16_t zoomSeen_ = -1;
         uint8_t jitter_ = 0;
+        bool primed_ = false;
     };
 }
 

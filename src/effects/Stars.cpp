@@ -39,7 +39,7 @@ namespace
     {
         PARAM(count, "Количество", 1, kMaxStars, 2);
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(rays, "Лучей", 3, 8, 5);
+        PARAM(rays, "Лучей", 3, 6, 5); // a star is at most 15 px across: 7 and 8 rays looked like 6
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
 
         void begin(core::Frame& f) override
@@ -103,10 +103,17 @@ namespace
                 s.turn = uint16_t(s.turn + ((int32_t(s.spin) * dt * drift_) >> 9)); // ~0.3 turns a second at 40
 
                 const core::Q8 r = core::Q8((int64_t(kMaxRadius) * s.age) >> 16);
-                // In fast, out slowly: full at a sixth of the life, gone at its end.
+                // In fast, held, out slowly: full from a sixth of the life to
+                // a third, gone at its end. Fading straight from the peak
+                // left the star at full brightness for a single moment.
+                constexpr uint16_t kUp = 10923;   // 1/6
+                constexpr uint16_t kHold = 21845; // 1/3
                 const uint16_t a = s.age;
-                const uint8_t bri = a < 10923 ? uint8_t(uint32_t(a) * 255 / 10923)
-                                              : uint8_t(255 - uint32_t(a - 10923) * 255 / (65535 - 10923));
+                uint8_t bri = 255;
+                if (a < kUp)
+                    bri = uint8_t(uint32_t(a) * 255 / kUp);
+                else if (a > kHold)
+                    bri = uint8_t(255 - uint32_t(a - kHold) * 255 / (65535 - kHold));
                 if (r < 64 || bri < 4) continue;
                 draw(f, cx_, cy, r, s.turn, step, k, p(s.colour, bri));
             }

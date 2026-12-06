@@ -1,7 +1,7 @@
 // Spirograph: pens on epicycles - each rides a small circle whose centre
 // rides a big one, turning the other way - drawing looping rosettes with long
 // fading trails. In "Авто" the number of pens goes up one at a time from four
-// to eight and back down to two, stepping every few seconds or when the first
+// to five and back down to two, stepping every few seconds or when the first
 // pen passes through the middle, so the figure keeps changing character.
 //
 // After Aurora's PatternSpiro (MIT), rewritten with subpixel pens.
@@ -20,6 +20,9 @@ namespace
 {
     // More pens than eight fill the disc with paint and the figure is gone.
     constexpr uint8_t kMaxPens = 8;
+    // Авто stops at five: six and more are a full-screen tangle on 16x16, a
+    // choice for whoever picks 8 by hand, not a stage the figure passes.
+    constexpr uint8_t kMaxAutoPens = 5;
     constexpr uint8_t kMinAutoPens = 2;
     constexpr uint16_t kAutoStepMs = 6000;
     constexpr core::Q8 kCentre = core::q8(7.5);
@@ -48,7 +51,9 @@ namespace
             {
                 speedSeen_ = speed;
                 tailSeen_ = tail;
-                pace_ = core::sliderMapF(speedSeen_, 0.5f, 3.0f);
+                // Q8. Up to x6: at x3 the top of the slider barely moved
+                // (motion 0.43).
+                pace_ = int32_t(core::sliderMapF(speedSeen_, 0.5f, 6.0f) * 256.0f + 0.5f);
                 // Fade per 16 ms in sixteenths of a level: at 100 a trail
                 // lives ~15 s, long enough to keep the whole closed figure.
                 fadeQ4_ = uint16_t(core::sliderMapF(int16_t(101 - tailSeen_), 4.0f, 384.0f));
@@ -68,13 +73,17 @@ namespace
             // other way round: the ratio sets the loops of the rosette, and a
             // counter-rotation makes them cusps rather than a ring of
             // ripples.
-            const uint16_t a1 = big_.advance(dtMs, int32_t(220.0f * pace_));
-            const uint16_t a2 = small_.advance(dtMs, -int32_t(550.0f * pace_));
-            const uint8_t hue = uint8_t(hue_.advance(dtMs, int32_t(30.0f * pace_)) >> 8);
+            const uint16_t a1 = big_.advance(dtMs, (220 * pace_) >> 8);
+            const uint16_t a2 = small_.advance(dtMs, -((550 * pace_) >> 8));
+            const uint8_t hue = uint8_t(hue_.advance(dtMs, (30 * pace_) >> 8) >> 8);
 
             // Every pen paints the same disc: with more of them each trail
-            // must be shorter, or eight pens flood it.
-            fadeAcc_ += uint32_t(fadeQ4_) * (n * n + 8) * dtMs / 192;
+            // must be shorter, or eight pens flood it. And faster pens must
+            // fade faster, so a trail is as long on the paper at any speed:
+            // with a fixed fade time the top of the slider filled the disc.
+            // pace / 300: x1.46 at the default, so the trail there is as long
+            // on the paper as it was before the slider went to x6.
+            fadeAcc_ += uint32_t(uint64_t(fadeQ4_) * (n * n + 8) * dtMs * uint32_t(pace_) / (192u * 300u));
             if (fadeAcc_ >= 16)
             {
                 const uint32_t whole = fadeAcc_ >> 4;
@@ -120,7 +129,7 @@ namespace
                 if (rising_)
                 {
                     ++autoPens_;
-                    if (autoPens_ >= kMaxPens) rising_ = false;
+                    if (autoPens_ >= kMaxAutoPens) rising_ = false;
                 }
                 else
                 {
@@ -136,7 +145,7 @@ namespace
         core::Phase big_;
         core::Phase small_;
         core::Phase hue_;
-        float pace_ = 1.0f;
+        int32_t pace_ = 256;
         int16_t speedSeen_ = -1;
         int16_t tailSeen_ = -1;
         uint32_t fadeAcc_ = 0;

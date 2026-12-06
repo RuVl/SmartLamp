@@ -65,9 +65,9 @@ namespace
             // Clockwise seen from above, like a real scope: the beam angle
             // runs backwards.
             const uint16_t before = beam_.get();
-            // 0.1..1.2 turns a second: round 16 columns a faster beam jumps
-            // half a column a frame and blinks.
-            const auto rate = int32_t(core::sliderMapF(speed, 100.0f, 1200.0f));
+            // 0.1..0.6 turns a second: a faster bright beam passes the viewer
+            // often enough to read as a flashing lighthouse.
+            const auto rate = int32_t(core::sliderMapF(speed, 100.0f, 600.0f));
             const uint16_t beam = beam_.advance(dtMs, -rate);
             const auto swept = uint16_t(before - beam);
             // Afterglow length as an angle; 16-bit for a smooth gradient.
