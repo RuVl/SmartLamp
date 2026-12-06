@@ -2,7 +2,8 @@
 // 3D and the viewer moves towards it; the perspective division makes far
 // stars crawl out of the vanishing point and near ones rush past. Each star
 // is drawn as a line from where it was a moment ago, so at low speed they are
-// dots and at high speed warp streaks.
+// dots and at high speed warp streaks. «Прыжок» throws the ship into warp,
+// and the stick steers the flight.
 
 #include <FastLED.h>
 
@@ -15,7 +16,7 @@
 namespace
 {
     constexpr uint8_t kMaxStars = 32;
-    constexpr uint16_t kFar = 2048;  // spawn depth
+    constexpr uint16_t kFar = 1400;  // spawn depth: close enough that a new star already drifts
     constexpr uint16_t kNear = 48;   // a star this close has left the screen anyway
     constexpr int32_t kFocal = 10240; // Q8 px per world unit at depth 1: a far star sits up to 5 px off centre
     constexpr uint16_t kJumpMs = 1200;
@@ -29,16 +30,14 @@ namespace
 
     struct Hyperjump final : core::Effect
     {
-        PARAM(speed, "Скорость", 1, 100, 55);
+        PARAM(speed, "Скорость", 1, 100, 75);
         PARAM(count, "Звёзды", 8, kMaxStars, 24);
         PARAM(colored, "Цветные", core::Switch{false});
-
-        // Where the flight is heading, -100..100 on each axis: shifts the
-        // vanishing point and the camera, so near stars sweep past more than
-        // far ones. A drift drives it now; a joystick can own it later.
-        int8_t steerX = 0;
-        int8_t steerY = 0;
-        bool steerHeld = false; // true while something else drives steerX/Y
+        PARAM(jumpButton, "Прыжок", core::Button{});
+        // Where the flight is heading: shifts the vanishing point and the
+        // camera, so near stars sweep past more than far ones. Released, a
+        // slow drift steers.
+        PARAM(helm, "Руль", core::Joystick{core::Joystick::Spring});
 
         void begin(core::Frame& f) override
         {
@@ -64,18 +63,17 @@ namespace
             if (speed != speedSeen_)
             {
                 speedSeen_ = speed;
-                zPerSec_ = core::sliderMapF(speedSeen_, 60.0f, 3000.0f);
+                zPerSec_ = core::sliderMapF(speedSeen_, 150.0f, 3000.0f);
             }
-            if (!steerHeld)
-            {
-                // A slow, small wander of the heading keeps the flight alive.
-                steerX = int8_t((int32_t(driftX_.advance(dtMs, 60)) - 32768) * 35 / 32768);
-                steerY = int8_t((int32_t(driftY_.advance(dtMs, 45)) - 32768) * 35 / 32768);
-            }
+            if (jumpButton.pressed()) jump();
+            steer(dtMs);
 
+            // Flight never advances more than 50 ms a frame: after a hitch
+            // the stars resume instead of all leaping past at once.
+            const uint16_t sim = dtMs > 50 ? 50 : dtMs;
             const float v = zPerSec_ * jumpFactor(dtMs);
             // Depth travelled this frame, Q4 for slow speeds.
-            dz16_ += uint32_t(v * 16.0f * float(dtMs) / 1000.0f);
+            dz16_ += uint32_t(v * 16.0f * float(sim) / 1000.0f);
             const auto dz = uint16_t(dz16_ >> 4);
             dz16_ &= 15;
             // The streak spans the last ~80 ms of flight, at least a frame:
@@ -83,7 +81,9 @@ namespace
             // a continuous streak keeps that from reading as a flicker.
             const auto streak = uint16_t(v * 0.08f + float(dz));
 
-            f.fade(core::dtFade(dtMs, 170));
+            // A short afterglow, so a slow star is a dot with a faint wake
+            // rather than a grey speckle.
+            f.fade(core::dtFade(dtMs, 90));
 
             const core::Q8 cx = core::q8(7.5) + steerX * 2 * 256 / 100;
             const core::Q8 cy = core::q8(7.5) + steerY * 2 * 256 / 100;
@@ -107,7 +107,11 @@ namespace
                 // are faint pinpricks and the near ones blaze.
                 const uint8_t near = uint8_t(255 - uint32_t(s.z) * 255 / kFar);
                 const uint8_t bri = qadd8(scale8(near, near), near >> 2);
-                const CRGB c = tint ? CRGB(CHSV(uint8_t(i * 97), 190, bri)) : starColour(i, bri);
+                // Tinted stars keep a pale core and stay in the blue-violet-pink
+                // band of a nebula: full-saturation rainbow stars read as
+                // confetti and look half as bright.
+                const CRGB c = tint ? CRGB(CHSV(uint8_t(150 + (i * 37) % 90), 140, qadd8(bri, bri >> 1)))
+                                    : starColour(i, bri);
                 core::lineWu(f, x0, y0, x1, y1, c);
                 core::pointWu(f, x1, y1, c);
             }
@@ -121,6 +125,28 @@ namespace
         }
 
     private:
+        // The stick while it is deflected, else a slow wander; either way
+        // the heading eases there, so letting go is a turn, not a jump.
+        void steer(uint16_t dtMs)
+        {
+            int32_t tx, ty;
+            if (helm.x() != 0 || helm.y() != 0)
+            {
+                tx = helm.x();
+                ty = helm.y();
+            }
+            else
+            {
+                tx = (int32_t(driftX_.advance(dtMs, 60)) - 32768) * 35 / 32768;
+                ty = (int32_t(driftY_.advance(dtMs, 45)) - 32768) * 35 / 32768;
+            }
+            const int32_t k = dtMs >= 300 ? 256 : int32_t(dtMs) * 256 / 300;
+            steerQ4X_ = int16_t(steerQ4X_ + (tx * 16 - steerQ4X_) * k / 256);
+            steerQ4Y_ = int16_t(steerQ4Y_ + (ty * 16 - steerQ4Y_) * k / 256);
+            steerX = int8_t(steerQ4X_ / 16);
+            steerY = int8_t(steerQ4Y_ / 16);
+        }
+
         // White, pale blue or pale yellow, as real stars are.
         static CRGB starColour(uint8_t i, uint8_t bri)
         {
@@ -178,6 +204,10 @@ namespace
         }
 
         Star stars_[kMaxStars] = {};
+        int8_t steerX = 0; // heading, -100..100
+        int8_t steerY = 0;
+        int16_t steerQ4X_ = 0; // the same in sixteenths, so slow easing does not stall
+        int16_t steerQ4Y_ = 0;
         core::Drift driftX_;
         core::Drift driftY_;
         float zPerSec_ = 0.0f;
