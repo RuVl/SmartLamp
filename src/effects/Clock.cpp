@@ -10,12 +10,14 @@
 // dashes breathing and, in the ring layout, a comet circling as if
 // searching; the first sync then morphs the dashes into the time.
 //
-// The lamp is a cylinder. The digits face the front. The seconds ring is the
-// matrix border: its top and bottom rows go round the lamp and its two sides
-// stand together at the back, so from the front it reads as a dial - twelve
-// at the top, six at the bottom - and the comet goes round behind for the
-// quarters in between. «Строка» needs all sixteen columns and its outer
-// digits meet at the back.
+// The lamp is a cylinder and only about eight columns face a viewer, so every
+// layout keeps what must be read within columns 3..12. The seconds ring is
+// the matrix border: its top and bottom rows go round the lamp and its two
+// sides stand together at the back, so from the front it reads as a dial -
+// twelve at the top, six at the bottom - and the comet goes round behind for
+// the quarters in between; it is decoration, the digits carry the time.
+// «Строка» needs all sixteen columns, so the whole line turns slowly round
+// the lamp and every part of it passes the front.
 
 #include <FastLED.h>
 
@@ -32,9 +34,31 @@ namespace
     constexpr uint8_t kBlank = 0xFF;      // a slot with nothing in it (12 h, "9:05")
     constexpr uint16_t kTransitionMs = 650;
 
+    // «Строка» turns one column every kLineStepMs; the step itself is a short
+    // eased glide, so the digits are crisp almost all the time.
+    constexpr uint16_t kLineStepMs = 1500;
+    constexpr uint16_t kLineGlideMs = 250;
+
+    // Tall digits for «Крупные», narrow enough that two of them and a gap
+    // fit the front (columns 3..12). One byte per row, leftmost column in
+    // the highest bit, like the shared digit fonts.
+    const uint8_t kDigits4x7Rows[] CORE_PROGMEM = {
+        0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110,  // 0
+        0b0010, 0b0110, 0b0010, 0b0010, 0b0010, 0b0010, 0b0111,  // 1
+        0b0110, 0b1001, 0b0001, 0b0010, 0b0100, 0b1000, 0b1111,  // 2
+        0b1110, 0b0001, 0b0001, 0b0110, 0b0001, 0b0001, 0b1110,  // 3
+        0b1001, 0b1001, 0b1001, 0b1111, 0b0001, 0b0001, 0b0001,  // 4 (open top, as in 4x5)
+        0b1111, 0b1000, 0b1110, 0b0001, 0b0001, 0b1001, 0b0110,  // 5
+        0b0110, 0b1000, 0b1000, 0b1110, 0b1001, 0b1001, 0b0110,  // 6
+        0b1111, 0b0001, 0b0001, 0b0010, 0b0100, 0b0100, 0b0100,  // 7
+        0b0110, 0b1001, 0b1001, 0b0110, 0b1001, 0b1001, 0b0110,  // 8
+        0b0110, 0b1001, 0b1001, 0b0111, 0b0001, 0b0001, 0b0110,  // 9
+        0b0000, 0b0000, 0b0000, 0b1111, 0b0000, 0b0000, 0b0000,  // -
+    };
+    constexpr core::DigitFont kDigits4x7{kDigits4x7Rows, 4, 7};
+
     // The 60 border pixels of the 16x16 matrix, clockwise from the top
     // centre: a minute has exactly one pixel per second.
-    // TODO(helpers): Perimeter60 is wanted by Стрелочные часы and Таймер too.
     void perimeter60(uint8_t i, uint8_t& x, uint8_t& y)
     {
         i %= 60;
@@ -102,13 +126,15 @@ namespace
             level_ = c.valid ? 255 : core::osc8(breath, 60, 200);
 
             f.clear();
+            shift_ = 0;
             switch (uint8_t(layout))
             {
             case 1:
-                drawSlots(f, core::kDigits5x7, 2, 9, 15, 6);
+                drawSlots(f, kDigits4x7, 3, 9, 15, 6);
                 drawSecondsDot(f, c);
                 break;
             case 2:
+                turnLine(dtMs);
                 drawLine(f, c);
                 break;
             case 3:
@@ -227,13 +253,36 @@ namespace
                     const Q8 y = core::q8(top - r) + lift;
                     const int32_t yi = core::q8Floor(y);
                     const uint8_t fr = core::q8Frac(y);
-                    const int16_t x = int16_t(x0 + cx);
-                    const CRGB c = dim(paint(x, int16_t(yi)), level);
+                    const Q8 x = core::q8(x0 + cx) + shift_;
+                    const CRGB c = dim(paint(int16_t(core::q8Round(x)), int16_t(yi)), level);
                     if (yi >= cellBottom && yi <= cellTop)
-                        core::plot(f, x, yi, c, core::Blend::Add, uint16_t(256 - fr));
+                        plotX(f, x, yi, c, uint16_t(256 - fr));
                     if (fr != 0 && yi + 1 >= cellBottom && yi + 1 <= cellTop)
-                        core::plot(f, x, yi + 1, c, core::Blend::Add, fr);
+                        plotX(f, x, yi + 1, c, fr);
                 }
+        }
+
+        // A pixel at a fractional column (the turning «Строка»), split
+        // between its two columns. With no shift it is a plain plot.
+        static void plotX(const core::Frame& f, Q8 x, int32_t y, CRGB c, uint16_t cover = 256)
+        {
+            const int32_t xi = core::q8Floor(x);
+            const uint8_t fx = core::q8Frac(x);
+            core::plot(f, xi, y, c, core::Blend::Add, uint16_t((uint32_t(cover) * (256 - fx)) >> 8));
+            if (fx != 0) core::plot(f, xi + 1, y, c, core::Blend::Add, uint16_t((uint32_t(cover) * fx) >> 8));
+        }
+
+        // «Строка» turns leftwards one column per kLineStepMs, gliding over
+        // the last kLineGlideMs of each step: a full turn in 24 s.
+        void turnLine(uint16_t dtMs)
+        {
+            constexpr uint32_t kTurnMs = uint32_t(kLineStepMs) * MATRIX_WIDTH;
+            lineMs_ = uint16_t((uint32_t(lineMs_) + dtMs) % kTurnMs);
+            const uint16_t step = lineMs_ / kLineStepMs;
+            const uint16_t within = lineMs_ % kLineStepMs;
+            constexpr uint16_t kHold = kLineStepMs - kLineGlideMs;
+            const uint16_t glide = within < kHold ? 0 : ease(uint16_t(uint32_t(within - kHold) * 256 / kLineGlideMs));
+            shift_ = -(core::q8(step) + Q8(glide > 256 ? 256 : glide));
         }
 
         // Every lit pixel of the new digit flies in from the nearest lit pixel
@@ -303,7 +352,7 @@ namespace
         void flyer(const core::Frame& f, int16_t x0, int16_t top, uint8_t ax, uint8_t ay, uint8_t bx, uint8_t by,
                    uint16_t p)
         {
-            const Q8 x = core::q8Lerp(core::q8(x0 + ax), core::q8(x0 + bx), p);
+            const Q8 x = core::q8Lerp(core::q8(x0 + ax), core::q8(x0 + bx), p) + shift_;
             const Q8 y = core::q8Lerp(core::q8(top - ay), core::q8(top - by), p);
             const CRGB c = dim(paint(int16_t(core::q8Round(x)), int16_t(core::q8Round(y))), level_);
             // Max: two pixels merging into one must not burn it to white.
@@ -368,8 +417,8 @@ namespace
             // column) and blinks softly with the seconds.
             const uint8_t colon = c.valid ? core::osc8(uint16_t(uint32_t(c.ms) * 65536 / 1000 + 16384), 40, 255)
                                           : level_;
-            core::pointWu(f, core::q8(7.5), core::q8(12), dim(paint(7, 12), colon), core::Blend::Add);
-            core::pointWu(f, core::q8(7.5), core::q8(10), dim(paint(7, 10), colon), core::Blend::Add);
+            core::pointWu(f, core::q8(7.5) + shift_, core::q8(12), dim(paint(7, 12), colon), core::Blend::Add);
+            core::pointWu(f, core::q8(7.5) + shift_, core::q8(10), dim(paint(7, 10), colon), core::Blend::Add);
             if (!c.valid) return;
 
             const uint8_t dateLevel = 150;
@@ -380,14 +429,15 @@ namespace
                 for (uint8_t r = 0; r < 5; ++r)
                     for (uint8_t cx = 0; cx < 3; ++cx)
                         if (core::digitPixel(core::kDigits3x5, date[i], cx, r))
-                            core::plot(f, xs[i] + cx, 6 - r, dim(accent(xs[i] + cx, 6 - r), dateLevel));
-            core::pointWu(f, core::q8(7.5), core::q8(2), dim(accent(7, 2), dateLevel), core::Blend::Add);
+                            plotX(f, core::q8(xs[i] + cx) + shift_, 6 - r,
+                                  dim(accent(xs[i] + cx, 6 - r), dateLevel));
+            core::pointWu(f, core::q8(7.5) + shift_, core::q8(2), dim(accent(7, 2), dateLevel), core::Blend::Add);
 
             // Monday .. Sunday as seven dots along the bottom, today lit.
             for (uint8_t d = 1; d <= 7; ++d)
             {
                 const auto x = uint8_t(d * 2);
-                core::plot(f, x, 0, dim(accent(x, 0), d == c.weekday ? 220 : 20));
+                plotX(f, core::q8(x) + shift_, 0, dim(accent(x, 0), d == c.weekday ? 220 : 20));
             }
         }
 
@@ -403,13 +453,11 @@ namespace
         }
 
         // Binary: six columns (tens and units of hours, minutes, seconds),
-        // four bits each from the bottom. A tens column is 1 px wide and a
-        // gap away from its 2-px units column, so two lit bits never merge
-        // into one block. Unlit bits stay faintly visible so
-        // the grid reads; bits ease on and off instead of blinking.
-        // Round the lamp the three 4-px groups and their gaps must add up to
-        // 16: one column between groups, two at the back where the seconds
-        // meet the hours, and the minutes centred on the front.
+        // four bits each from the bottom. All three pairs face the front:
+        // columns 3-4, 7-8 and 11-12, two dark columns between pairs. Within
+        // a pair the tens are dimmer than the units, so two lit bits side by
+        // side still read as two. Unlit bits stay faintly visible so the
+        // grid reads; bits ease on and off instead of blinking.
         void drawBinary(const core::Frame& f, const core::Clock& c, uint16_t dtMs)
         {
             const uint8_t v[6] = {uint8_t(c.hour / 10), uint8_t(c.hour % 10), uint8_t(c.minute / 10),
@@ -417,8 +465,7 @@ namespace
             const uint8_t step = uint8_t(dtMs > 127 ? 255 : dtMs * 2);   // ~130 ms on or off
             for (uint8_t col = 0; col < 6; ++col)
             {
-                const uint8_t x0 = uint8_t(1 + (col / 2) * 5 + (col % 2) * 2);
-                const uint8_t wide = col % 2 == 0 ? 1 : 2;
+                const uint8_t x = uint8_t(3 + (col / 2) * 4 + col % 2);
                 for (uint8_t b = 0; b < 4; ++b)
                 {
                     uint8_t& lv = bits_[col * 4 + b];
@@ -426,18 +473,16 @@ namespace
                     if (want > lv) lv = qadd8(lv, step);
                     else if (want < lv) lv = qsub8(lv, step);
                     const uint8_t y0 = uint8_t(1 + b * 4);
-                    // Tens a touch dimmer than units.
-                    const uint8_t peak = col % 2 == 0 ? 190 : 255;
+                    // Tens dimmer than units: they stand right next to them.
+                    const uint8_t peak = col % 2 == 0 ? 140 : 255;
                     const uint8_t floor = c.valid ? 10 : scale8(level_, 40);
                     const uint8_t bri = uint8_t(floor + scale8(lv, uint8_t(peak - floor)));
                     for (uint8_t dy = 0; dy < 3; ++dy)
-                        for (uint8_t dx = 0; dx < wide; ++dx)
-                        {
-                            const uint8_t x = uint8_t(x0 + dx);
-                            const uint8_t y = uint8_t(y0 + dy);
-                            const CRGB base = col >= 4 ? accent(x, y) : paint(x, y);
-                            core::plot(f, x, y, dim(base, bri), core::Blend::Over);
-                        }
+                    {
+                        const uint8_t y = uint8_t(y0 + dy);
+                        const CRGB base = col >= 4 ? accent(x, y) : paint(x, y);
+                        core::plot(f, x, y, dim(base, bri), core::Blend::Over);
+                    }
                 }
             }
         }
@@ -446,6 +491,8 @@ namespace
         uint32_t noise_ = 0;
         uint16_t hue_ = 0;
         uint16_t search_ = 0;
+        uint16_t lineMs_ = 0;
+        Q8 shift_ = 0;   // «Строка»'s turn round the lamp, Q8 columns; 0 for the rest
         uint16_t age_[4] = {};
         uint8_t from_[4] = {};
         uint8_t cur_[4] = {};
