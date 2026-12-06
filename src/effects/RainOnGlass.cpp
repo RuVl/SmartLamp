@@ -3,6 +3,9 @@
 // slides down in stick-slip jerks, swallowing the drops in its way and
 // leaving a clear trail through which the lights look sharp and bright.
 //
+// The pane is the lamp's whole glass tube: the city drifts round it, and
+// drops coalesce and wander across the joint like anywhere else.
+//
 // Idea: the "Капли на стекле" effect of the FireLamp/SottNick firmwares.
 // Own implementation.
 #include <FastLED.h>
@@ -15,6 +18,9 @@ namespace
     constexpr uint8_t kW = MATRIX_WIDTH;
     constexpr uint8_t kH = MATRIX_HEIGHT;
     constexpr uint16_t kCells = uint16_t(kW) * kH;
+    // The lights wrap round the lamp with masks: 16 columns are 65536 in Q12
+    // and 256 in Q4.
+    static_assert(kW == 16, "light wrapping masks assume 16 columns");
     constexpr uint8_t kSliders = 4;
     constexpr uint8_t kLights = 8;
     constexpr uint8_t kHeavy = 90;   // a drop this heavy starts to run
@@ -62,7 +68,7 @@ namespace
             for (auto& c : clear_) c = 0;
             for (auto& s : sliders_) s.y = -1;
             paletteSeen_ = uint8_t(palette);
-            for (auto& l : lights_) spawnLight(l, true);
+            for (auto& l : lights_) spawnLight(l);
             // Start with a pane that has been in the rain a while.
             for (uint16_t i = 0; i < 140; ++i) mist();
             (void)f;
@@ -75,7 +81,7 @@ namespace
             for (auto& s : sliders_)
                 if (s.y < 0)
                 {
-                    start(s, int16_t(random8(1, kW - 1) * 256), int16_t(15 * 256), 220);
+                    start(s, int16_t(random8(kW) * 256), int16_t(15 * 256), 220);
                     return;
                 }
         }
@@ -85,7 +91,7 @@ namespace
             if (uint8_t(palette) != paletteSeen_)
             {
                 paletteSeen_ = uint8_t(palette);
-                for (auto& l : lights_) spawnLight(l, true);
+                for (auto& l : lights_) spawnLight(l);
             }
             // Mist: fine droplets landing, 2 a second at 1, 60 at 100.
             mistAcc_ += uint32_t(core::sliderMapF(rain, 2.0f, 60.0f) * 256.0f) * dtMs;
@@ -145,8 +151,11 @@ namespace
             // so big drops grow among a scatter of small ones.
             const uint8_t x = uint8_t(i % kW);
             uint16_t best = i;
-            if (x > 0 && mass_[i - 1] > mass_[best]) best = uint16_t(i - 1);
-            if (x + 1 < kW && mass_[i + 1] > mass_[best]) best = uint16_t(i + 1);
+            // Sideways neighbours wrap round the lamp.
+            const auto left = uint16_t(x > 0 ? i - 1 : i + kW - 1);
+            const auto right = uint16_t(x + 1 < kW ? i + 1 : i + 1 - kW);
+            if (mass_[left] > mass_[best]) best = left;
+            if (mass_[right] > mass_[best]) best = right;
             if (i >= kW && mass_[i - kW] > mass_[best]) best = uint16_t(i - kW);
             if (i + kW < kCells && mass_[i + kW] > mass_[best]) best = uint16_t(i + kW);
             if (mass_[best] >= 40) i = best;
@@ -220,8 +229,8 @@ namespace
             if (random8() < 40) s.dir = int8_t(random8(3)) - 1;
             if (s.dir != 0 && random8() < 70)
             {
-                const int nx = (s.x >> 8) + s.dir;
-                if (nx >= 0 && nx < kW) s.x = int16_t(nx * 256);
+                const int nx = ((s.x >> 8) + s.dir + kW) % kW;
+                s.x = int16_t(nx * 256);
             }
             const uint16_t i = uint16_t((s.y >> 8) * kW + (s.x >> 8));
             s.mass = qadd8(s.mass, mass_[i] / 2);
@@ -245,7 +254,7 @@ namespace
 
         // ---- the city behind it -----------------------------------------
 
-        void spawnLight(Light& l, bool anywhere) const
+        void spawnLight(Light& l) const
         {
             const uint8_t k = paletteSeen_ < 3 ? paletteSeen_ : 0;
             const uint8_t base = CORE_READ_BYTE(&kCity[k][0]);
@@ -255,18 +264,15 @@ namespace
             l.sat = uint8_t(CORE_READ_BYTE(&kCity[k][2]) - random8(60));
             l.r = uint8_t(random8(24, 57)); // 1.5..3.5 px: discs, not dots
             l.vx = int8_t(random8() < 128 ? -int(random8(1, 6)) : random8(1, 6));
-            // A light that drifted off comes back in just outside the edge it
-            // is heading away from, so the pane does not empty out.
-            const int32_t x4 = anywhere ? int32_t(random16(16 * 16)) : (l.vx > 0 ? -int32_t(l.r) : 16 * 16 + l.r);
-            l.x = x4 * 256;
+            l.x = int32_t(random16()); // Q12 over the 16 columns: anywhere round the lamp
             l.y = int16_t(random16(1 * 256, 14 * 256));
         }
 
         void drift(Light& l, uint16_t dtMs) const
         {
-            l.x += (int32_t(l.vx) * dtMs * 256) / 1000; // vx/16 px/s in Q12
-            const int32_t x4 = l.x >> 8, r = l.r;
-            if (x4 < -r - 16 || x4 > 16 * 16 + r + 16) spawnLight(l, false);
+            // vx/16 px/s in Q12; the city drifts round the lamp, 16 columns
+            // being exactly 65536 in Q12.
+            l.x = (l.x + (int32_t(l.vx) * dtMs * 256) / 1000) & 0xFFFF;
         }
 
         // Light from the out-of-focus city at a point, Q4 coordinates.
@@ -276,7 +282,8 @@ namespace
             for (uint8_t k = 0; k < kLights; ++k)
             {
                 const Lit& l = lit[k];
-                const int32_t dx = x4 - l.x4, dy = y4 - l.y4;
+                // Round the lamp the short way: 16 columns are 256 in Q4.
+                const int32_t dx = ((x4 - l.x4 + 128) & 255) - 128, dy = y4 - l.y4;
                 const int32_t d2 = dx * dx + dy * dy;
                 if (d2 >= l.rr2) continue;
                 const uint8_t a = CORE_READ_BYTE(&kBokeh[(d2 * l.inv) >> 16]);
