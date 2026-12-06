@@ -1,5 +1,5 @@
 // Octopus: a rainbow creature in the middle of the lamp, its tentacles
-// curling as it turns, and three more radial patterns built the same way - a
+// curling as it turns, and two more radial patterns built the same way - a
 // formula of angle and radius per pixel, both from the flash polar table.
 //
 // Idea: FireLamp EffectRadialNoise, WLED "Octopus". Own implementation.
@@ -18,26 +18,24 @@ namespace
         kOctopus,
         kFlower,
         kLotus,
-        kWave,
     };
 
     struct Octopus final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(legs, "Щупальца", 1, 8, 4);
-        PARAM(mode, "Узор", core::Select{FSTR("Осьминог;Цветок;Лотос;Волна"), 0});
+        PARAM(mode, "Узор", core::Select{FSTR("Осьминог;Цветок;Лотос"), 0});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
             // Phase units (256 per sin8 turn) per ms, x256. The fastest
-            // pattern runs at 4x this; 100 keeps that under ~4 turns a second.
+            // pattern runs at 2x this; 100 keeps that under ~2 turns a second.
             t_ += uint32_t(float(dtMs) * core::sliderMapF(speed, 0.02f, 0.24f) * 256.0f);
             // Shifts of a wrapping accumulator stay continuous modulo 256, so
-            // t/2, t, 2t and 4t never jump - not even when t_ overflows.
+            // t/2, t and 2t never jump - not even when t_ overflows.
             const auto tHalf = uint8_t(t_ >> 9);
             const auto t = uint8_t(t_ >> 8);
             const auto t2 = uint8_t(t_ >> 7);
-            const auto t4 = uint8_t(t_ >> 6);
             const auto n = uint8_t(legs);
             const auto m = uint8_t(mode);
 
@@ -72,14 +70,6 @@ namespace
                             const uint8_t v = core::isin8(uint8_t(t2 - r * 2 + core::isin8(uint8_t(t + an)) / 2));
                             const uint8_t sat = r > 180 ? 120 : uint8_t(255 - r * 3 / 4);
                             px = CHSV(uint8_t(240 + (r >> 4)), sat, v);
-                            break;
-                        }
-                        case kWave:
-                        {
-                            // Rings running outwards, their fronts dented by
-                            // the lobes so they ripple like a drumhead.
-                            const uint8_t lobes = core::isin8(uint8_t(an + t)) >> 2;
-                            px = CHSV(uint8_t(t + r), 255, core::isin8(uint8_t(r * 2 - t4 + lobes)));
                             break;
                         }
                         default:
