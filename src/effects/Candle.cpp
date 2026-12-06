@@ -7,10 +7,15 @@
 // wick), its width follows a teardrop profile, and the colour runs from a blue
 // cup at the base through a white-yellow core to an orange skin and a red tip.
 // Own implementation.
+//
+// On the cylinder the candle stands on the front; its light on the wall goes
+// the short way round the lamp, so the back is an even, faint glow with no
+// joint.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
@@ -214,7 +219,7 @@ namespace
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
                     // 1 / (1 + d^2 / r^2) with r = 4 px: a soft lamp-like falloff.
-                    const int32_t dx = (core::q8(x) - gx) >> 4; // 1/16 px
+                    const int32_t dx = core::dxWrapQ8(core::q8(x) - gx) >> 4; // 1/16 px
                     const int32_t dy = (core::q8(y) - gy) >> 4;
                     const uint32_t d2 = uint32_t(dx * dx + dy * dy); // 1/256 px^2
                     constexpr uint32_t kR2 = 16u * 256u;
