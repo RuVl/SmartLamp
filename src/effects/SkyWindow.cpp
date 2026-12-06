@@ -9,8 +9,6 @@
 // Until the lamp knows the time, and with Ускоренный день, a whole day passes
 // in two minutes.
 
-#include <math.h>
-
 #include <FastLED.h>
 
 #include "core/Draw.h"
@@ -97,31 +95,32 @@ namespace
             if (set >= kDayMs) set = kDayMs - 1;
             if (rise >= set) rise = set > 3600000UL ? set - 3600000UL : 0;
 
-            // Sun elevation proxy, -1..1: a half sine over the day, another
-            // (negative) over the night.
-            float e;
-            float dayP = -1.0f;    // 0..1 across the day, -1 at night
-            float nightP = -1.0f;  // 0..1 across the night
+            // Sun elevation proxy, -100..100: a half sine over the day,
+            // another (negative) over the night. Phases are 0..65535 across
+            // the day or the night, -1 when it is the other one.
+            int32_t dayP = -1;
+            int32_t nightP = -1;
+            int16_t s;
             if (dayMs_ >= rise && dayMs_ < set)
             {
-                dayP = float(dayMs_ - rise) / float(set - rise);
-                e = sinf(float(M_PI) * dayP);
+                dayP = int32_t((uint64_t(dayMs_ - rise) << 16) / (set - rise));
+                s = sin16(uint16_t(dayP >> 1));
             }
             else
             {
                 const uint32_t night = kDayMs - (set - rise);
                 const uint32_t since = (dayMs_ + kDayMs - set) % kDayMs;
-                nightP = float(since) / float(night);
-                e = -sinf(float(M_PI) * nightP);
+                nightP = int32_t((uint64_t(since) << 16) / night);
+                if (nightP > 65535) nightP = 65535;
+                s = int16_t(-sin16(uint16_t(nightP >> 1)));
             }
-            // Twilight lasts: stretch the shallow end so dawn and dusk linger.
-            const int8_t e100 = int8_t(e * 100.0f);
+            const auto e100 = int8_t(int32_t(s) * 100 / 32767);
 
             sky(f, e100);
             const uint8_t night = e100 < 0 ? uint8_t(e100 < -25 ? 255 : -e100 * 10) : 0;
             if (night > 0) stars(f, night);
-            if (dayP >= 0.0f) sunDisc(f, dayP, e100);
-            if (nightP >= 0.0f) moon(f, nightP, c, night);
+            if (dayP >= 0) sunDisc(f, dayP, e100);
+            if (nightP >= 0) moon(f, nightP, c, night);
             clouds(f, e100);
             land(f, e100, dayP);
         }
@@ -161,10 +160,10 @@ namespace
 
         // The sun on an arc from the left horizon to the right, red and big
         // near the horizon, yellow-white high up, with a glow around it.
-        void sunDisc(const core::Frame& f, float p, int8_t e100) const
+        static void sunDisc(const core::Frame& f, int32_t p, int8_t e100)
         {
-            const Q8 x = Q8((0.5f + 14.0f * p) * 256.0f);
-            const Q8 y = core::q8(kHorizon) + Q8(sinf(float(M_PI) * p) * 9.5f * 256.0f);
+            const Q8 x = core::q8(0.5) + Q8((p * 14) >> 8);
+            const Q8 y = core::q8(kHorizon) + Q8(int32_t(sin16(uint16_t(p >> 1))) * 2432 / 32767);   // 9.5 px
             const uint8_t low = e100 < 30 ? uint8_t((30 - e100) * 8) : 0;   // 0 high .. 240 at horizon
             const CRGB core = blend(CRGB(255, 240, 200), CRGB(255, 90, 20), low);
             core::discWu(f, x, y, core::q8(3.2), CRGB(core).nscale8_video(uint8_t(40 + low / 4)), core::Blend::Add);
@@ -172,44 +171,57 @@ namespace
         }
 
         // The moon crosses the night sky in its real phase: lit on the right
-        // while waxing, on the left while waning.
-        void moon(const core::Frame& f, float p, const core::Clock& c, uint8_t night) const
+        // while waxing, on the left while waning. All integer: libm's sinf
+        // drags 1 KB of reduction tables into DRAM.
+        static void moon(const core::Frame& f, int32_t p, const core::Clock& c, uint8_t night)
         {
-            float age = 10.0f;   // a fat crescent when the date is unknown
+            uint16_t phase = 22200;   // a fat crescent when the date is unknown
             if (c.valid)
             {
-                const float days = float(daysFromCivil(c.year, c.month, c.day)) + float(c.hour) / 24.0f;
-                age = fmodf(days - 10962.76f, 29.530589f);
-                if (age < 0) age += 29.530589f;
+                // Milli-hours since the new moon of 2000-01-06 18:14 UTC,
+                // modulo the synodic month (29.530589 d = 708734 mh).
+                const int64_t mh = (int64_t(daysFromCivil(c.year, c.month, c.day) - 10962) * 24 + c.hour) * 1000 - 18240;
+                int64_t age = mh % 708734;
+                if (age < 0) age += 708734;
+                phase = uint16_t((age << 16) / 708734);
             }
-            const float k = cosf(2.0f * float(M_PI) * age / 29.530589f);   // 1 new .. -1 full
-            const bool waxing = age < 14.765f;
-            const float cx = 1.5f + 13.0f * p;
-            const float cy = float(kHorizon) + 1.0f + sinf(float(M_PI) * p) * 8.0f;
-            constexpr float r = 1.6f;
+            const int32_t k = cos16(phase) / 128;   // Q8: 256 new .. -256 full
+            const bool waxing = phase < 32768;
+            const Q8 cx = core::q8(1.5) + Q8((p * 13) >> 8);
+            const Q8 cy = core::q8(kHorizon + 1) + Q8(int32_t(sin16(uint16_t(p >> 1))) * 2048 / 32767);   // 8 px
+            constexpr int32_t r = 410;                              // 1.6 px, Q8
+            constexpr int32_t outer = (r + 128) * (r + 128);        // soft rim from r - 0.5 to r + 0.5
+            constexpr int32_t inner = (r - 128) * (r - 128);
             const uint8_t level = scale8(night, 190);
+            const int16_t px0 = int16_t(core::q8Round(cx));
+            const int16_t py0 = int16_t(core::q8Round(cy));
             for (int8_t dy = -3; dy <= 3; ++dy)
+            {
+                const int16_t py = int16_t(py0 + dy);
+                if (py < int16_t(kHorizon) || py >= f.height()) continue;
+                const int32_t fy = core::q8(py) - cy;
+                // Half the width of the disc on this row, Q8.
+                const int32_t chord = r * r - fy * fy;
+                const int32_t w = chord <= 0 ? 3 : int32_t(sqrt16(uint16_t(chord >> 4))) * 4 + 3;
                 for (int8_t dx = -3; dx <= 3; ++dx)
                 {
-                    const int16_t px = int16_t(lroundf(cx)) + dx;
-                    const int16_t py = int16_t(lroundf(cy)) + dy;
-                    if (px < 0 || py < int16_t(kHorizon) || px >= f.width() || py >= f.height()) continue;
-                    const float fx = float(px) - cx;
-                    const float fy = float(py) - cy;
-                    const float d2 = fx * fx + fy * fy;
-                    if (d2 > (r + 0.5f) * (r + 0.5f)) continue;
-                    const float edge = (r + 0.5f - sqrtf(d2));   // soft rim
-                    float lit = edge > 1.0f ? 1.0f : edge;
-                    const float w = sqrtf(r * r - (fy * fy < r * r ? fy * fy : r * r)) + 0.01f;
-                    const float u = fx / w;                       // -1 left .. 1 right
-                    const float side = waxing ? (u - k) : (-u - k);
-                    float shade = side * 1.5f + 0.5f;             // AA across the terminator
-                    shade = shade < 0.0f ? 0.0f : (shade > 1.0f ? 1.0f : shade);
+                    const int16_t px = int16_t(px0 + dx);
+                    if (px < 0 || px >= f.width()) continue;
+                    const int32_t fx = core::q8(px) - cx;
+                    const int32_t d2 = fx * fx + fy * fy;
+                    if (d2 >= outer) continue;
+                    const int32_t lit = d2 <= inner ? 256 : (outer - d2) * 256 / (outer - inner);
+                    int32_t u = fx * 256 / w;                         // -256 left .. 256 right
+                    u = u < -256 ? -256 : (u > 256 ? 256 : u);
+                    const int32_t side = waxing ? (u - k) : (-u - k);
+                    int32_t shade = side * 3 / 2 + 128;               // AA across the terminator
+                    shade = shade < 0 ? 0 : (shade > 256 ? 256 : shade);
                     // The dark side keeps a faint earthshine.
-                    const float b = lit * (0.06f + 0.94f * shade);
-                    const auto v = uint8_t(float(level) * b);
+                    const int32_t b = lit * (15 + shade * 241 / 256) / 256;
+                    const auto v = uint8_t(level * b / 256);
                     f.at(uint8_t(px), uint8_t(py)) += CRGB(v, v, uint8_t(v * 7 / 8));
                 }
+            }
         }
 
         // A band of noise clouds, lit by the sky: white by day, pink and
@@ -236,7 +248,7 @@ namespace
         }
 
         // The landscape in front, a silhouette with a hint of the sky's light.
-        void land(const core::Frame& f, int8_t e100, float dayP) const
+        void land(const core::Frame& f, int8_t e100, int32_t dayP) const
         {
             const uint8_t light = e100 > 0 ? uint8_t(20 + e100 / 2) : uint8_t(e100 > -30 ? 20 + e100 / 2 : 5);
             switch (uint8_t(scene))
@@ -248,9 +260,9 @@ namespace
                         const uint8_t wave = inoise8(uint16_t(x * 50), uint16_t(y * 90), uint16_t(twinkle_ / 3));
                         CRGB w = blend(horizon_, top_, uint8_t((kHorizon - y) * 50));
                         w.nscale8_video(uint8_t(70 + scale8(wave, 60)));
-                        if (dayP >= 0.0f)
+                        if (dayP >= 0)
                         {
-                            const int16_t sx = int16_t(0.5f + 14.0f * dayP);
+                            const auto sx = int16_t((dayP * 14 + 32768) >> 16);
                             const int16_t d = int16_t(x) - sx;
                             if (d >= -1 && d <= 1 && wave > 150) w += CRGB(90, 70, 30);
                         }
