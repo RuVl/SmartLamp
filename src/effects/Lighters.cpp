@@ -22,7 +22,7 @@ namespace
     struct Lighters final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
-        PARAM(count, "Количество", 1, kFlies, 12);
+        PARAM(count, "Количество", 1, kFlies, 7);
         PARAM(trace, "Со шлейфом", core::Switch{false});
         PARAM(palette, "Палитра", core::Select{FSTR("Светлячки;Радуга"), 0});
 
@@ -52,10 +52,12 @@ namespace
                 const float pxPerSec = core::sliderMapF(sp, 0.5f, 8.0f);
                 fly_ = uint16_t(pxPerSec * 256.0f);
                 // The trail is a length, not a time: it fades to a tenth over
-                // the ~5 px an average firefly covers, so it shows at a crawl
+                // the ~8 px an average firefly covers, so it shows at a crawl
                 // as well as at full speed (a time would hide a slow fly's
-                // whole trail inside its own halo).
-                const float tenthMs = 5.0f / pxPerSec * 1000.0f;
+                // whole trail inside its own halo) - but never in under 1.5 s,
+                // or a fast fly's dim ember leaves nothing to see.
+                float tenthMs = 8.0f / pxPerSec * 1000.0f;
+                if (tenthMs < 1500.0f) tenthMs = 1500.0f;
                 const float k = 256.0f * (1.0f - powf(0.1f, float(kTraceStepMs) / tenthMs));
                 traceFade_ = uint8_t(k < 2.0f ? 2.0f : (k > 255.0f ? 255.0f : k));
             }
@@ -147,14 +149,19 @@ namespace
             return int16_t(n >= 0 ? (n + r) / 1000 : -((r - n) / 1000));
         }
 
-        // A glowing dot: a soft halo and a bright core. discWu wraps x round
-        // the lamp, so a firefly crossing the joint is drawn on both sides.
+        // A glowing dot: a small halo and a bright core. On 16x16 a wider
+        // halo turns every firefly into a 4-5 px blob and hides its trail.
+        // discWu wraps x round the lamp, so a firefly crossing the joint is
+        // drawn on both sides.
         static void dot(core::Frame& f, int16_t x, int16_t y, CRGB c)
         {
             CRGB halo = c;
-            halo.nscale8_video(120);
-            core::discWu(f, x, y, core::q8(1.6), halo, core::Blend::Max);
-            core::discWu(f, x, y, core::q8(0.7), c, core::Blend::Max);
+            halo.nscale8_video(110);
+            core::discWu(f, x, y, core::q8(1.0), halo, core::Blend::Max);
+            // The core a touch hotter than the colour: whiter and brighter.
+            CRGB hot = c;
+            hot += CRGB(c.r / 2, c.g / 2, c.b / 2);
+            core::discWu(f, x, y, core::q8(0.5), hot, core::Blend::Max);
         }
 
         Fly flies_[kFlies] = {};
