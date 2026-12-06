@@ -119,7 +119,7 @@ namespace
             else
             {
                 feed();
-                untilFeed_ = uint16_t(40000 + random16(30000));
+                untilFeed_ = uint16_t(35000 + random16(30000)); // stays under 65 535
             }
 
             water(f, dt);
