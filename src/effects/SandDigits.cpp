@@ -11,10 +11,15 @@
 // wall, a loose grain follows the sand rules. Grains being poured are not in
 // the grid; they fly through everything to their target, so minutes can be
 // poured past the hours.
+//
+// The lamp is a cylinder: the digits face the front, and the loose sand has
+// no side walls - a grain slides across the joint at the back, so the dune
+// closes round the lamp instead of heaping against a wall that is not there.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Font.h"
@@ -280,7 +285,7 @@ namespace
                     bool moved = false;
                     for (int8_t d : {first, int8_t(-first)})
                     {
-                        const int8_t nx = int8_t(x + d);
+                        const auto nx = int8_t(core::wrapX(x + d));
                         if (nx < 0 || nx >= kW) continue;
                         uint8_t& diag = grid_[cell(uint8_t(nx), uint8_t(y - 1))];
                         if (diag == 0)
@@ -292,7 +297,7 @@ namespace
                         }
                     }
                     if (moved || !(below & kSet) || random8() > 40) continue;
-                    const int8_t nx = int8_t(x + first);
+                    const auto nx = int8_t(core::wrapX(x + first));
                     if (nx >= 0 && nx < kW && grid_[cell(uint8_t(nx), y)] == 0)
                     {
                         grid_[cell(uint8_t(nx), y)] = g;
