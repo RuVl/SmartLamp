@@ -1,7 +1,8 @@
-// Bonfire: two logs with glowing, breathing cracks; a narrow lively flame
-// above them; embers that lift off, spiral up on turbulent air, cool from
-// yellow to red and wink out at different heights. A faint warm glow on the
-// wall around it.
+// Bonfire: two crossed logs with glowing, breathing cracks; a narrow lively
+// flame above them; embers that lift off, spiral up on turbulent air, cool
+// from yellow to red and wink out at different heights. A faint warm glow on
+// the wall around it. «Подбросить полено» makes it flare up in a shower of
+// sparks.
 //
 // The flame is the «Огонь» noise engine (rising 3D noise minus a height
 // gradient) narrowed to a tongue by a taper around a centre line that the
@@ -19,13 +20,15 @@ namespace
 {
     constexpr uint8_t kEmbers = 16;
 
-    // Logs, bottom three rows, row 0 first. 1 = bark, 2 = sawn end,
-    // 3 = crack or coal (glows), anything else = flame shows through.
+    // Logs, bottom three rows, row 0 first: two logs crossing in the middle,
+    // each running from a low outer end up to the far side. 1 = bark,
+    // 2 = sawn end, 3 = crack (glows), space = the dark gap under a log,
+    // anything else = flame shows through.
     constexpr uint8_t kLogRows = 3;
     const char kLogs[kLogRows][17] CORE_PROGMEM = {
-        "2111333333331112",
-        ".21131133113112.",
-        "..2113....3112..",
+        "21131......13112",
+        "     113311     ",
+        "21111......11112",
     };
 
     // Flame colours: black, deep red, orange, yellow, near-white.
@@ -39,6 +42,7 @@ namespace
         PARAM(sparks, "Искры", 1, 100, 40);
         PARAM(wind, "Ветер", 1, 100, 50);
         PARAM(glow, "Отсвет", core::Switch{true});
+        PARAM(log, "Подбросить полено", core::Button{});
 
         void begin(core::Frame& f) override
         {
@@ -52,6 +56,14 @@ namespace
         {
             if (dtMs > 50) dtMs = 50;
             configure();
+            if (log.pressed())
+            {
+                // A fresh log: the fire flares up for a few seconds and throws
+                // a shower of sparks as the log lands.
+                flareMs_ = kFlareMs;
+                for (uint8_t i = 0; i < 10; ++i) spawn(f.width(), f.height());
+            }
+            flareMs_ = flareMs_ > dtMs ? uint16_t(flareMs_ - dtMs) : 0;
 
             // A fixed, lively pace: the flame of a campfire does not have a
             // speed knob in real life, its size does the talking.
@@ -91,10 +103,16 @@ namespace
             lean_ = int16_t(((w - 50) * 768) / 50);
         }
 
+        static constexpr uint16_t kFlareMs = 4000;
+
         void flame(core::Frame& f, uint16_t dtMs)
         {
             const uint8_t w = f.width();
             const uint8_t h = f.height();
+            // A flare from a new log: a hotter bed and a taller flame, easing
+            // back over kFlareMs.
+            const auto flare = uint8_t((uint32_t(flareMs_) * 255) / kFlareMs);
+            const auto loss = uint8_t(loss_ - ((uint16_t(loss_) * flare) >> 9));
             const auto rise = uint16_t(rise_ >> 8);
             const auto z = uint16_t(z_ >> 8);
             uint16_t k = uint16_t((uint32_t(150) * dtMs) >> 4);
@@ -103,7 +121,8 @@ namespace
             // The wall glow flickers with the fire; drawn first, the flame
             // goes on top of it.
             const uint8_t flick = inoise8(uint16_t(clock_ * 3), 777);
-            const uint8_t energy = uint8_t(150 + (flick >> 1) - loss_);
+            int16_t energy = int16_t(150 + (flick >> 1) - loss + (flare >> 2));
+            if (energy > 255) energy = 255;
             const uint8_t wall = glow.on() ? uint8_t(energy / 6) : 0;
 
             for (uint8_t y = 0; y < h; ++y)
@@ -112,8 +131,8 @@ namespace
                 // top; and a slow sway of its own on top of that.
                 const int32_t sway = (int32_t(inoise8(uint16_t(y * 30), uint16_t(clock_ >> 2))) - 128) * y / 4;
                 const int32_t cx = core::q8(7.5) + (lean_ * y) / 12 + sway;
-                const int16_t lift = int16_t(y <= 2 ? 0 : (y - 2) * loss_);
-                const int16_t bed = y <= 1 ? 110 : (y == 2 ? 70 : (y == 3 ? 30 : 0));
+                const int16_t lift = int16_t(y <= 2 ? 0 : (y - 2) * loss);
+                const int16_t bed = int16_t((y <= 1 ? 110 : (y == 2 ? 70 : (y == 3 ? 30 : 0))) + (y < 6 ? flare / 4 : 0));
 
                 for (uint8_t x = 0; x < w; ++x)
                 {
@@ -122,13 +141,20 @@ namespace
                     // Taper: heat lost per pixel off the centre line keeps the
                     // tongue about 7 px wide at the base and narrow at the top;
                     // the bed among the logs is narrower still.
-                    const auto taper = int16_t((adx * (y <= 3 ? 34 : 24)) >> 8);
-                    // Noise is read along the bent centre line too, so the
-                    // tongues lean with the flame instead of sliding through it.
-                    const auto nx = uint16_t((dx * 40) >> 8);
-                    int16_t n = int16_t(inoise8(uint16_t(nx + 1000), uint16_t(y * 15 - rise), z));
-                    n = int16_t(((n - 128) * 3) / 2 + 128);
-                    int16_t target = n + bed - lift - taper;
+                    const auto taper = int16_t((adx * (y <= 3 ? 28 : 24)) >> 8);
+                    // The stretched noise below never exceeds 320: where even
+                    // that cannot burn, skip it - most of the frame, which
+                    // keeps this well under the cost of a full-frame 3D noise.
+                    int16_t target = int16_t(bed - lift - taper);
+                    if (target > -320)
+                    {
+                        // Noise is read along the bent centre line too, so the
+                        // tongues lean with the flame instead of sliding through it.
+                        const auto nx = uint16_t((dx * 40) >> 8);
+                        int16_t n = int16_t(inoise8(uint16_t(nx + 1000), uint16_t(y * 15 - rise), z));
+                        n = int16_t(((n - 128) * 3) / 2 + 128);
+                        target = int16_t(target + n);
+                    }
                     if (target < 0) target = 0;
                     if (target > 255) target = 255;
 
@@ -161,9 +187,13 @@ namespace
                 {
                     const char cell = char(CORE_READ_BYTE(&kLogs[y][x]));
                     if (cell == '1')
-                        f.at(x, y) = CRGB(46, 18, 5); // bark, warm in the firelight
+                        // Bark: the top log is lit by the flame above it, the
+                        // lower ones are dark silhouettes.
+                        f.at(x, y) = y == kLogRows - 1 ? CRGB(70, 26, 5) : CRGB(34, 12, 3);
+                    else if (cell == ' ')
+                        f.at(x, y) = CRGB(14, 2, 0); // in the shadow between logs
                     else if (cell == '2')
-                        f.at(x, y) = CRGB(110, 62, 24); // sawn end
+                        f.at(x, y) = CRGB(90, 48, 16); // sawn end, pale wood
                     else if (cell == '3')
                     {
                         // Cracks breathe: each glows on its own slow noise.
@@ -178,8 +208,9 @@ namespace
         {
             const uint8_t w = f.width();
             const uint8_t h = f.height();
-            // Poisson spawning at `spawnRate_` a second.
-            spawnAcc_ += uint32_t(spawnRate_) * dtMs;
+            // Poisson spawning at `spawnRate_` a second, up to ~8 more while a
+            // new log flares.
+            spawnAcc_ += (uint32_t(spawnRate_) + uint32_t(flareMs_) * 2048 / kFlareMs) * dtMs;
             while (spawnAcc_ >= 256000)
             {
                 spawnAcc_ -= 256000;
@@ -198,20 +229,23 @@ namespace
                 e.vx = int8_t(vx > 100 ? 100 : (vx < -100 ? -100 : vx));
                 e.x = int16_t(e.x + ((e.vx * int16_t(dtMs)) >> 4) / 4);
                 e.y = int16_t(e.y + ((e.vy * dtMs) >> 4) / 4);
-                const uint16_t loss = uint16_t((uint32_t(e.decay) * 2 * dtMs) / 1000 + 1);
+                // Heat lost per second is decay*2 + 60. Whole units this frame,
+                // and the fraction rounded up at random in proportion: the same
+                // cooling on average at any frame rate, with no state for it.
+                const uint32_t lossK = (uint32_t(e.decay) * 2 + 60) * dtMs; // thousandths
+                const auto loss = uint16_t(lossK / 1000 + (random16(1000) < lossK % 1000 ? 1 : 0));
                 e.heat = e.heat > loss ? uint8_t(e.heat - loss) : 0;
                 if (e.y >= int16_t(core::q8(h)) || e.x < -128 || e.x > int16_t(core::q8(w))) e.heat = 0;
                 if (e.heat == 0) continue;
                 uint8_t bri = 255;
                 if ((e.decay & 1) != 0) bri = uint8_t(96 + scale8(cubicwave8(uint8_t(e.y >> 2)), 159));
-                // Yellow when fresh, cooling through orange to red; the palette's
-                // white end is kept for the flame.
-                CRGB c = ColorFromPalette(kFlame, uint8_t(30 + scale8(e.heat, 120)), scale8(bri, qadd8(e.heat, 60)),
-                                          LINEARBLEND_NOWRAP);
-                // A Wu dot shares one pixel of light among four: doubled, an
-                // ember stays a bright point between pixels too. More would
-                // saturate green first and turn an orange ember yellow.
-                c += c;
+                // Orange when fresh, cooling to red; the palette's yellow and
+                // white end is kept for the flame. A Wu dot shares one pixel of
+                // light among four, so the colour is pushed to full brightness
+                // keeping its hue: doubling the channels would clip red first
+                // and leave a khaki dot.
+                CRGB c = ColorFromPalette(kFlame, uint8_t(40 + scale8(e.heat, 100)), 255, LINEARBLEND_NOWRAP);
+                c.maximizeBrightness(scale8(bri, qadd8(e.heat, 60)));
                 core::pointWu(f, e.x, e.y, c, core::Blend::Max);
             }
         }
@@ -242,6 +276,7 @@ namespace
         uint32_t clock_ = 0;
         uint32_t spawnAcc_ = 0;
         uint16_t spawnRate_ = 256;
+        uint16_t flareMs_ = 0;
         int16_t lean_ = 0;
         int16_t powerSeen_ = -1;
         int16_t sparksSeen_ = -1;
