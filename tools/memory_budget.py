@@ -282,6 +282,12 @@ def page_model(root):
     mark = re.search(r'b\.Switch\(kIdInCarousel,\s*F\("([^"]+)"\)', webui)
     carousel_bytes = (PAGE_SELECT + B(carousel.group(1)) + B(carousel.group(2)) if carousel else 0) + (
         48 + B(mark.group(1)) if mark else 0)
+    # The effect search field: its label and, after a search, the query (up to
+    # the size of its buffer).
+    search = re.search(r'b\.Input\(kIdSearch,\s*F\("([^"]+)"\),\s*(\w+)\)', webui)
+    if search:
+        cap = int(re.search(r"char\s+%s\[(\d+)\]" % search.group(2), webui).group(1)) - 1
+        carousel_bytes += 48 + B(search.group(1)) + cap
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)

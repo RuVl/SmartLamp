@@ -28,6 +28,7 @@
 #include "app/Lamp.h"
 #include "core/Env.h"
 #include "core/Registry.h"
+#include "core/Search.h"
 #include "hal/Database.h"
 #include "hal/Storage.h"
 
@@ -49,6 +50,14 @@ namespace net::web
         uint8_t g_uiCategory = 0;
         uint8_t g_uiEffect = 0;
         uint8_t g_uiZone = 0;
+
+        // The last search, shown back in the field: tapping it again and
+        // confirming moves on to the next match. Ten Cyrillic letters: a part
+        // of a name is enough, and the page carries it (tools/memory_budget.py).
+        char g_query[21] = {};
+        // Set by the search callback, reported from tick() through the push
+        // throttle - a notice is an unsolicited WebSocket send.
+        bool g_searchMissed = false;
 
         // The UTC offsets in use somewhere, in quarter hours, west to east.
         // The panel offers these; the lamp stores minutes, so the list can grow
@@ -206,6 +215,22 @@ namespace net::web
             // index into the new category.
             const core::EffectInfo* current = lamp.selectedEffect();
             if (current == nullptr) return;
+
+            // Part of a name, any case; the next match after the current
+            // effect, so the same query again walks through all of them.
+            if (b.Input(kIdSearch, F("Поиск"), g_query))
+            {
+                const core::EffectInfo* found = core::findEffect(g_query, current);
+                if (found != nullptr)
+                {
+                    lamp.selectEffect(found);
+                    current = found;
+                }
+                else
+                {
+                    g_searchMissed = true;
+                }
+            }
             const core::Category category = current->category();
             const bool building = b.build.isBuild();
 
@@ -430,6 +455,11 @@ namespace net::web
         settings.tick();
 
         if (app::lamp().consumeActivated()) g_reloadPending = true;
+        if (g_searchMissed && pushSlot())
+        {
+            g_searchMissed = false;
+            settings.updater().notice(F("Эффект не найден"));
+        }
         if (g_reloadPending && pushSlot())
         {
             g_reloadPending = false;
