@@ -1,0 +1,239 @@
+// Glowing surf: a night beach seen from above, with a diagonal shoreline,
+// dark sand and a black sea. Every few seconds a wave line rolls in; where it
+// breaks the plankton ignite electric blue, and the glow lingers on the wet
+// sand as the backwash slides away. Sparse sparkles in the open water; now
+// and then a fish jumps and leaves a glowing ring.
+#include <FastLED.h>
+#include "core/Curve.h"
+#include "core/Fixed.h"
+#include "core/Osc.h"
+#include "core/Registry.h"
+
+namespace
+{
+    constexpr uint8_t kW = MATRIX_WIDTH;
+    constexpr uint8_t kH = MATRIX_HEIGHT;
+    // Shore coordinate s = x + y (Q8): 0 in the bottom-left corner, 30 in the
+    // top-right. The dry beach is below kShore, the sea above.
+    constexpr int32_t kShore = 11 * 256;
+    constexpr int32_t kFar = 32 * 256;     // where a new wave appears, past the corner
+    constexpr int32_t kRunUp = 7 * 256;    // how far up the sand a wave reaches
+    constexpr uint16_t kFadeStepMs = 30;
+
+    struct GlowingSurf final : core::Effect
+    {
+        PARAM(waves, "Волны", 1, 100, 50);
+        PARAM(sparkle, "Мерцание", 1, 100, 40);
+        PARAM(hue, "Оттенок", core::Hue{135});
+
+        void begin(core::Frame& f) override
+        {
+            for (auto& g : glow_) g = 0;
+            wave_.set(0);
+            untilRing_ = 20000;
+            (void)f;
+        }
+
+        // A glowing ring spreading from (x, y): a fish jumping. The «Камушек»
+        // button will call this at a random spot in the water.
+        void pebble(uint8_t x, uint8_t y)
+        {
+            ringX_ = x;
+            ringY_ = y;
+            ringR_ = 0;
+        }
+
+        // Stirs the plankton at (x, y), Q8: the «Рука» joystick will call this
+        // every frame while it is held, leaving a glowing wake.
+        void hand(core::Q8 x, core::Q8 y)
+        {
+            const int32_t px = core::q8Round(x), py = core::q8Round(y);
+            for (int32_t dy = -1; dy <= 1; ++dy)
+                for (int32_t dx = -1; dx <= 1; ++dx)
+                    ignite(px + dx, py + dy, uint8_t(dx == 0 && dy == 0 ? 230 : 150));
+        }
+
+        void render(core::Frame& f, uint16_t dtMs) override
+        {
+            // One wave per period; 14 s apart at 1, 4 s at 100.
+            const float period = core::sliderMapF(waves, 14.0f, 4.0f);
+            const uint16_t p = wave_.advance(dtMs, int32_t(1000.0f / period));
+            const int32_t front = waveFront(p);
+            const int32_t edge = waterEdge(p, front);
+            noise_ += uint32_t(dtMs) * 20;
+
+            fade(dtMs);
+            breakWave(p, front);
+            sparkles(dtMs);
+            ring(dtMs);
+            draw(f, edge, front, p);
+        }
+
+    private:
+        // Approach: the line rolls in from far out, slowing as it shoals, and
+        // runs up the sand. Then the backwash slides back to the waterline.
+        // Returns the front's shore coordinate, Q8.
+        static int32_t waveFront(uint16_t p)
+        {
+            constexpr uint16_t kIn = 42000; // ~64 % of the cycle rolling in
+            if (p < kIn)
+            {
+                // Ease out: fast far out, slow at the beach.
+                const uint32_t t = uint32_t(p) * 256 / kIn; // 0..255
+                const uint32_t e = 256 - (((256 - t) * (256 - t)) >> 8);
+                return kFar - int32_t(((kFar - kRunUp) * e) >> 8);
+            }
+            const uint32_t t = uint32_t(p - kIn) * 256 / (65536 - kIn);
+            const uint32_t e = (t * t) >> 8; // backwash starts slowly, then drains
+            return kRunUp + int32_t(((kShore + 256 - kRunUp) * e) >> 8);
+        }
+
+        // Where the water ends: the waterline, or further up while the wave
+        // has run up the beach.
+        static int32_t waterEdge(uint16_t p, int32_t front)
+        {
+            (void)p;
+            return front < kShore ? front : kShore;
+        }
+
+        // Shore coordinate of a pixel, with a gentle wobble along the beach
+        // so the shoreline is not a ruler-straight diagonal.
+        static int32_t shoreOf(uint8_t x, uint8_t y)
+        {
+            const int32_t along = int32_t(x) - int32_t(y);
+            return (int32_t(x) + y) * 256 + (int32_t(sin8(uint8_t(along * 9 + 40))) - 128) * 3;
+        }
+
+        void ignite(int32_t x, int32_t y, uint8_t v)
+        {
+            if (x < 0 || y < 0 || x >= kW || y >= kH) return;
+            uint8_t& g = glow_[(y * kW) + x];
+            if (v > g) g = v;
+        }
+
+        void fade(uint16_t dtMs)
+        {
+            fadeAcc_ += dtMs;
+            while (fadeAcc_ >= kFadeStepMs)
+            {
+                fadeAcc_ -= kFadeStepMs;
+                for (auto& g : glow_) g = uint8_t(g - (g >> 6) - (g > 0 && g < 64 ? 1 : 0));
+            }
+        }
+
+        // The plankton flash where the wave breaks: along the front, only in
+        // the breaking zone near the beach, patchy along the crest.
+        void breakWave(uint16_t p, int32_t front)
+        {
+            if (p >= 42000) return;
+            const int32_t zone = kShore + 7 * 256; // starts breaking here
+            if (front > zone) return;
+            // Weak as it starts to break, strongest on the sand.
+            const int32_t power = front < kShore ? 255 : 255 - ((front - kShore) * 150) / (zone - kShore);
+            const auto t = uint16_t(noise_ >> 4);
+            for (uint8_t y = 0; y < kH; ++y)
+                for (uint8_t x = 0; x < kW; ++x)
+                {
+                    const int32_t d = abs(shoreOf(x, y) - front);
+                    if (d >= 256) continue;
+                    const uint8_t patch = inoise8(uint16_t((int32_t(x) - y) * 60 + 3000), t);
+                    const int32_t v = (power * (256 - d) >> 8) * (100 + patch) / 355;
+                    ignite(x, y, uint8_t(v > 255 ? 255 : v));
+                }
+        }
+
+        void sparkles(uint16_t dtMs)
+        {
+            // 0 at 1 up to 20 a second at 100.
+            const uint32_t perSec = uint32_t(int(sparkle) - 1) * 20 * 256 / 99;
+            sparkAcc_ += perSec * dtMs;
+            while (sparkAcc_ >= 256000)
+            {
+                sparkAcc_ -= 256000;
+                const uint8_t x = random8(kW), y = random8(kH);
+                if (shoreOf(x, y) > kShore + 512) ignite(x, y, random8(90, 200));
+            }
+        }
+
+        void ring(uint16_t dtMs)
+        {
+            if (untilRing_ > dtMs) untilRing_ = uint16_t(untilRing_ - dtMs);
+            else
+            {
+                // Somewhere in open water.
+                uint8_t x = 0, y = 0;
+                do
+                {
+                    x = random8(4, kW);
+                    y = random8(4, kH);
+                } while (shoreOf(x, y) < kShore + 6 * 256);
+                pebble(x, y);
+                untilRing_ = uint16_t(30000 + random16(35000));
+            }
+            if (ringR_ < 0) return;
+            ringR_ += int16_t(dtMs * 3); // ~3 px/s, Q8
+            if (ringR_ > 6 * 256)
+            {
+                ringR_ = -1;
+                return;
+            }
+            const uint8_t v = uint8_t(220 - ringR_ / 8);
+            for (uint8_t y = 0; y < kH; ++y)
+                for (uint8_t x = 0; x < kW; ++x)
+                {
+                    const int32_t r = int32_t(core::hypot32((int32_t(x) - ringX_) * 256, (int32_t(y) - ringY_) * 256));
+                    const int32_t d = abs(r - ringR_);
+                    if (d < 200) ignite(x, y, uint8_t(v * (200 - d) / 200));
+                }
+        }
+
+        void draw(core::Frame& f, int32_t edge, int32_t front, uint16_t p) const
+        {
+            const CRGB glowColor = CHSV(uint8_t(hue), 220, 255);
+            for (uint8_t y = 0; y < kH; ++y)
+                for (uint8_t x = 0; x < kW; ++x)
+                {
+                    const int32_t s = shoreOf(x, y);
+                    CRGB c;
+                    if (s < edge - 128)
+                    {
+                        // Sand: wet below the run-up line is darker than dry.
+                        c = s > kRunUp - 256 ? CRGB(16, 10, 5) : CRGB(38, 24, 11);
+                    }
+                    else
+                    {
+                        // Black sea, a touch of navy further out; the edge of
+                        // the water is soft over half a pixel.
+                        const int32_t depth = s - kShore > 0 ? (s - kShore) >> 8 : 0;
+                        c = CRGB(0, 1, uint8_t(4 + (depth > 16 ? 8 : depth / 2)));
+                        if (s < edge + 128) c = blend(CRGB(16, 10, 5), c, uint8_t((s - edge + 128)));
+                        // The rolling crest catches a little starlight before it breaks.
+                        if (p < 42000)
+                        {
+                            const int32_t d = abs(s - front);
+                            if (d < 256) c += CRGB(uint8_t((256 - d) >> 5), uint8_t((256 - d) >> 5), uint8_t((256 - d) >> 4));
+                        }
+                    }
+                    const uint8_t g = glow_[(y * kW) + x];
+                    if (g > 0)
+                    {
+                        CRGB l = glowColor;
+                        l.nscale8_video(g);
+                        c += l;
+                    }
+                    f.at(x, y) = c;
+                }
+        }
+
+        uint8_t glow_[kW * kH] = {};
+        core::Phase wave_;
+        uint32_t noise_ = 0;
+        uint32_t sparkAcc_ = 0;
+        uint16_t fadeAcc_ = 0;
+        uint16_t untilRing_ = 0;
+        int16_t ringR_ = -1;
+        uint8_t ringX_ = 0, ringY_ = 0;
+    };
+}
+
+REGISTER_EFFECT(GlowingSurf, "Светящийся прибой", Nature)
