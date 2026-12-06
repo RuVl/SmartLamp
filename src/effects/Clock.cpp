@@ -9,6 +9,13 @@
 // Until the lamp knows the time (no WiFi yet, access-point mode) it shows
 // dashes breathing and, in the ring layout, a comet circling as if
 // searching; the first sync then morphs the dashes into the time.
+//
+// The lamp is a cylinder. The digits face the front. The seconds ring is the
+// matrix border: its top and bottom rows go round the lamp and its two sides
+// stand together at the back, so from the front it reads as a dial - twelve
+// at the top, six at the bottom - and the comet goes round behind for the
+// quarters in between. «Строка» needs all sixteen columns and its outer
+// digits meet at the back.
 
 #include <FastLED.h>
 
@@ -342,12 +349,14 @@ namespace
             }
         }
 
-        // Large layout: a dot glides along the gap between the rows once a minute.
+        // Large layout: a dot glides along the gap between the rows once
+        // round the lamp a minute - through the joint at :00, past the front
+        // at :30 - so it never jumps back.
         void drawSecondsDot(const core::Frame& f, const core::Clock& c)
         {
             if (!c.valid) return;
             const uint32_t ms = uint32_t(c.second) * 1000 + c.ms;
-            const Q8 x = Q8(ms * 15 * 256 / 60000);
+            const Q8 x = Q8(ms * f.width() * 256 / 60000) - core::q8(0.5);
             core::pointWu(f, x, core::q8(7.5), dim(ringPaint(uint8_t(c.second)), 150), core::Blend::Max);
         }
 
@@ -398,6 +407,9 @@ namespace
         // gap away from its 2-px units column, so two lit bits never merge
         // into one block. Unlit bits stay faintly visible so
         // the grid reads; bits ease on and off instead of blinking.
+        // Round the lamp the three 4-px groups and their gaps must add up to
+        // 16: one column between groups, two at the back where the seconds
+        // meet the hours, and the minutes centred on the front.
         void drawBinary(const core::Frame& f, const core::Clock& c, uint16_t dtMs)
         {
             const uint8_t v[6] = {uint8_t(c.hour / 10), uint8_t(c.hour % 10), uint8_t(c.minute / 10),
@@ -405,7 +417,7 @@ namespace
             const uint8_t step = uint8_t(dtMs > 127 ? 255 : dtMs * 2);   // ~130 ms on or off
             for (uint8_t col = 0; col < 6; ++col)
             {
-                const uint8_t x0 = uint8_t((col / 2) * 6 + (col % 2) * 2);
+                const uint8_t x0 = uint8_t(1 + (col / 2) * 5 + (col % 2) * 2);
                 const uint8_t wide = col % 2 == 0 ? 1 : 2;
                 for (uint8_t b = 0; b < 4; ++b)
                 {
