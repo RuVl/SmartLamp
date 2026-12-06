@@ -425,4 +425,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Aquarium, "Аквариум", Nature)
+REGISTER_EFFECT(Aquarium, "Аквариум", Water)

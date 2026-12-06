@@ -201,4 +201,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Ocean, "Океан", Nature)
+REGISTER_EFFECT(Ocean, "Океан", Water)

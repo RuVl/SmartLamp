@@ -368,4 +368,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(RainOnGlass, "Дождь на стекле", Nature)
+REGISTER_EFFECT(RainOnGlass, "Дождь на стекле", Water)

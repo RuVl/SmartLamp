@@ -405,4 +405,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Storm, "Гроза", Nature)
+REGISTER_EFFECT(Storm, "Гроза", Sky)

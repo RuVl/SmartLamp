@@ -449,4 +449,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(SnowGlobe, "Снежный шар", Simulation)
+REGISTER_EFFECT(SnowGlobe, "Снежный шар", Sky)

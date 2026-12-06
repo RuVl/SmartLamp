@@ -293,4 +293,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Ripples, "Круги на воде", Nature)
+REGISTER_EFFECT(Ripples, "Круги на воде", Water)

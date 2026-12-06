@@ -322,4 +322,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Jellyfish, "Медузы", Nature)
+REGISTER_EFFECT(Jellyfish, "Медузы", Water)

@@ -236,4 +236,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(GlowingSurf, "Светящийся прибой", Nature)
+REGISTER_EFFECT(GlowingSurf, "Светящийся прибой", Water)

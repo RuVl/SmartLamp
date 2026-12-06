@@ -224,4 +224,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Mountains, "Полёт над горами", Nature)
+REGISTER_EFFECT(Mountains, "Полёт над горами", Sky)
