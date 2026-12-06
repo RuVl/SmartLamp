@@ -10,9 +10,15 @@
 //
 // Without the clock, or with По часам off, it is always a quarter past nine
 // in the evening.
+//
+// The lamp is a cylinder, so the street goes all the way round: three blocks
+// with an alley after each, the last one at the joint, so the skyline closes
+// on itself. The car drives round the lamp and comes and goes with its
+// lights, since there is no edge for it to drive in from.
 
 #include <FastLED.h>
 
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Osc.h"
@@ -22,12 +28,13 @@ namespace
 {
     using core::Q8;
 
-    // Blocks: left column, width, top row, with a 1-px alley between them.
-    // Rows 1..top are the building, row 0 is the street. Functions, not
+    // Blocks: left column, width, top row, each followed by a 1-px alley -
+    // column 15 is the third, between the last block and the first round the
+    // lamp. Rows 1..top are the building, row 0 is the street. Functions, not
     // arrays: a const array would sit in DRAM.
     constexpr uint8_t kBlocks = 3;
-    constexpr uint8_t blockX(uint8_t b) { return b == 0 ? 0 : (b == 1 ? 5 : 12); }
-    constexpr uint8_t blockW(uint8_t b) { return b == 1 ? 6 : 4; }
+    constexpr uint8_t blockX(uint8_t b) { return b == 0 ? 0 : (b == 1 ? 5 : 11); }
+    constexpr uint8_t blockW(uint8_t b) { return b == 1 ? 5 : 4; }
     constexpr uint8_t blockTop(uint8_t b) { return b == 0 ? 9 : (b == 1 ? 13 : 10); }
     constexpr uint8_t kMaxWindows = 64;
     constexpr uint8_t kOverrides = 4;
@@ -190,9 +197,10 @@ namespace
             }
             windows_ = i;
 
-            // The antenna and its slow red light.
-            f.at(8, 14) = CRGB(10, 10, 14);
-            f.at(8, 15) = CRGB(core::osc8(blink_.get(), 4, 200), 0, 0);
+            // The antenna and its slow red light, on the middle of the tall
+            // block.
+            f.at(7, 14) = CRGB(10, 10, 14);
+            f.at(7, 15) = CRGB(core::osc8(blink_.get(), 4, 200), 0, 0);
         }
 
         CRGB window(uint8_t i, uint8_t lv, CRGB warm) const
@@ -217,6 +225,9 @@ namespace
         }
 
         // The street: dark asphalt, and now and then a car with headlights.
+        // On a cylinder it cannot drive in from off the edge: it turns into
+        // the street somewhere, lights coming up, drives one and a half times
+        // round the lamp and turns off again. core/Draw.h wraps x.
         void street(const core::Frame& f, uint16_t dtMs)
         {
             for (uint8_t x = 0; x < f.width(); ++x) f.at(x, 0) = CRGB(3, 3, 4);
@@ -227,27 +238,37 @@ namespace
                 {
                     carOn_ = true;
                     carDir_ = random8(2) ? 1 : -1;
-                    carX_ = carDir_ > 0 ? -core::q8(4) : core::q8(19);
+                    carX_ = Q8(random16(16 * 256));
+                    carGone_ = 0;
                 }
                 return;
             }
-            carX_ += Q8(carDir_ * int32_t(dtMs) * 6 * 256 / 1000);   // 6 px/s
-            if (carX_ < -core::q8(5) || carX_ > core::q8(20))
+            const Q8 step = Q8(int32_t(dtMs) * 6 * 256 / 1000); // 6 px/s
+            carX_ = core::wrapQ8(carX_ + carDir_ * step);
+            carGone_ += step;
+            if (carGone_ >= kCarTrip)
             {
                 carOn_ = false;
                 carWait_ = uint16_t(6000 + random16(9000));
                 return;
             }
+            // Lights come up over the first 1.5 s and go out over the last.
+            const Q8 left = kCarTrip - carGone_;
+            const Q8 near = carGone_ < left ? carGone_ : left;
+            const auto lights = uint8_t(near >= kCarFade ? 255 : (near * 255) / kCarFade);
             // Beam ahead, fading with distance.
             for (int8_t k = 1; k <= 4; ++k)
             {
                 const Q8 bx = carX_ + Q8(carDir_ * k * 256);
-                core::pointWu(f, bx, 0, CRGB(uint8_t(70 - k * 15), uint8_t(60 - k * 13), uint8_t(30 - k * 6)),
-                              core::Blend::Add);
+                CRGB beam(uint8_t(70 - k * 15), uint8_t(60 - k * 13), uint8_t(30 - k * 6));
+                core::pointWu(f, bx, 0, beam.nscale8_video(lights), core::Blend::Add);
             }
-            core::pointWu(f, carX_, 0, CRGB(255, 235, 180), core::Blend::Max);
-            core::pointWu(f, carX_ - Q8(carDir_ * 2 * 256), 0, CRGB(150, 0, 0), core::Blend::Max);
+            core::pointWu(f, carX_, 0, CRGB(255, 235, 180).nscale8_video(lights), core::Blend::Max);
+            core::pointWu(f, carX_ - Q8(carDir_ * 2 * 256), 0, CRGB(150, 0, 0).nscale8_video(lights), core::Blend::Max);
         }
+
+        static constexpr Q8 kCarTrip = core::q8(24); // 1.5 times round
+        static constexpr Q8 kCarFade = core::q8(9);  // 1.5 s at 6 px/s
 
         // Rain in front of everything, and the street wet with window light.
         void weather(const core::Frame& f, uint16_t dtMs)
@@ -276,6 +297,7 @@ namespace
         core::Phase blink_;
         uint32_t tvMs_ = 0;
         Q8 carX_ = 0;
+        Q8 carGone_ = 0;
         uint16_t carWait_ = 1500;
         uint16_t nextLife_ = 3000;
         int8_t carDir_ = 1;

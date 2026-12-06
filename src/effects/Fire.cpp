@@ -5,11 +5,14 @@
 // one below, so the noise survives as tall tongues at the bottom and only its
 // peaks reach the top. Noise is continuous in space and time, so neighbouring
 // columns belong to the same tongue and no slider position can make it blink.
+// The lamp is a cylinder, so the noise is sampled on a ring (core::CylNoise):
+// the flame burns all the way round with no joint and no "sides".
 // Idea: Fire2021 by Stefan Petrick (noise minus a height gradient). Own code.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Flash.h"
 #include "core/Registry.h"
@@ -17,6 +20,7 @@
 namespace
 {
     constexpr uint8_t kMaxSparks = 8;
+    constexpr int16_t kTrim = 24;
 
     // Flame colours, cold to hot: 5 stops at fixed heat values. Each is a
     // metal salt or a fuel the colour comes from, which is how people know
@@ -50,7 +54,7 @@ namespace
         {
             f.clear();
             for (uint8_t& h : heat_) h = 0;
-            z_ = uint32_t(random16()) << 8;
+            cu_ = uint32_t(random16()) << 8;
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
@@ -65,8 +69,16 @@ namespace
             // fixed rate and a late frame simply covers more ground. Positions
             // are in noise units x256 so a slow flame still moves every frame.
             rise_ += uint32_t(risePerMs_) * dtMs;
-            z_ += uint32_t(risePerMs_ / 3) * dtMs;
             drift_ += uint32_t(risePerMs_ / 2) * dtMs;
+            // On a ring there is no free noise axis left for time, so the
+            // ring's centre wanders through the noise plane instead. Any
+            // straight path would slide the tongues sideways on two sides of
+            // the lamp for ever; turning the heading slowly makes that slide a
+            // gentle wind that comes and goes.
+            const auto heading = uint16_t(drift_ >> 4);
+            const int32_t zStep = int32_t(risePerMs_ / 3) * dtMs;
+            cu_ += uint32_t((zStep * core::icos16(heading)) >> 15);
+            cv_ += uint32_t((zStep * core::isin16(heading)) >> 15);
 
             burn(f, dtMs);
             sparks(f, dtMs);
@@ -98,6 +110,8 @@ namespace
             // tongues because the noise is continuous.
             stepX_ = uint8_t(core::expMap(k, 1, 100, 90, 30)); // big slider = big tongues
             stepY_ = uint8_t(stepX_ / 3);                      // tongues taller than wide
+            ring_.setup(stepX_);
+            turnPerUnit_ = uint16_t((uint32_t(65536 / MATRIX_WIDTH) << 8) / stepX_);
             const float pxPerS = core::sliderMapF(s, 5.0f, 60.0f);
             risePerMs_ = uint32_t(pxPerS * float(stepY_) * 256.0f / 1000.0f + 0.5f);
             // Spark rise in Q8 pixels per ms, x256 for the vy share.
@@ -152,7 +166,8 @@ namespace
             const uint8_t w = f.width();
             const uint8_t h = f.height();
             const uint16_t rise = uint16_t(rise_ >> 8);
-            const uint16_t z = uint16_t(z_ >> 8);
+            const uint16_t cu = uint16_t(cu_ >> 8);
+            const uint16_t cv = uint16_t(cv_ >> 8);
 
             // Temporal low-pass on the heat map: the noise is already smooth, but
             // at a high speed one frame can still swap a dark and a bright cell,
@@ -163,11 +178,16 @@ namespace
 
             for (uint8_t y = 0; y < h; ++y)
             {
-                // The flame leans and sways as a whole: each row is shifted by a
-                // slow 1D noise, so a tongue bends instead of every column
-                // twitching on its own.
+                // The flame leans and sways as a whole: each row is turned
+                // round the ring by a slow 1D noise, so a tongue bends instead
+                // of every column twitching on its own. The sway is in noise
+                // units, as a sideways shift; one column is stepX_ of them and
+                // the whole ring 65536 of turn.
                 const int16_t sway =
                     int16_t((int16_t(inoise8(uint16_t(y * 40), uint16_t(drift_ >> 8))) - 128) * y / 8);
+                const auto turn = uint16_t((int32_t(sway) * turnPerUnit_) >> 8);
+                const int32_t ct = core::icos16(turn);
+                const int32_t st = core::isin16(turn);
                 // Heat this row loses. Growing faster than the height (y * (8 + y))
                 // keeps the body of the flame full and thins out only the tips;
                 // a straight ramp gives a flat-topped wall of fire.
@@ -177,18 +197,23 @@ namespace
 
                 for (uint8_t x = 0; x < w; ++x)
                 {
-                    const uint16_t nx = uint16_t(x * stepX_ + sway);
+                    // The column's point on the ring, turned by the sway.
+                    // inoise8 repeats every 65536 units, so the wandering
+                    // centre may wrap freely.
+                    const int32_t du = int32_t(ring_.u(x)) - 32768;
+                    const int32_t dv = int32_t(ring_.v(x)) - 32768;
+                    const auto nu = uint16_t(cu + ((du * ct - dv * st) >> 15));
+                    const auto nv = uint16_t(cv + ((du * st + dv * ct) >> 15));
                     const uint16_t ny = uint16_t(y * stepY_ - rise);
                     // inoise8 hugs the middle of its range; stretch it so a
                     // tongue is either clearly burning or clearly gone.
-                    int16_t n = int16_t(inoise8(nx, ny, z));
+                    int16_t n = int16_t(inoise8(nu, nv, ny));
                     n = int16_t(((n - 128) * 3) / 2 + 128);
 
-                    // A slight taper at the sides makes the flame a shape, not
-                    // a wall.
-                    const int16_t edge = int16_t((x < w / 2 ? (w / 2 - 1 - x) : (x - w / 2)) * 5);
-
-                    int16_t target = n + bed - lift - edge;
+                    // No taper towards the sides: a cylinder has none. The
+                    // constant takes back what the taper took away, so the
+                    // flame keeps the height it had on the flat panel.
+                    int16_t target = n + bed - lift - kTrim;
                     if (target < 0) target = 0;
                     if (target > 255) target = 255;
 
@@ -217,7 +242,7 @@ namespace
                     if (i >= want || random8() > uint8_t(dtMs / 2)) continue;
                     // Born at the tip of whatever tongue is under it, so a spark
                     // always comes out of the fire, never out of the dark.
-                    const uint8_t x = uint8_t(2 + random8(uint8_t(w - 4)));
+                    const uint8_t x = random8(w);
                     uint8_t y = uint8_t(h - 1);
                     while (y > 2 && heat_[uint16_t(y) * w + x] < 80) --y;
                     if (y < 4) continue; // no tongue here right now: try later
@@ -232,10 +257,11 @@ namespace
                 // Sideways along a slow noise curve per spark: a random step
                 // every frame would make it jitter instead of drift.
                 const int16_t wob = int16_t(inoise8(uint16_t(i * 97), uint16_t(s.y)) - 128);
-                s.x = int16_t(s.x + ((wob * int16_t(dtMs)) >> 7));
+                // Round the lamp, not off its side.
+                s.x = int16_t(core::wrapQ8(s.x + ((wob * int16_t(dtMs)) >> 7)));
                 const uint8_t decay = uint8_t(1 + (dtMs * 3 >> 4));
                 s.life = s.life > decay ? uint8_t(s.life - decay) : 0;
-                if (s.y >= int16_t(core::q8(h)) || s.x < 0 || s.x > int16_t(core::q8(w - 1))) s.life = 0;
+                if (s.y >= int16_t(core::q8(h))) s.life = 0;
                 if (s.life == 0) continue;
                 // Orange to yellow as it cools, never the near-white top of the
                 // palette. A Wu dot spreads one pixel of light over four, so the
@@ -259,10 +285,13 @@ namespace
         CRGBPalette16 pal_;
         Spark sparks_[kMaxSparks] = {};
         uint32_t rise_ = 0;
-        uint32_t z_ = 0;
+        core::CylNoise ring_;
+        uint32_t cu_ = 0;
+        uint32_t cv_ = 0;
         uint32_t drift_ = 0;
         uint32_t risePerMs_ = 0;
         uint16_t sparkRise_ = 0;
+        uint16_t turnPerUnit_ = 0; // ring turn per noise unit of sway, x256
         int16_t speedSeen_ = -1;
         int16_t coolingSeen_ = -1;
         int16_t scaleSeen_ = -1;

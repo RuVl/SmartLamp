@@ -1,9 +1,15 @@
 // Lava lamp: wax blobs warm up in the puddle at the bottom, swell, pinch off
 // and rise, cool at the top and sink back, merging and splitting on the way.
 // Both the wax and the liquid are the owner's colours.
+//
+// The lamp is a cylinder, and so is a lava lamp's glass: there are no side
+// walls. Blobs meander round through the joint, push each other and merge
+// across it (every x distance goes the short way round), and the puddle's
+// surface is noise on a ring.
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/Registry.h"
 
@@ -22,6 +28,16 @@ namespace
     // A wide soft rim: on 16x16 a hard-edged blob reads as a block of pixels.
     constexpr uint32_t kEdgeLo = kThreshold * 45 / 100;
     constexpr uint32_t kEdgeHi = kThreshold * 160 / 100;
+
+    // core::dxWrap for the blobs' float physics: -8..8 columns.
+    float dxRound(float dx)
+    {
+        if (!core::kWrapX) return dx;
+        constexpr float w = float(kW);
+        if (dx > w * 0.5f) dx -= w;
+        else if (dx < -w * 0.5f) dx += w;
+        return dx;
+    }
 
     struct Blob
     {
@@ -79,7 +95,7 @@ namespace
             for (uint8_t i = from; i < n_; ++i)
             {
                 Blob& b = blobs_[i];
-                b.x = 2.0f + float(random8(120)) * 0.1f;
+                b.x = float(random8(160)) * 0.1f;
                 b.y = float(random8(150)) * 0.1f;
                 // Clearly warm low down and clearly cool up high, already at
                 // its drift speed, so blobs pass each other from the first
@@ -127,7 +143,7 @@ namespace
                 for (uint8_t j = 0; j < n_; ++j)
                 {
                     if (j == i) continue;
-                    const float dx = b.x - blobs_[j].x;
+                    const float dx = dxRound(b.x - blobs_[j].x);
                     const float dy = b.y - blobs_[j].y;
                     const float near = (b.r + blobs_[j].r) * 0.9f;
                     if (dx * dx + dy * dy < near * near)
@@ -136,10 +152,9 @@ namespace
 
                 b.x += b.vx * dt;
                 b.y += b.vy * dt;
-                const float minX = b.r * 0.7f;
-                const float maxX = 15.0f - b.r * 0.7f;
-                if (b.x < minX) { b.x = minX; b.vx = 0; }
-                if (b.x > maxX) { b.x = maxX; b.vx = 0; }
+                // No glass walls on a cylinder: round through the joint.
+                if (b.x < 0) b.x += float(kW);
+                else if (b.x >= float(kW)) b.x -= float(kW);
                 // A blob sinks into the puddle and bumps against the cap.
                 const float minY = -b.r * 0.4f;
                 const float maxY = 15.5f - b.r * 0.3f;
@@ -172,11 +187,20 @@ namespace
             const auto t8 = uint16_t(clock_ / 33);
             for (uint8_t x = 0; x < kW; ++x)
             {
-                // The puddle's surface sways a little.
-                const uint16_t pool = uint16_t(330 + (inoise8(uint16_t(x * 40), t8) >> 1)); // rows x 256
+                // The puddle's surface sways a little. The noise is read on a
+                // ring, 40 units between columns as on the flat panel, so it
+                // closes at the joint; time is the third axis.
+                constexpr int32_t kRing = (int32_t(kW) * 40 * 10430) >> 16; // radius
+                const auto a = uint16_t(uint32_t(x) * 65536u / kW);
+                const auto u = uint16_t(32768 + ((kRing * core::icos16(a)) >> 15));
+                const auto v = uint16_t(32768 + ((kRing * core::isin16(a)) >> 15));
+                const uint16_t pool = uint16_t(330 + (inoise8(u, v, t8) >> 1)); // rows x 256
+                // A blob's distance across the lamp is the same in the whole
+                // column: worked out (the short way round) once per column.
+                int32_t dxs[kMaxBlobs];
+                for (uint8_t i = 0; i < n_; ++i) dxs[i] = core::dxWrapQ8(core::q8(int(x)) - cx[i]);
                 for (uint8_t y = 0; y < kH; ++y)
                 {
-                    const core::Q8 px = core::q8(int(x));
                     const core::Q8 py = core::q8(int(y));
                     // The puddle: past the threshold below its surface, fading
                     // out a row and a half above it, so a blob sitting on it
@@ -191,7 +215,7 @@ namespace
                     uint32_t warm = field * 255; // the puddle is as hot as it gets
                     for (uint8_t i = 0; i < n_; ++i)
                     {
-                        const int32_t dx = px - cx[i];
+                        const int32_t dx = dxs[i];
                         const int32_t dy = py - cy[i];
                         const uint32_t d2 = uint32_t((dx * dx + dy * dy) >> 8);
                         if (d2 >= r2[i]) continue;

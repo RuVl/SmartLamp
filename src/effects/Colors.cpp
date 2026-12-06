@@ -1,12 +1,19 @@
 // The whole matrix in one colour: slowly walking around the hue wheel,
 // standing still on a colour the owner picked, or a soft gradient between two
 // picked colours that slowly turns.
+//
+// The lamp is a cylinder: the gradient is a straight one through the tube,
+// not across a flat panel. Its across-the-lamp part follows the cosine of
+// the angle round the lamp, so when the axis lies sideways one colour faces
+// the front and the other the back, and in between the boundary is the
+// tilted ellipse a plane cuts through a tube - with no step at the joint.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -83,12 +90,17 @@ namespace
             const int32_t w = f.width() - 1;
             const int32_t h = f.height() - 1;
             const int32_t perHalfPx = 255 * 65536 / (2 * w); // no division per pixel
+            // Across the lamp, in the same half pixels as up it: -15 at the
+            // joint to +15 on the front, by the cosine of the angle round.
+            int32_t across[MATRIX_WIDTH];
+            for (uint8_t x = 0; x < MATRIX_WIDTH; ++x)
+                across[x] = -(w * core::icos16(uint16_t((2 * x + 1) * (65536 / (2 * MATRIX_WIDTH))))) >> 15;
             for (uint8_t y = 0; y < f.height(); ++y)
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
                     // Offset from the centre in half pixels, projected on the
                     // axis: -15..15 on 16x16 edge to edge, more in the corners.
-                    const int32_t p = ((2 * x - w) * c + (2 * y - h) * s) >> 15;
+                    const int32_t p = (across[x] * c + (2 * y - h) * s) >> 15;
                     int32_t t = 128 + ((p * perHalfPx) >> 16);
                     t = t < 0 ? 0 : (t > 255 ? 255 : t);
                     f.at(x, y) = blend(stops[t >> 4], stops[(t >> 4) + 1], uint8_t((t & 15) << 4));

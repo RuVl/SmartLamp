@@ -6,6 +6,12 @@
 // circle (cos a, sin a) rather than at the angle itself, so there is no seam
 // where the angle wraps from 255 to 0; the third noise axis carries the
 // outward motion. Idea: FireLamp EffectRadialFire. Own implementation.
+//
+// On the cylinder the flower stays on the front: centred on the height it
+// would turn into «Огонь» running up and down. The angle cannot wrap round
+// the lamp, so the noise left and right of the joint is unrelated; the
+// flame is faded out over the last two columns before it, and the back
+// stays dark even when "Высота" sends the tongues all the way round.
 
 #include <FastLED.h>
 
@@ -37,6 +43,10 @@ namespace
     // noise: there neighbouring pixels differ by a quarter turn, more than an
     // average of neighbours can follow.
     constexpr uint8_t kExactRadius = 40;
+
+    // Extra heat lost per half pixel of |x - 7.5| beyond 5.5 px: 0 on the
+    // front, 144 in the two columns at the joint.
+    constexpr uint8_t kBackFade = 36;
 
     struct BurningBush final : core::Effect
     {
@@ -90,9 +100,10 @@ namespace
                 {
                     if (core::polarRadius(x, y) < kExactRadius) continue;
                     const uint16_t i = uint16_t(y) * w + x;
-                    // Off the edge, the sample across reads as the one inside.
-                    const uint8_t l = nb[x > 0 ? i - 1 : i + 1];
-                    const uint8_t rr = nb[x + 1 < w ? i + 1 : i - 1];
+                    // Across the joint, x wraps; off the top or bottom, the
+                    // sample across reads as the one inside.
+                    const uint8_t l = nb[x > 0 ? i - 1 : i + w - 1];
+                    const uint8_t rr = nb[x + 1 < w ? i + 1 : i + 1 - w];
                     const uint8_t d = nb[y > 0 ? i - w : i + w];
                     const uint8_t u = nb[y + 1 < h ? i + w : i - w];
                     nb[i] = uint8_t((l + rr + d + u + 2) >> 2);
@@ -110,6 +121,9 @@ namespace
                     // that the tongues leave or return to.
                     int16_t target = int16_t(n - ((int16_t(r) * loss_) >> 4));
                     if (r < 40) target = int16_t(target + (40 - r) * 3);
+                    const int16_t ax2 = int16_t(2 * x + 1 - w); // 2 * (x - 7.5)
+                    const int16_t back = int16_t((ax2 < 0 ? -ax2 : ax2) - 11);
+                    if (back > 0) target = int16_t(target - back * kBackFade);
                     if (target < 0) target = 0;
                     if (target > 255) target = 255;
 

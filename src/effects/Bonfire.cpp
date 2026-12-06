@@ -7,10 +7,17 @@
 // The flame is the «Огонь» noise engine (rising 3D noise minus a height
 // gradient) narrowed to a tongue by a taper around a centre line that the
 // wind can bend. Own implementation.
+//
+// On the cylinder the bonfire stands on the front (x = 7.5): a campfire is an
+// object, not a pattern. The back is dark wall and the two logs' sawn ends,
+// which meet at the joint; distances from the flame go the short way round,
+// so a strong wind bends the flame round the lamp, not into a wall, and
+// embers drift through the joint.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
@@ -136,7 +143,7 @@ namespace
 
                 for (uint8_t x = 0; x < w; ++x)
                 {
-                    const int32_t dx = core::q8(x) - cx;
+                    const int32_t dx = core::dxWrapQ8(core::q8(x) - cx);
                     const int32_t adx = dx < 0 ? -dx : dx;
                     // Taper: heat lost per pixel off the centre line keeps the
                     // tongue about 7 px wide at the base and narrow at the top;
@@ -227,7 +234,7 @@ namespace
                 int16_t vx = int16_t(e.vx + ((turb * int16_t(dtMs)) >> 8) + ((lean_ * int16_t(dtMs)) >> 11));
                 vx = int16_t(vx - vx * int16_t(dtMs) / 128);
                 e.vx = int8_t(vx > 100 ? 100 : (vx < -100 ? -100 : vx));
-                e.x = int16_t(e.x + ((e.vx * int16_t(dtMs)) >> 4) / 4);
+                e.x = int16_t(core::wrapQ8(e.x + ((e.vx * int16_t(dtMs)) >> 4) / 4));
                 e.y = int16_t(e.y + ((e.vy * dtMs) >> 4) / 4);
                 // Heat lost per second is decay*2 + 60. Whole units this frame,
                 // and the fraction rounded up at random in proportion: the same
@@ -235,7 +242,7 @@ namespace
                 const uint32_t lossK = (uint32_t(e.decay) * 2 + 60) * dtMs; // thousandths
                 const auto loss = uint16_t(lossK / 1000 + (random16(1000) < lossK % 1000 ? 1 : 0));
                 e.heat = e.heat > loss ? uint8_t(e.heat - loss) : 0;
-                if (e.y >= int16_t(core::q8(h)) || e.x < -128 || e.x > int16_t(core::q8(w))) e.heat = 0;
+                if (e.y >= int16_t(core::q8(h))) e.heat = 0;
                 if (e.heat == 0) continue;
                 uint8_t bri = 255;
                 if ((e.decay & 1) != 0) bri = uint8_t(96 + scale8(cubicwave8(uint8_t(e.y >> 2)), 159));

@@ -1,6 +1,10 @@
 // Breath: a guided-breathing night light. A soft glow grows while you breathe
 // in, holds, shrinks while you breathe out; over a session it turns dimmer and
 // warmer and finally goes dark.
+//
+// On the cylinder the glow breathes on the front; at full lungs it reaches the
+// joint from both sides at the same height, and the shimmer noise is made
+// periodic round the lamp so the back has no seam either.
 #include <FastLED.h>
 
 #include "core/Polar.h"
@@ -119,8 +123,14 @@ namespace
                     if (hold && v > 0)
                     {
                         // 2D noise drifting sideways: a quarter of the cost
-                        // of 3D noise over 256 pixels.
-                        const int32_t n = int32_t(inoise8(uint16_t(x * 50 + shimmer_), uint16_t(y * 50))) - 128;
+                        // of 3D noise over 256 pixels. Two samples a lamp's
+                        // width apart, crossfaded along x, close it into a
+                        // ring: at x = 0 it is the first, a column past 15
+                        // it is the second, which is the first at x = 0 again.
+                        const auto ny = uint16_t(y * 50);
+                        const int32_t a = inoise8(uint16_t(x * 50 + shimmer_), ny);
+                        const int32_t b = inoise8(uint16_t((int16_t(x) - MATRIX_WIDTH) * 50 + shimmer_), ny);
+                        const int32_t n = (a * (MATRIX_WIDTH - x) + b * x) / MATRIX_WIDTH - 128;
                         v += (v * n) >> 9;
                     }
                     if (v < ambient) v = ambient;
