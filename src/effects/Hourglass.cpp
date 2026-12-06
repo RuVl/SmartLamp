@@ -19,6 +19,8 @@ namespace
     // inside, 0 is a cap. Both chambers narrow by one cell a row towards a
     // two-cell neck, so every grain can slide down to it, and the shape is the
     // same upside down, so turning the glass over is mirroring the grid.
+    // At most 4: the glass is inside columns 4..11 and its walls on 3 and 12,
+    // so the whole silhouette faces the front of the lamp.
     //
     // Arithmetic rather than a switch: GCC turns a dense switch of constants
     // into a lookup table, and on the ESP8266 that table sits in DRAM.
@@ -26,7 +28,7 @@ namespace
     {
         if (y < 1 || y > 14) return 0;
         const auto fromNeck = uint8_t(y <= 7 ? 7 - y : y - 8);
-        return uint8_t(fromNeck >= 5 ? 6 : fromNeck + 1);
+        return uint8_t(fromNeck >= 3 ? 4 : fromNeck + 1);
     }
 
     bool inside(int8_t x, int8_t y)
@@ -97,7 +99,9 @@ namespace
         }
 
     private:
-        static constexpr uint8_t kGrains = 40;
+        // Rows 9..13 of the top chamber exactly (4 + 6 + 8 + 8 + 8): a flat
+        // top with a row of air above it.
+        static constexpr uint8_t kGrains = 34;
 
         uint8_t& cell(int8_t x, int8_t y) { return grid_[(uint16_t(y) * kW) + uint8_t(x)]; }
 
