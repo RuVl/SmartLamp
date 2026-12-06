@@ -164,6 +164,7 @@ namespace app
 
         static constexpr uint16_t kPixelCount = MATRIX_WIDTH * MATRIX_HEIGHT;
         static constexpr uint16_t kFrameIntervalMs = 1000 / 60;
+        static constexpr uint16_t kMaxStepMs = 100;
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;

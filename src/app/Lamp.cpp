@@ -107,7 +107,12 @@ namespace app
         if (elapsed < kFrameIntervalMs) return;
         lastRenderMs_ = nowMs;
 
-        const uint16_t dtMs = uint16_t(elapsed > 1000 ? 1000 : elapsed);
+        // A stall (flash write, WiFi association) can hold the loop for
+        // hundreds of ms. Handing that to an effect as one step makes physics
+        // jump and particles tunnel; past 100 ms the animation simply pauses.
+        // Effects still survive 1000 ms steps - the smoke test feeds them -
+        // but they never get one here.
+        const uint16_t dtMs = uint16_t(elapsed > kMaxStepMs ? kMaxStepMs : elapsed);
         core::Frame frame = frameOf();
 
         syncRequests();
