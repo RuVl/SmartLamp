@@ -19,8 +19,9 @@ namespace
     // d = r, (1 - 1/2.25)^2 = 0.309. The short reach keeps blobs apart until
     // they nearly touch; a longer one fuses the whole lamp into one lump.
     constexpr uint32_t kThreshold = 20227;
-    constexpr uint32_t kEdgeLo = kThreshold * 70 / 100;
-    constexpr uint32_t kEdgeHi = kThreshold * 135 / 100;
+    // A wide soft rim: on 16x16 a hard-edged blob reads as a block of pixels.
+    constexpr uint32_t kEdgeLo = kThreshold * 45 / 100;
+    constexpr uint32_t kEdgeHi = kThreshold * 160 / 100;
 
     struct Blob
     {
@@ -40,7 +41,7 @@ namespace
         PARAM(liquid, "Жидкость", core::Color{0x300018});
         PARAM(speed, "Скорость", 1, 100, 30);
         PARAM(count, "Капли", 3, kMaxBlobs, 5);
-        PARAM(size, "Размер", core::Range{15, 32, 18, 26});
+        PARAM(size, "Размер", core::Range{12, 26, 15, 21});
 
         void begin(core::Frame& f) override
         {
@@ -68,10 +69,13 @@ namespace
         }
 
     private:
+        // Blobs already in the lamp stay where they are; only new ones
+        // appear, so changing the count does not reshuffle the picture.
         void spawn()
         {
+            const uint8_t from = n_;
             n_ = uint8_t(count);
-            for (uint8_t i = 0; i < n_; ++i)
+            for (uint8_t i = from; i < n_; ++i)
             {
                 Blob& b = blobs_[i];
                 b.x = 2.0f + float(random8(120)) * 0.1f;
@@ -120,7 +124,7 @@ namespace
                     const float dx = b.x - blobs_[j].x;
                     const float dy = b.y - blobs_[j].y;
                     const float near = (b.r + blobs_[j].r) * 0.9f;
-                    if (dx * dx + dy * dy < near * near && dx * dx < near * near)
+                    if (dx * dx + dy * dy < near * near)
                         b.vx += (dx >= 0 ? 0.8f : -0.8f) * dt;
                 }
 
@@ -204,11 +208,12 @@ namespace
 
             const uint8_t hot = uint8_t(warm / field);
             // Deeper inside a blob is brighter: it reads as a lump, not a cut-out.
-            const uint32_t depth = field >= kThreshold * 2 ? 255 : ((field - kThreshold / 2) * 255) / (kThreshold * 3 / 2);
+            constexpr uint32_t kCore = kThreshold * 2;
+            const uint32_t depth = field >= kCore ? 255 : ((field - kEdgeLo) * 255) / (kCore - kEdgeLo);
             CRGB w = waxC;
-            w.nscale8_video(uint8_t(110 + (depth * 145 >> 8)));
-            // Hot wax glows towards yellow-white.
-            w = blend(w, CRGB(255, 200, 120), uint8_t(hot / 6));
+            w.nscale8_video(uint8_t(60 + (depth * 195 >> 8)));
+            // Hot wax glows towards yellow-white; cold wax keeps its colour.
+            w = blend(w, CRGB(255, 200, 120), uint8_t(hot / 3));
             if (field >= kEdgeHi) return w;
             const auto a = uint8_t(((field - kEdgeLo) * 255) / (kEdgeHi - kEdgeLo));
             return blend(liq, w, ease8InOutQuad(a));
