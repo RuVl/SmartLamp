@@ -1,5 +1,5 @@
 // Octopus: a rainbow creature in the middle of the lamp, its tentacles
-// curling as it turns, and four more radial patterns built the same way - a
+// curling as it turns, and three more radial patterns built the same way - a
 // formula of angle and radius per pixel, both from the flash polar table.
 //
 // Idea: FireLamp EffectRadialNoise, WLED "Octopus". Own implementation.
@@ -18,14 +18,13 @@ namespace
         kFlower,
         kLotus,
         kWave,
-        kNuclear,
     };
 
     struct Octopus final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(legs, "Щупальца", 1, 8, 4);
-        PARAM(mode, "Узор", core::Select{FSTR("Осьминог;Цветок;Лотос;Волна;Ядерный шум"), 0});
+        PARAM(mode, "Узор", core::Select{FSTR("Осьминог;Цветок;Лотос;Волна"), 0});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -59,15 +58,19 @@ namespace
                             const uint8_t sway = sin8(uint8_t(t2 - r)) >> 2;
                             const uint8_t v = sin8(uint8_t(an + sway + t));
                             // Brighter towards the tips, like a lit corolla.
-                            px = CHSV(uint8_t(t - (r >> 1)), 230, scale8(v, uint8_t(96 + (r > 159 ? 159 : r))));
+                            px = CHSV(uint8_t(t - (r >> 1)), 230, scale8(v, uint8_t(140 + (r > 115 ? 115 : r))));
                             break;
                         }
                         case kLotus:
                         {
                             // Petals open outwards; the ripple across them
                             // turns with the angle.
-                            const uint8_t v = sin8(uint8_t(t - r + sin8(uint8_t(t + an)) / 3));
-                            px = CHSV(uint8_t(240 + (r >> 4)), 181, v);
+                            // Under one ring across the lamp the tips never
+                            // show: run r twice as fast, and fade from deep
+                            // pink at the heart to pale tips.
+                            const uint8_t v = sin8(uint8_t(t2 - r * 2 + sin8(uint8_t(t + an)) / 2));
+                            const uint8_t sat = r > 180 ? 120 : uint8_t(255 - r * 3 / 4);
+                            px = CHSV(uint8_t(240 + (r >> 4)), sat, v);
                             break;
                         }
                         case kWave:
@@ -78,7 +81,6 @@ namespace
                             px = CHSV(uint8_t(t + r), 255, sin8(uint8_t(r * 2 - t4 + lobes)));
                             break;
                         }
-                        case kNuclear: px = nuclear(an, r); break;
                         default:
                         {
                             // A tentacle is a band of the angle; the inner sine
@@ -92,28 +94,6 @@ namespace
         }
 
     private:
-        // Three noise fields flowing outwards along the rays, one per colour
-        // channel. Only their upper halves light, so the rays are thin and
-        // the gaps between them dark.
-        [[nodiscard]] CRGB nuclear(uint8_t an, uint8_t r) const
-        {
-            const auto t = uint8_t(t_ >> 8);
-            const auto flow = uint16_t(t_ >> 6);
-            // u spans two noise cells across each ray, v under one from the centre
-            // to the edge, so the blobs stretch into rays; any denser and neighbouring pixels decorrelate into
-            // static instead of rays.
-            const uint16_t u = uint16_t(sin8(uint8_t((t >> 1) + an))) * 2;
-            const auto v = uint16_t(r - flow);
-            uint8_t c[3];
-            for (uint8_t i = 0; i < 3; ++i)
-            {
-                const uint8_t nz = inoise8(uint16_t(u + i * 4000), uint16_t(v + i * 7000));
-                const int16_t lit = (int16_t(nz) - 136) * 4;
-                c[i] = uint8_t(lit < 0 ? 0 : (lit > 255 ? 255 : lit));
-            }
-            return CRGB(c[0], c[1], c[2]);
-        }
-
         uint32_t t_ = 0; // phase units x256
     };
 }
