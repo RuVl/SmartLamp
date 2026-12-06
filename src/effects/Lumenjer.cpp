@@ -41,7 +41,7 @@ namespace
     {
         PARAM(count, "Количество", 1, kMaxLights, 3);
         PARAM(speed, "Скорость", 1, 100, 50);
-        PARAM(tail, "Шлейф", 1, 100, 70);
+        PARAM(tail, "Шлейф", 1, 100, 85);
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 1});
 
         void begin(core::Frame& f) override
@@ -72,7 +72,10 @@ namespace
                 // Fade per glow step: the trail lasts ~1 s at 1, ~5 s at 60,
                 // 15 s at 100.
                 const float lifeMs = core::sliderMapF(tailSeen_, 1000.0f, 15000.0f);
-                const float k = 256.0f * (1.0f - expf(-4.6f * kGlowMs / lifeMs)); // to 1 % over a lifetime
+                // To 5 % over a lifetime: the trail holds its light longer
+                // and only its far end goes dim (to 1 % the lamp was mostly
+                // dark at the default).
+                const float k = 256.0f * (1.0f - expf(-3.0f * kGlowMs / lifeMs));
                 fade_ = uint8_t(k < 1.0f ? 1.0f : k);
             }
             const uint16_t dt = dtMs > 100 ? 100 : dtMs;
@@ -82,7 +85,9 @@ namespace
             {
                 glowMs_ = uint16_t(glowMs_ - kGlowMs);
                 f.fade(fade_);
-                core::blur2d(f, 8);
+                // A light blur: the trail glows, but stays a trail and not a
+                // dim haze.
+                core::blur2d(f, 5);
             }
 
             // All lights step together; progress is how far into the step they are.
