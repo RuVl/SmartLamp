@@ -23,7 +23,7 @@ namespace
     {
         kOne = 0,
         kThree,
-        kLine,  // a row of emitters across the middle
+        kLine,  // a row of burners low down, the smoke rising
         kCrown, // emitters along the top, the smoke pulled down: a crown fire
     };
 
@@ -54,10 +54,10 @@ namespace
     struct Comets final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 45);
-        PARAM(tail, "Хвост", 1, 100, 60);
+        PARAM(tail, "Хвост", 1, 100, 45);
         PARAM(mode, "Вариант", core::Select{FSTR("Комета;Три кометы;Огненная линия;Верховой огонь"), 0});
-        PARAM(hue, "Оттенок", core::Hue{0});
-        PARAM(rainbow, "Радуга", core::Switch{true});
+        PARAM(hue, "Оттенок", core::Hue{150});
+        PARAM(rainbow, "Радуга", core::Switch{false});
 
         void begin(core::Frame& f) override
         {
@@ -75,13 +75,19 @@ namespace
                 fresh_ = true;
             }
 
-            f.fade(core::dtFade(dtMs, m == kCrown ? uint8_t(fade_ + 6) : fade_));
-            // Burning embers cool as they sink: green leaves faster than red,
+            const bool fire = m == kCrown || m == kLine;
+            f.fade(core::dtFade(dtMs, fire ? uint8_t(fade_ + 6) : fade_));
+            // Burning smoke cools as it drifts: green leaves faster than red,
             // so yellow tongues go orange, then red, then out.
-            if (m == kCrown)
+            if (fire)
             {
                 const uint8_t keep = uint8_t(255 - core::dtFade(dtMs, 10));
-                for (uint16_t i = 0; i < f.count(); ++i) f[i].g = scale8(f[i].g, keep);
+                for (uint16_t i = 0; i < f.count(); ++i)
+                {
+                    // Blue goes first of all, or white-hot smoke cools to pink.
+                    f[i].g = scale8(f[i].g, keep);
+                    f[i].b = scale8(f[i].b, scale8(keep, keep));
+                }
             }
             smear(f, dtMs, m);
 
@@ -93,7 +99,7 @@ namespace
                 heads(f, dtMs, m == kOne ? 1 : kHeads, base);
                 break;
             case kLine:
-                line(f, dtMs, base);
+                line(f, dtMs);
                 break;
             default:
                 crown(f, dtMs);
@@ -109,35 +115,64 @@ namespace
             speedSeen_ = speed;
             tailSeen_ = tail;
             pace_ = core::sliderMapF(speedSeen_, 0.3f, 3.0f);
-            // Smear strength in Q8 px per 16 ms at full noise: faster comets
-            // blow their smoke harder, but never by more than half a pixel a
-            // frame, or the linear resampling turns the trail to mush.
-            smearQ8_ = int16_t(40.0f + 60.0f * (pace_ > 2.0f ? 2.0f : pace_));
+            // Smear strength in Q8 px per 16 ms at full noise (the shift is
+            // this x (noise - 128) / 64, so about twice it at the extremes):
+            // faster comets blow their smoke harder, but the linear
+            // resampling turns a trail to mush past ~0.5 px a frame.
+            smearQ8_ = int16_t(12.0f + 18.0f * (pace_ > 2.0f ? 2.0f : pace_));
+            // Noise clocks, units per ms in Q12: ~0.3 cells a second at pace 1.
+            rateT_ = uint32_t(0.33f * pace_ * 4096.0f + 0.5f);
+            rateU_ = uint32_t(0.26f * pace_ * 4096.0f + 0.5f);
             // "Хвост" is how far the smoke travels before it is gone.
-            const float k = core::sliderMapF(tailSeen_, 24.0f, 1.0f);
-            fade_ = uint8_t(k < 1.0f ? 1.0f : k);
+            const float k = core::sliderMapF(tailSeen_, 16.0f, 2.0f);
+            fade_ = uint8_t(k + 0.5f);
         }
 
         // Rows, then columns, each dragged by its own noise value.
         void smear(core::Frame& f, uint16_t dtMs, Mode m)
         {
-            // A 16-bit phase is a seamless noise coordinate (inoise8 repeats
-            // every 65536); ~1 lattice cell a second at the middle speed.
-            const uint16_t t = noiseT_.advance(dtMs, int32_t(5.0f * pace_ + 0.5f));
-            const uint16_t u = noiseU_.advance(dtMs, int32_t(4.0f * pace_ + 0.5f));
-            const int32_t amp = int32_t(smearQ8_) * dtMs; // / 16 below
+            // inoise8 repeats every 65536, so the 16-bit coordinate wraps
+            // seamlessly.
+            noiseT_ += rateT_ * dtMs;
+            noiseU_ += rateU_ * dtMs;
+            const auto t = uint16_t(noiseT_ >> 12);
+            const auto u = uint16_t(noiseU_ >> 12);
+            // The smear is per frame: a long frame must not throw the whole
+            // picture across the matrix.
+            const int32_t amp = int32_t(smearQ8_) * (dtMs > 33 ? 33 : dtMs); // / 16 below
+            // Neighbouring rows sample noise almost half a cell apart, so they
+            // shear against each other and the smoke curls instead of the
+            // whole trail sliding bodily.
             for (uint8_t y = 0; y < f.height(); ++y)
             {
-                const int32_t n = int32_t(inoise8(uint16_t(y * 45), t, 1000)) - 128;
-                smearLine(f.width(), core::Q8(n * amp / (16 * 64)), [&](uint8_t x) -> CRGB& { return f.at(x, y); });
+                const int32_t n = int32_t(inoise8(uint16_t(y * 110), t, 1000)) - 128;
+                smearLine(f.width(), whole(rowAcc_[y & 15], n * amp / (16 * 64)),
+                          [&](uint8_t x) -> CRGB& { return f.at(x, y); });
             }
             for (uint8_t x = 0; x < f.width(); ++x)
             {
-                int32_t n = int32_t(inoise8(uint16_t(x * 45), u, 9000)) - 128;
-                // The crown fire's smoke sinks from the top: bias the columns down.
-                if (m == kCrown) n = n / 2 - 45;
-                smearLine(f.height(), core::Q8(n * amp / (16 * 64)), [&](uint8_t y) -> CRGB& { return f.at(x, y); });
+                int32_t n = int32_t(inoise8(uint16_t(x * 110), u, 9000)) - 128;
+                // The crown fire's smoke sinks from the top; the fire line's
+                // rises from its row - both twice as hard as a comet's
+                // draught, or the flames never get away from their burners.
+                if (m == kCrown) n = n * 3 / 2 - 50;
+                if (m == kLine) n = n * 3 / 2 + 60;
+                smearLine(f.height(), whole(colAcc_[x & 15], n * amp / (16 * 64)),
+                          [&](uint8_t y) -> CRGB& { return f.at(x, y); });
             }
+        }
+
+        // Lines move by whole pixels only; the fraction waits in the line's
+        // accumulator. A fractional shift is a blend of two neighbours, and
+        // two of those a frame diffuse a one-pixel trail into darkness
+        // within half a second - whole-pixel moves keep the smoke crisp for
+        // as long as the fade lets it live.
+        static core::Q8 whole(int16_t& acc, int32_t d)
+        {
+            const int32_t sum = acc + d;
+            const int32_t px = core::q8Floor(sum);
+            acc = int16_t(sum - px * 256);
+            return core::Q8(px * 256);
         }
 
         // One or three heads on Lissajous paths of different speeds, so three
@@ -152,23 +187,27 @@ namespace
                 const uint16_t ay = ay_[i].advance(dtMs, int32_t(ry * pace_ / 2));
                 const core::Q8 x = core::oscQ8(uint16_t(ax + i * 21000), core::q8(1.5), core::q8(13.5));
                 const core::Q8 y = core::oscQ8(uint16_t(ay + i * 9000 + 16384), core::q8(1.5), core::q8(13.5));
-                const CRGB c = CHSV(uint8_t(base + i * 85), 230, 255);
+                // A small coloured head with a blue-white core: the smoke
+                // takes the colour, and a white blob would smear it grey.
+                const CRGB c = CHSV(uint8_t(base + i * 85), 255, 255);
                 if (!fresh_) core::lineWu(f, prevX_[i], prevY_[i], x, y, c, core::Blend::Max);
-                core::discWu(f, x, y, core::q8(0.9), c + CRGB(70, 70, 70), core::Blend::Max);
+                core::discWu(f, x, y, core::q8(0.6), c, core::Blend::Max);
+                core::pointWu(f, x, y, CRGB(150, 170, 220), core::Blend::Max);
                 prevX_[i] = x;
                 prevY_[i] = y;
             }
         }
 
-        // Every third pixel of the middle row breathes out colour.
-        void line(core::Frame& f, uint16_t dtMs, uint8_t base)
+        // Every third pixel of a low row is a flickering burner; its smoke
+        // rises and cools.
+        void line(core::Frame& f, uint16_t dtMs)
         {
-            const uint16_t t = pulse_.advance(dtMs, int32_t(600 * pace_));
-            const uint8_t y = uint8_t(f.height() / 2);
+            const uint16_t t = pulse_.advance(dtMs, int32_t(12.0f * pace_ + 0.5f));
+            const uint8_t y = uint8_t(f.height() / 4);
             for (uint8_t x = 1; x < f.width(); x = uint8_t(x + 3))
             {
-                const uint8_t v = qadd8(140, scale8(core::wave8(uint16_t(t + x * 6000)), 115));
-                core::plot(f, x, y, CHSV(uint8_t(base + x * 6), 240, v), core::Blend::Max);
+                const uint8_t heat = qadd8(120, scale8(inoise8(uint16_t(x * 60), t), 135));
+                core::plot(f, x, y, HeatColor(heat), core::Blend::Max);
             }
         }
 
@@ -184,8 +223,12 @@ namespace
             }
         }
 
-        core::Phase noiseT_;
-        core::Phase noiseU_;
+        int16_t rowAcc_[16] = {};
+        int16_t colAcc_[16] = {};
+        uint32_t noiseT_ = 0;
+        uint32_t noiseU_ = 0;
+        uint32_t rateT_ = 1;
+        uint32_t rateU_ = 1;
         core::Phase hueDrift_;
         core::Phase pulse_;
         core::Phase ax_[kHeads];
