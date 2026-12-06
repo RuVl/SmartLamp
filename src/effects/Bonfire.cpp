@@ -285,4 +285,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Bonfire, "Костёр", Nature)
+REGISTER_EFFECT(Bonfire, "Костёр", Flame)

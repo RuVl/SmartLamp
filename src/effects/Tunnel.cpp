@@ -161,4 +161,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Tunnel, "Тоннель", Patterns)
+REGISTER_EFFECT(Tunnel, "Тоннель", Geometry)

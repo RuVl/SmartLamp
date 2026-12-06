@@ -276,4 +276,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Aurora, "Северное сияние", Nature)
+REGISTER_EFFECT(Aurora, "Северное сияние", Sky)

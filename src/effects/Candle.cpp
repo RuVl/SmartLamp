@@ -325,4 +325,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(CandleFlame, "Свеча", Light)
+REGISTER_EFFECT(CandleFlame, "Свеча", Flame)

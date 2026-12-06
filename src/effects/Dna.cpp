@@ -112,4 +112,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Dna, "ДНК", Patterns)
+REGISTER_EFFECT(Dna, "ДНК", Geometry)

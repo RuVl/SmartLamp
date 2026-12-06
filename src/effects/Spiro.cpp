@@ -150,4 +150,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Spiro, "Спирограф", Patterns)
+REGISTER_EFFECT(Spiro, "Спирограф", Geometry)

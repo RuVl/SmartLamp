@@ -117,4 +117,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Twister, "Твистер", Patterns)
+REGISTER_EFFECT(Twister, "Твистер", Geometry)

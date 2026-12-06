@@ -224,4 +224,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Sparkler, "Бенгальский огонь", Particles)
+REGISTER_EFFECT(Sparkler, "Бенгальский огонь", Flame)

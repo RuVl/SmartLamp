@@ -98,4 +98,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Octopus, "Осьминог", Patterns)
+REGISTER_EFFECT(Octopus, "Осьминог", Geometry)

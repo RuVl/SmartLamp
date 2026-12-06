@@ -274,4 +274,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Fire, "Огонь", Nature)
+REGISTER_EFFECT(Fire, "Огонь", Flame)

@@ -243,4 +243,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Incense, "Благовония", Light)
+REGISTER_EFFECT(Incense, "Благовония", Flame)
