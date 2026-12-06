@@ -139,9 +139,10 @@ namespace
             {
                 speedSeen_ = sp;
                 scaleSeen_ = sv;
-                // z in 1/256 noise units per ms: 0.02..1.4 units, i.e. 0.3..22
-                // units (1/800..1/12 of a lattice cell) per 16 ms frame.
-                zRate_ = uint16_t(core::sliderMapF(sp, 5.0f, 360.0f) + 0.5f);
+                // z in 1/256 noise units per ms: 0.02..0.6 units, i.e. 0.3..9
+                // units (1/800..1/28 of a lattice cell) per 16 ms frame; faster
+                // than that the plasma no longer flows, it flickers.
+                zRate_ = uint16_t(core::sliderMapF(sp, 5.0f, 150.0f) + 0.5f);
                 // Noise units per pixel: 1 is one lattice cell across the
                 // lamp (a single slow blob), 100 eight cells (fine grain).
                 sc_ = core::sliderMap(sv, 16, 80);
