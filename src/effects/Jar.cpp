@@ -2,6 +2,11 @@
 // and rising bubbles. The lamp rocks gently like a ship's cabin and the
 // liquid sloshes - or tilt it yourself with the joystick. A rubber duck rides
 // the waves.
+//
+// The lamp is a glass tube, so the jar has no side walls: a tilted tube cuts
+// its liquid surface along a sine round the lamp, high on the side it leans
+// towards and low opposite. The liquid sloshes round, and the duck and the
+// bubbles go round with it.
 #include <FastLED.h>
 
 #include "core/Curve.h"
@@ -46,11 +51,21 @@ namespace
         {
             const float dt = float(dtMs) * 0.001f;
             steer(dtMs, dt);
+            // Where the tilted tube wants the surface in each column: the
+            // plane through the liquid, seen round the lamp, is a sine whose
+            // two components are the two tilt axes. Column 7.5 faces front.
+            float target[kCols];
+            const float lvl = float(int(level));
+            for (uint8_t i = 0; i < kCols; ++i)
+            {
+                const auto a = uint16_t((int32_t(i) * 2 - 15) * 2048);
+                target[i] = lvl + (tiltX_ * float(core::isin16(a)) + tiltY_ * float(core::icos16(a))) / 32767.0f;
+            }
             float left = dt > 0.25f ? 0.25f : dt; // a stall is not a kick
             while (left > 0.0f)
             {
                 const float h = left > 0.008f ? 0.008f : left;
-                slosh(h);
+                slosh(h, target);
                 left -= h;
             }
             ripple(dtMs);
@@ -60,29 +75,38 @@ namespace
         }
 
     private:
-        // The slope the surface wants, in rows per column: the joystick if it
-        // is off centre, else a slow irregular roll.
+        // How far the lamp leans, as the rise of the surface on the right
+        // side (x) and on the front (y), in rows: the joystick if it is off
+        // centre, else a slow irregular roll and pitch, like a ship's cabin.
         void steer(uint16_t dtMs, float dt)
         {
-            const int8_t jx = tilt.x();
-            float target;
-            if (jx > 10 || jx < -10) target = float(jx) * 0.006f;
+            const int8_t jx = tilt.x(), jy = tilt.y();
+            float tx, ty;
+            if (jx > 10 || jx < -10 || jy > 10 || jy < -10)
+            {
+                tx = float(jx) * 0.055f;
+                ty = float(jy) * 0.055f;
+            }
             else
             {
                 const uint16_t a = roll_.advance(dtMs, 260);
                 const uint16_t b = swell_.advance(dtMs, 67);
-                const float amp = float(int(rock)) * 0.008f; // up to 0.8 rows a column
-                target = amp * (0.8f * float(core::sinFull(a)) + 0.3f * float(core::sinFull(b))) / 32767.0f;
+                const uint16_t c = pitch_.advance(dtMs, 170);
+                const float amp = float(int(rock)) * 0.06f; // up to 6 rows
+                tx = amp * (0.8f * float(core::sinFull(a)) + 0.3f * float(core::sinFull(b))) / 32767.0f;
+                ty = amp * (0.5f * float(core::sinFull(c)) - 0.3f * float(core::sinFull(uint16_t(b + 20000)))) / 32767.0f;
             }
             // The lamp does not snap to a new angle.
-            const float k = dt * 3.0f;
-            slope_ += (target - slope_) * (k > 1.0f ? 1.0f : k);
+            float k = dt * 3.0f;
+            k = k > 1.0f ? 1.0f : k;
+            tiltX_ += (tx - tiltX_) * k;
+            tiltY_ += (ty - tiltY_) * k;
         }
 
         // Columns pulled towards the tilted surface and towards their
         // neighbours: the first makes the whole body slosh, the second makes
         // waves run along it.
-        void slosh(float dt)
+        void slosh(float dt, const float* target)
         {
             const float lvl = float(int(level));
             // Water sloshes on for seconds; honey creeps after the tilt and
@@ -91,10 +115,10 @@ namespace
             float acc[kCols];
             for (uint8_t i = 0; i < kCols; ++i)
             {
-                const float l = h_[i == 0 ? 0 : i - 1];
-                const float r = h_[i == kCols - 1 ? kCols - 1 : i + 1];
-                const float target = lvl + slope_ * (float(i) - 7.5f);
-                acc[i] = 70.0f * (l + r - 2.0f * h_[i]) + 14.0f * (target - h_[i]) - damp * v_[i];
+                // No walls: the column across the joint is a neighbour too.
+                const float l = h_[i == 0 ? kCols - 1 : i - 1];
+                const float r = h_[i == kCols - 1 ? 0 : i + 1];
+                acc[i] = 70.0f * (l + r - 2.0f * h_[i]) + 14.0f * (target[i] - h_[i]) - damp * v_[i];
             }
             float sum = 0.0f;
             for (uint8_t i = 0; i < kCols; ++i)
@@ -123,13 +147,20 @@ namespace
             v_[random8(kCols)] += (random8() & 1 ? k : -k);
         }
 
+        // Folds x round the lamp into 0..kCols.
+        static float wrap(float x)
+        {
+            while (x < 0.0f) x += float(kCols);
+            while (x >= float(kCols)) x -= float(kCols);
+            return x;
+        }
+
         [[nodiscard]] float surface(float x) const
         {
-            if (x <= 0.0f) return h_[0];
-            if (x >= kCols - 1) return h_[kCols - 1];
+            x = wrap(x);
             const auto i = uint8_t(x);
             const float t = x - float(i);
-            return h_[i] + (h_[i + 1] - h_[i]) * t;
+            return h_[i] + (h_[i + 1 < kCols ? i + 1 : 0] - h_[i]) * t;
         }
 
         // The duck slides down the local slope of the surface.
@@ -137,9 +168,7 @@ namespace
         {
             const float s = surface(duckX_ + 0.5f) - surface(duckX_ - 0.5f);
             duckV_ += (-s * 9.0f - duckV_ * 1.5f) * dt;
-            duckX_ += duckV_ * dt;
-            if (duckX_ < 1.5f) { duckX_ = 1.5f; duckV_ = -duckV_ * 0.3f; }
-            if (duckX_ > 13.5f) { duckX_ = 13.5f; duckV_ = -duckV_ * 0.3f; }
+            duckX_ = wrap(duckX_ + duckV_ * dt);
             // Face the way it drifts, with some hysteresis so it does not
             // flicker round at rest.
             if (duckV_ > 0.15f) facing_ = 1;
@@ -148,7 +177,7 @@ namespace
 
         void respawn(Bubble& b)
         {
-            b.x = 1.0f + float(random8(130)) * 0.1f;
+            b.x = float(random8(160)) * 0.1f;
             b.y = -float(random8(40)) * 0.1f; // a random wait before it appears
             b.speed = 1.5f + float(random8(20)) * 0.1f;
         }
@@ -156,7 +185,7 @@ namespace
         void rise(Bubble& b, float dt)
         {
             b.y += b.speed * dt;
-            b.x += (float(random8(3)) - 1.0f) * 0.6f * dt;
+            b.x = wrap(b.x + (float(random8(3)) - 1.0f) * 0.6f * dt);
             if (b.y > surface(b.x) - 0.6f) respawn(b);
         }
 
@@ -226,7 +255,9 @@ namespace
         Bubble bubbles_[kBubbles] = {};
         core::Phase roll_;
         core::Phase swell_;
-        float slope_ = 0.0f;
+        core::Phase pitch_;
+        float tiltX_ = 0.0f;
+        float tiltY_ = 0.0f;
         float duckX_ = 7.5f;
         float duckV_ = 0.0f;
         uint16_t rippleMs_ = 0;
