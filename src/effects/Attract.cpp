@@ -7,11 +7,17 @@
 // "Блуждать" lets the attractor drift; «Взрыв» throws everything out for
 // half a second and lets it fall back.
 //
+// The lamp is a tube: the attractor stays on the front, and the pull comes
+// the short way round it, so a body on a wide orbit swings round the back
+// of the lamp and comes back from the other side instead of vanishing into
+// the joint.
+//
 // After Aurora's PatternAttract (MIT) and "The Nature of Code", rewritten.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -25,6 +31,26 @@ namespace
     constexpr float kMinD2 = 2.25f;    // px^2: closest the force is computed for
     constexpr uint16_t kStepMs = 8;    // integration substep
     constexpr uint16_t kBoomMs = 500;
+
+    // TODO(helpers): core::wrapX/dxWrap for float coordinates.
+    constexpr float kRound = float(core::kCylWidth);
+
+    // x folded back round the lamp, 0..width.
+    inline float wrapF(float x)
+    {
+        if (!core::kWrapX) return x;
+        while (x < 0.0f) x += kRound;
+        while (x >= kRound) x -= kRound;
+        return x;
+    }
+
+    // Horizontal distance the short way round, -width/2..width/2.
+    inline float dxWrapF(float dx)
+    {
+        if (!core::kWrapX) return dx;
+        dx = wrapF(dx);
+        return dx > kRound / 2.0f ? dx - kRound : dx;
+    }
 
     struct Body
     {
@@ -121,7 +147,7 @@ namespace
             for (uint8_t i = 0; i < n; ++i)
             {
                 Body& b = bodies_[i];
-                if (b.x < -12.0f || b.x > 28.0f || b.y < -12.0f || b.y > 28.0f)
+                if (b.y < -12.0f || b.y > 28.0f)
                 {
                     // Escaped: a new body comes in on a fresh orbit.
                     launch(b, i);
@@ -130,8 +156,10 @@ namespace
                 const CRGB c = p(uint8_t(i * 256 / n + 16));
                 const core::Q8 x = core::Q8(b.x * 256.0f);
                 const core::Q8 y = core::Q8(b.y * 256.0f);
+                // The trail from where it was, the short way round the joint.
                 if (!fresh_)
-                    core::lineWu(f, core::Q8(px[i] * 256.0f), core::Q8(py[i] * 256.0f), x, y, c, core::Blend::Max);
+                    core::lineWu(f, core::Q8((b.x - dxWrapF(b.x - px[i])) * 256.0f), core::Q8(py[i] * 256.0f), x, y, c,
+                                 core::Blend::Max);
                 core::discWu(f, x, y, core::q8(0.7), c, core::Blend::Max);
             }
 
@@ -145,7 +173,7 @@ namespace
     private:
         void advance(Body& b, float g, float h) const
         {
-            const float dx = centreX_ - b.x;
+            const float dx = dxWrapF(centreX_ - b.x);
             const float dy = centreY_ - b.y;
             float d2 = dx * dx + dy * dy;
             if (d2 < kMinD2) d2 = kMinD2;
@@ -153,7 +181,7 @@ namespace
             const float inv = 1.0f / (d2 * sqrtf(sqrtf(d2)));
             b.vx += g * dx * inv * h;
             b.vy += g * dy * inv * h;
-            b.x += b.vx * h;
+            b.x = wrapF(b.x + b.vx * h);
             b.y += b.vy * h;
         }
 
