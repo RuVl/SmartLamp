@@ -33,6 +33,11 @@ namespace
         {{0, 0, 0}, {60, 0, 0}, {170, 10, 0}, {240, 70, 0}, {255, 160, 40}},        // Магма
     };
 
+    // Within this radius (2.5 px, the hot heart) every pixel samples the
+    // noise: there neighbouring pixels differ by a quarter turn, more than an
+    // average of neighbours can follow.
+    constexpr uint8_t kExactRadius = 40;
+
     struct BurningBush final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
@@ -66,21 +71,40 @@ namespace
             uint16_t k = uint16_t((uint32_t(150) * dtMs) >> 4);
             if (k > 255) k = 255;
 
-            for (uint8_t y = 0; y < f.height(); ++y)
-                for (uint8_t x = 0; x < f.width(); ++x)
+            // 3D noise is most of the effect's time. It is sampled on half
+            // the pixels, a checkerboard, and each pixel of the other colour
+            // takes the mean of its four sampled neighbours: tongues are a
+            // few pixels wide, so that loses little, at half the samples.
+            const NoiseAt noise{in, uint8_t(spin_ >> 5), ring_, step_, t, z};
+            const uint8_t w = f.width(), h = f.height();
+            uint8_t nb[MATRIX_WIDTH * MATRIX_HEIGHT];
+            for (uint8_t y = 0; y < h; ++y)
+                for (uint8_t x = 0; x < w; ++x)
+                {
+                    const uint8_t r = core::polarRadius(x, y);
+                    if (((x ^ y) & 1) == 0 || r < kExactRadius)
+                        nb[uint16_t(y) * w + x] = noise(core::polarAngle(x, y), r);
+                }
+            for (uint8_t y = 0; y < h; ++y)
+                for (uint8_t x = uint8_t((y & 1) ^ 1); x < w; x = uint8_t(x + 2))
+                {
+                    if (core::polarRadius(x, y) < kExactRadius) continue;
+                    const uint16_t i = uint16_t(y) * w + x;
+                    // Off the edge, the sample across reads as the one inside.
+                    const uint8_t l = nb[x > 0 ? i - 1 : i + 1];
+                    const uint8_t rr = nb[x + 1 < w ? i + 1 : i - 1];
+                    const uint8_t d = nb[y > 0 ? i - w : i + w];
+                    const uint8_t u = nb[y + 1 < h ? i + w : i - w];
+                    nb[i] = uint8_t((l + rr + d + u + 2) >> 2);
+                }
+
+            for (uint8_t y = 0; y < h; ++y)
+            {
+                for (uint8_t x = 0; x < w; ++x)
                 {
                     const uint8_t r = core::polarRadius(x, y); // 16 per px
-                    uint8_t a = core::polarAngle(x, y);
-                    // Inward, the angle twists with the radius and turns: the
-                    // tongues become spiral arms drawn into the heart.
-                    if (in) a = uint8_t(a + (r >> 2) + uint8_t(spin_ >> 5));
-                    // A point on a circle in the noise plane: continuous all
-                    // the way round, unlike the angle itself.
-                    const auto u = uint16_t((uint16_t(core::icos8(a)) * ring_) >> 8);
-                    const auto v = uint16_t((uint16_t(core::isin8(a)) * ring_) >> 8);
-                    const auto w = uint16_t(((uint16_t(r) * step_) >> 4) + t);
-                    int16_t n = int16_t(inoise8(uint16_t(u + z), uint16_t(v + 7000), w));
-                    n = int16_t(((n - 128) * 3) / 2 + 128);
+                    int16_t n = nb[uint16_t(y) * w + x];
+                    n = int16_t((((n - 128) * 3) >> 1) + 128);
 
                     // The source stays the centre in both modes: a hot heart
                     // that the tongues leave or return to.
@@ -91,11 +115,50 @@ namespace
 
                     uint8_t& cell = heat_[uint16_t(y) * f.width() + x];
                     cell = uint8_t(cell + ((int16_t(target) - cell) * int16_t(k) >> 8));
-                    f.at(x, y) = ColorFromPalette(pal_, cell, 255, LINEARBLEND_NOWRAP);
+                    f.at(x, y) = colour(cell);
                 }
+            }
         }
 
     private:
+        // The flame noise at a polar point.
+        struct NoiseAt
+        {
+            bool in;
+            uint8_t spin;
+            uint16_t ring;
+            uint8_t step;
+            uint16_t t, z;
+
+            uint8_t operator()(uint8_t a, uint8_t r) const
+            {
+                // Inward, the angle twists with the radius and turns: the
+                // tongues become spiral arms drawn into the heart.
+                if (in) a = uint8_t(a + (r >> 2) + spin);
+                // A point on a circle in the noise plane: continuous all
+                // the way round, unlike the angle itself.
+                const auto u = uint16_t((uint16_t(core::icos8(a)) * ring) >> 8);
+                const auto v = uint16_t((uint16_t(core::isin8(a)) * ring) >> 8);
+                const auto w = uint16_t(((uint16_t(r) * step) >> 4) + t);
+                return inoise8(uint16_t(u + z), uint16_t(v + 7000), w);
+            }
+        };
+
+        // ColorFromPalette(pal_, heat, 255, LINEARBLEND_NOWRAP), inline: the
+        // library call was a third of the frame.
+        CRGB colour(uint8_t heat) const
+        {
+            const uint8_t idx = scale8(heat, 239);
+            const uint8_t hi = idx >> 4;
+            const uint8_t f2 = uint8_t((idx & 15) << 4);
+            const CRGB& a = pal_[hi];
+            if (f2 == 0) return a;
+            const CRGB& b = pal_[hi + 1];
+            const uint8_t f1 = uint8_t(255 - f2);
+            return {uint8_t(scale8(a.r, f1) + scale8(b.r, f2)), uint8_t(scale8(a.g, f1) + scale8(b.g, f2)),
+                    uint8_t(scale8(a.b, f1) + scale8(b.b, f2))};
+        }
+
         void configure()
         {
             const int16_t s = speed;

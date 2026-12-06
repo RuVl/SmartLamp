@@ -106,15 +106,73 @@ namespace
             const uint8_t bri2 = core::osc8(b2_.advance(dt, 283), 40, 80);
             const uint8_t bri3 = core::osc8(b3_.advance(dt, 150), 10, 38);
 
-            f.fill(CRGB(2, 6, 10));
             // Row offsets differ per layer so the swell systems cross at
             // different angles instead of all running along the rows.
-            layer(f, kPacifica1, ci1_, scale1, bri1, off1, 3150, 97);
-            layer(f, kPacifica2, ci2_, scale2, bri2, off2, uint16_t(-1950), 61);
-            layer(f, kPacifica3, ci3_, 6 * 256, bri3, off3, 4500, 151);
+            Layer layers[3];
+            layers[0].init(kPacifica1, ci1_, scale1, bri1, off1, 3150, 97);
+            layers[1].init(kPacifica2, ci2_, scale2, bri2, off2, uint16_t(-1950), 61);
+            layers[2].init(kPacifica3, ci3_, 6 * 256, bri3, off3, 4500, 151);
 
-            whitecaps(f, dt);
-            deepen(f);
+            // Whitecaps: extra white where the layers line up brightly. The
+            // threshold ripples across the matrix so the foam breaks in
+            // patches, not everywhere at once.
+            const int foamOffset = -((int(foam) - 1) * 70) / 99; // 1 -> no caps, 100 -> frothy
+            const int base = core::osc8(t1_.advance(dt, 150), 55, 65) + foamOffset;
+            const uint8_t wave = core::saw8(t2_.advance(dt, 117));
+
+            uint8_t w = uint8_t(water);
+            if (w >= sizeof(kTints) / sizeof(kTints[0])) w = 0;
+            const auto* t = reinterpret_cast<const uint8_t*>(&kTints[w]);
+            const uint8_t sr = CORE_READ_BYTE(t + 0), sg = CORE_READ_BYTE(t + 1), sb = CORE_READ_BYTE(t + 2);
+            const CRGB floor(CORE_READ_BYTE(t + 3), CORE_READ_BYTE(t + 4), CORE_READ_BYTE(t + 5));
+
+            // One pass: the three layers, the caps and Pacifica's "deepen"
+            // per pixel, so each pixel is written once.
+            //
+            // A layer's step angle along a row is rowStart + 1000 * (x + 1).
+            // Its sine is sin(rowStart) cos(1000 (x + 1)) + cos(rowStart)
+            // sin(1000 (x + 1)): two sines per row and a column table shared
+            // by all layers, instead of a sine per pixel and layer.
+            Trig cols[kMaxW];
+            for (uint8_t x = 0; x < f.width() && x < kMaxW; ++x)
+            {
+                const auto b = uint16_t((x + 1) * 1000);
+                cols[x] = {core::isin16(b), core::icos16(b)};
+            }
+            for (uint8_t y = 0; y < f.height(); ++y)
+            {
+                for (Layer& l : layers) l.startRow(y);
+                for (uint8_t x = 0; x < f.width() && x < kMaxW; ++x)
+                {
+                    CRGB c(2, 6, 10);
+                    for (Layer& l : layers)
+                    {
+                        const CRGB a = l.next(cols[x]);
+                        c.r = qadd8(c.r, a.r);
+                        c.g = qadd8(c.g, a.g);
+                        c.b = qadd8(c.b, a.b);
+                    }
+                    const int light = c.getAverageLight();
+                    // The threshold is at least base: skip the sine where the
+                    // water is too dark for foam anyway, which is most of it.
+                    if (light > base)
+                    {
+                        const int threshold = base + scale8(core::isin8(uint8_t(wave + x * 7 + y * 13)), 20);
+                        if (light > threshold)
+                        {
+                            const auto o = uint8_t(light - threshold > 255 ? 255 : light - threshold);
+                            const uint8_t o2 = qadd8(o, o);
+                            c.r = qadd8(c.r, o);
+                            c.g = qadd8(c.g, o2);
+                            c.b = qadd8(c.b, qadd8(o2, o2));
+                        }
+                    }
+                    c.r = scale8(c.r, sr);
+                    c.g = scale8(c.g, sg);
+                    c.b = scale8(c.b, sb);
+                    f.at(x, y) = c | floor;
+                }
+            }
         }
 
     private:
@@ -124,73 +182,69 @@ namespace
             return uint16_t(lo + ((uint32_t(hi - lo) * core::wave16(phase)) >> 16));
         }
 
-        // Pacifica's pacifica_one_layer, a row at a time. The colour index
+        // Pacifica's pacifica_one_layer, a pixel at a time. The colour index
         // accumulates a sine-modulated step along the row - that running sum is
         // what bunches the bright index values into wave lines - and each row
         // starts a little further along, which tilts the lines.
-        static void layer(core::Frame& f, const TProgmemRGBPalette16& pal, uint16_t ciStart, uint16_t waveScale,
-                          uint8_t bri, uint16_t ioff, uint16_t rowCi, uint16_t rowAngle)
-        {
-            const uint16_t half = (waveScale / 2) + 20;
-            for (uint8_t y = 0; y < f.height(); ++y)
-            {
-                auto ci = uint16_t(ciStart + y * rowCi);
-                auto angle = uint16_t(ioff + y * rowAngle * 4);
-                for (uint8_t x = 0; x < f.width(); ++x)
-                {
-                    angle += 250 * 4;
-                    const auto s16 = uint16_t(core::isin16(angle) + 32768);
-                    ci += uint16_t(((scale16(s16, half) + half) * 3) >> 1);
-                    const auto idx = uint8_t(scale16(uint16_t(core::isin16(ci) + 32768), 240));
-                    // Saturating add per channel, inline: CRGB::operator+= is
-                    // an out-of-line call, and this runs 768 times a frame.
-                    const CRGB c = ColorFromPalette(pal, idx, bri, LINEARBLEND);
-                    CRGB& px = f.at(x, y);
-                    px.r = qadd8(px.r, c.r);
-                    px.g = qadd8(px.g, c.g);
-                    px.b = qadd8(px.b, c.b);
-                }
-            }
-        }
+        static constexpr uint8_t kMaxW = MATRIX_WIDTH;
 
-        // Extra white where the layers line up brightly. The threshold ripples
-        // across the matrix so the foam breaks in patches, not everywhere at once.
-        void whitecaps(core::Frame& f, uint16_t dt)
+        struct Trig
         {
-            const int foamOffset = -((int(foam) - 1) * 70) / 99; // 1 -> no caps, 100 -> frothy
-            const int base = core::osc8(t1_.advance(dt, 150), 55, 65) + foamOffset;
-            const uint8_t wave = core::saw8(t2_.advance(dt, 117));
-            for (uint8_t y = 0; y < f.height(); ++y)
-                for (uint8_t x = 0; x < f.width(); ++x)
-                {
-                    const int threshold = base + scale8(core::isin8(uint8_t(wave + x * 7 + y * 13)), 20);
-                    CRGB& c = f.at(x, y);
-                    const int l = c.getAverageLight();
-                    if (l > threshold)
-                    {
-                        const auto o = uint8_t(l - threshold > 255 ? 255 : l - threshold);
-                        const uint8_t o2 = qadd8(o, o);
-                        c += CRGB(o, o2, qadd8(o2, o2));
-                    }
-                }
-        }
+            int16_t sin, cos;
+        };
 
-        void deepen(core::Frame& f) const
+        struct Layer
         {
-            uint8_t w = uint8_t(water);
-            if (w >= sizeof(kTints) / sizeof(kTints[0])) w = 0;
-            const auto* t = reinterpret_cast<const uint8_t*>(&kTints[w]);
-            const uint8_t sr = CORE_READ_BYTE(t + 0), sg = CORE_READ_BYTE(t + 1), sb = CORE_READ_BYTE(t + 2);
-            const CRGB floor(CORE_READ_BYTE(t + 3), CORE_READ_BYTE(t + 4), CORE_READ_BYTE(t + 5));
-            for (uint16_t i = 0; i < f.count(); ++i)
+            // The palette with the layer's brightness already applied, so a
+            // pixel is one linear blend of two entries instead of
+            // ColorFromPalette's blend, brightness and flash reads.
+            CRGB pal[16];
+            uint16_t ciStart, ioff, rowCi, rowAngle, half;
+            uint16_t ci;
+            int16_t rowSin, rowCos;
+
+            void init(const TProgmemRGBPalette16& p, uint16_t ciStart_, uint16_t waveScale, uint8_t bri,
+                      uint16_t ioff_, uint16_t rowCi_, uint16_t rowAngle_)
             {
-                CRGB& c = f[i];
-                c.r = scale8(c.r, sr);
-                c.g = scale8(c.g, sg);
-                c.b = scale8(c.b, sb);
-                c |= floor;
+                // ColorFromPalette scales by brightness + 1 when it is not 255.
+                const uint16_t b = uint16_t(bri) + (bri != 255 ? 1 : 0);
+                for (uint8_t i = 0; i < 16; ++i)
+                {
+                    const CRGB e(FL_PGM_READ_DWORD_NEAR(&p[0] + i));
+                    pal[i] = CRGB(uint8_t((e.r * b) >> 8), uint8_t((e.g * b) >> 8), uint8_t((e.b * b) >> 8));
+                }
+                ciStart = ciStart_;
+                ioff = ioff_;
+                rowCi = rowCi_;
+                rowAngle = rowAngle_;
+                half = uint16_t((waveScale / 2) + 20);
             }
-        }
+
+            void startRow(uint8_t y)
+            {
+                ci = uint16_t(ciStart + y * rowCi);
+                const auto angle = uint16_t(ioff + y * rowAngle * 4);
+                rowSin = core::isin16(angle);
+                rowCos = core::icos16(angle);
+            }
+
+            CRGB next(const Trig& col)
+            {
+                const int32_t sine = (int32_t(rowSin) * col.cos + int32_t(rowCos) * col.sin) >> 15;
+                const auto s16 = uint16_t(sine + 32768);
+                ci += uint16_t(((scale16(s16, half) + half) * 3) >> 1);
+                // At most 239: hi stays below 15, so the blend never wraps
+                // to entry 0 the way a full-range palette index would.
+                const auto idx = uint8_t(scale16(uint16_t(core::isin16(ci) + 32768), 240));
+                const uint8_t hi = idx >> 4;
+                const uint8_t f2 = uint8_t((idx & 15) << 4);
+                const CRGB& e1 = pal[hi];
+                const CRGB& e2 = pal[hi + 1];
+                return {uint8_t(e1.r + (((int(e2.r) - e1.r) * f2 + 128) >> 8)),
+                        uint8_t(e1.g + (((int(e2.g) - e1.g) * f2 + 128) >> 8)),
+                        uint8_t(e1.b + (((int(e2.b) - e1.b) * f2 + 128) >> 8))};
+            }
+        };
 
         core::Phase sf1_, sf2_, m1_, m2_, m3_;
         core::Phase o1_, o2_, o3_, s1_, s2_;

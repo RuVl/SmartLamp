@@ -15,7 +15,6 @@
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
-#include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Polar.h"
 #include "core/Registry.h"
@@ -30,6 +29,69 @@ namespace
     constexpr core::Q8 kOuter = core::q8(7.0);
     // sin(pi * k / 6): the sideways bend is zero at the core and at the glass.
     const uint8_t kEnvelope[kPoints] CORE_PROGMEM = {0, 128, 222, 255, 222, 128, 0};
+
+    // Distance of point k from the centre, core to glass, evenly spaced.
+    struct Radii
+    {
+        int16_t r[kPoints];
+    };
+    constexpr Radii makeRadii()
+    {
+        Radii t{};
+        for (uint8_t k = 0; k < kPoints; ++k) t.r[k] = int16_t(kInner + ((kOuter - kInner) * k) / (kPoints - 1));
+        return t;
+    }
+    alignas(4) const Radii kRadii CORE_PROGMEM = makeRadii();
+
+    // FastLED's blur1d along one line given by its strip indices: a pixel
+    // keeps 255 - amount and seeps amount/2 into each neighbour, in place.
+    void blurLine(CRGB* px, const uint16_t* idx, uint8_t n, uint8_t keep, uint8_t seep)
+    {
+        uint8_t cr = 0, cg = 0, cb = 0; // what the previous pixel seeps on
+        for (uint8_t i = 0; i < n; ++i)
+        {
+            CRGB& p = px[idx[i]];
+            const uint8_t sr = scale8(p.r, seep), sg = scale8(p.g, seep), sb = scale8(p.b, seep);
+            if (i > 0)
+            {
+                CRGB& q = px[idx[i - 1]];
+                q.r = qadd8(q.r, sr);
+                q.g = qadd8(q.g, sg);
+                q.b = qadd8(q.b, sb);
+            }
+            p.r = qadd8(scale8(p.r, keep), cr);
+            p.g = qadd8(scale8(p.g, keep), cg);
+            p.b = qadd8(scale8(p.b, keep), cb);
+            cr = sr;
+            cg = sg;
+            cb = sb;
+        }
+    }
+
+    // core::blur2d, the same arithmetic, at a third of the cost: each line's
+    // strip indices are looked up once instead of three at() calls per pixel,
+    // and the colour maths is inline. It was 40 % of this effect's frame.
+    // TODO(helpers): core::blur2d could do the same for every effect.
+    void blurFrame(const core::Frame& f, fract8 amount)
+    {
+        constexpr uint8_t kLine = MATRIX_WIDTH > MATRIX_HEIGHT ? MATRIX_WIDTH : MATRIX_HEIGHT;
+        const uint8_t keep = uint8_t(255 - amount);
+        const uint8_t seep = uint8_t(amount >> 1);
+        const uint8_t w = f.width() < kLine ? f.width() : kLine;
+        const uint8_t h = f.height() < kLine ? f.height() : kLine;
+        CRGB* px = f.raw();
+        uint16_t idx[kLine];
+        for (uint8_t y = 0; y < h; ++y)
+        {
+            for (uint8_t x = 0; x < w; ++x) idx[x] = f.xy(x, y);
+            blurLine(px, idx, w, keep, seep);
+        }
+        for (uint8_t x = 0; x < w; ++x)
+        {
+            for (uint8_t y = 0; y < h; ++y) idx[y] = f.xy(x, y);
+            blurLine(px, idx, h, keep, seep);
+        }
+    }
 
     struct PlasmaBall final : core::Effect
     {
@@ -64,11 +126,16 @@ namespace
             // points. int16_t Q8 holds +-128 px, the globe is 16.
             int16_t pts[kMaxFilaments][kPoints][2];
             for (uint8_t i = 0; i < n; ++i) bend(i, pts[i]);
+            // Segment colours at full value. CHSV at value v is exactly these
+            // scaled by scale8_video(v, v), so each filament scales them
+            // instead of converting HSV per segment.
+            for (uint8_t k = 1; k < kPoints; ++k)
+                seg_[k] = CHSV(uint8_t(uint8_t(hue) + k * 4), uint8_t(240 - k * 15), 255);
 
             gas(f);
             // Glow: the filaments drawn dim, then smeared out into the gas.
             for (uint8_t i = 0; i < n; ++i) drawFilament(f, i, pts[i], 90, false);
-            core::blur2d(f, 90);
+            blurFrame(f, 90);
             // The filaments themselves, sharp, on top.
             for (uint8_t i = 0; i < n; ++i) drawFilament(f, i, pts[i], 255, true);
             core_(f, touching);
@@ -206,7 +273,7 @@ namespace
                     const int16_t dr = int16_t(r) - 120;
                     const int16_t adr = dr < 0 ? -dr : dr;
                     if (adr < 16) v = qadd8(v, uint8_t((16 - adr) * 2));
-                    f.at(x, y) = CRGB(tint).nscale8(v);
+                    f.at(x, y) = CRGB(scale8(tint.r, v), scale8(tint.g, v), scale8(tint.b, v));
                 }
         }
 
@@ -215,14 +282,27 @@ namespace
         {
             const Filament& fl = fil_[i];
             const auto t = uint16_t(wiggle_ >> 12);
-            const uint16_t perp = uint16_t(fl.theta + 16384);
+            // q8Sin/q8Cos of theta and of the perpendicular, which is the same
+            // pair swapped: one sine and one cosine per filament instead of
+            // four per point, and 32-bit products (the 64-bit ones are a
+            // library call on the LX106).
+            const int32_t sn = core::sinFull(fl.theta);
+            const int32_t cs = core::sinFull(uint16_t(fl.theta + 16384));
             for (uint8_t k = 0; k < kPoints; ++k)
             {
-                const core::Q8 r = kInner + ((kOuter - kInner) * k) / (kPoints - 1);
-                const int32_t wob = (int32_t(inoise8(uint16_t(fl.seed * 97 + k * 110), t, uint16_t(i * 1000))) - 128) * 2;
-                const core::Q8 off = core::Q8((wob * CORE_READ_BYTE(&kEnvelope[k]) * int32_t(amp_)) >> 15);
-                pt[k][0] = int16_t(kC + core::q8Cos(fl.theta, r) + core::q8Cos(perp, off));
-                pt[k][1] = int16_t(kC + core::q8Sin(fl.theta, r) + core::q8Sin(perp, off));
+                const int32_t r = int16_t(FL_PGM_READ_WORD_NEAR(&kRadii.r[k]));
+                const uint8_t env = CORE_READ_BYTE(&kEnvelope[k]);
+                // Zero at the core and at the glass: no noise needed there.
+                int32_t off = 0;
+                if (env != 0)
+                {
+                    const int32_t wob = (int32_t(inoise8(uint16_t(fl.seed * 97 + k * 110), t, uint16_t(i * 1000))) - 128) * 2;
+                    off = (wob * env * int32_t(amp_)) >> 15;
+                }
+                // The perpendicular is theta + 90 degrees: its cosine is
+                // -sin(theta) and its sine cos(theta).
+                pt[k][0] = int16_t(kC + ((r * cs) >> 15) + ((off * -sn) >> 15));
+                pt[k][1] = int16_t(kC + ((r * sn) >> 15) + ((off * cs) >> 15));
             }
         }
 
@@ -233,6 +313,7 @@ namespace
             // Smooth flicker, 70..100 %: random per frame would strobe.
             const uint8_t flick = uint8_t(180 + scale8(inoise8(uint16_t(i * 211), uint16_t(flicker_ >> 4)), 75));
             const uint8_t bri = scale8(scale8(flick, fl.bri), level);
+            const uint8_t v = bri == 255 ? 255 : scale8_video(bri, bri);
 
             core::Q8 px = 0;
             core::Q8 py = 0;
@@ -243,7 +324,8 @@ namespace
                 if (k > 0)
                 {
                     // Violet at the core turning pink-white towards the glass.
-                    const CRGB c = CHSV(uint8_t(h + k * 4), uint8_t(240 - k * 15), bri);
+                    const CRGB& full = seg_[k];
+                    const CRGB c(scale8(full.r, v), scale8(full.g, v), scale8(full.b, v));
                     core::lineWu(f, px, py, x, y, c, core::Blend::Add);
                 }
                 px = x;
@@ -273,6 +355,7 @@ namespace
         }
 
         Filament fil_[kMaxFilaments] = {};
+        CRGB seg_[kPoints]; // segment colours at full value, this frame
         uint32_t wiggle_ = 0;
         uint32_t flicker_ = 0;
         uint32_t touchClock_ = 0;

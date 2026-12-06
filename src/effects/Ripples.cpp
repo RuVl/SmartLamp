@@ -95,17 +95,34 @@ namespace
         {70, 80, 100}, {150, 150, 140}, {110, 100, 60}, {150, 105, 85},
     };
 
-    CRGB pebbleAt(uint8_t x, uint8_t y)
+    // The floor seen through the water: tinted towards it (blend with
+    // (20,60,70) at 90/255), then dimmed per channel by a metre of it, then a
+    // faint blue added. All of that is linear in the floor colour, so it
+    // folds into one scale and one offset per channel: a floor colour c shows
+    // as scale8(c, kSeen) + kSeenFloor.
+    constexpr uint8_t kSeenR = 150 * 165 / 256, kSeenG = 200 * 165 / 256, kSeenB = 210 * 165 / 256;
+    constexpr uint8_t kSeenFloorR = 20 * 90 / 256 * 150 / 256;
+    constexpr uint8_t kSeenFloorG = 60 * 90 / 256 * 200 / 256 + 6;
+    constexpr uint8_t kSeenFloorB = 70 * 90 / 256 * 210 / 256 + 14;
+
+    CRGB seenThroughWater(CRGB c)
     {
-        const uint8_t v = CORE_READ_BYTE(&kPebbles.cell[(uint16_t(y & (kH - 1)) * kW) + (x & (kW - 1))]);
-        const uint8_t id = v >> 4;
+        return {uint8_t(scale8(c.r, kSeenR) + kSeenFloorR), uint8_t(scale8(c.g, kSeenG) + kSeenFloorG),
+                uint8_t(scale8(c.b, kSeenB) + kSeenFloorB)};
+    }
+
+    // Shade of a pebble-map pixel: dark in the gaps between pebbles, rounded
+    // tops in the middle - low contrast, so the rings and not the gravel are
+    // the subject.
+    uint8_t pebbleShade(uint8_t v)
+    {
         const uint8_t edge = v & 15;
-        const uint8_t* s = kStones[id];
-        CRGB c(CORE_READ_BYTE(s), CORE_READ_BYTE(s + 1), CORE_READ_BYTE(s + 2));
-        // Gaps between pebbles, rounded tops in the middle - low contrast,
-        // so the rings and not the gravel are the subject.
-        c.nscale8_video(uint8_t(edge < 3 ? 60 : 170 + edge * 4));
-        return c;
+        return uint8_t(edge < 3 ? 60 : 170 + edge * 4);
+    }
+
+    uint8_t pebbleCell(uint8_t x, uint8_t y)
+    {
+        return CORE_READ_BYTE(&kPebbles.cell[(uint16_t(y & (kH - 1)) * kW) + (x & (kW - 1))]);
     }
 
     struct Ripples final : core::Effect
@@ -210,24 +227,26 @@ namespace
             }
         }
 
-        // Height between the last two steps, so motion is smooth at 60 fps
-        // although the water steps at 12.5 Hz.
-        [[nodiscard]] int h(uint8_t x, uint8_t y, uint8_t frac) const
-        {
-            if (x >= kW) x = kW - 1;
-            if (y >= kH) y = kH - 1;
-            const uint16_t i = uint16_t(y * kW + x);
-            return prev_[i] + (((cur_[i] - prev_[i]) * frac) >> 8);
-        }
-
         void draw(core::Frame& f, uint8_t frac) const
         {
+            // Height between the last two steps, so motion is smooth at 60 fps
+            // although the water steps at 12.5 Hz. Once per cell, not four
+            // times per pixel; the blend of two int8 stays in int8.
+            int8_t hb[kCells];
+            for (uint16_t i = 0; i < kCells; ++i)
+                hb[i] = int8_t(prev_[i] + (((cur_[i] - prev_[i]) * frac) >> 8));
+
             const auto kind = uint8_t(floor);
             for (uint8_t y = 0; y < kH; ++y)
+            {
+                const int8_t* row = hb + uint16_t(y) * kW;
+                // Edges reflect: a cell off the matrix reads as the edge cell.
+                const int8_t* up = y + 1 < kH ? row + kW : row;
+                const int8_t* down = y > 0 ? row - kW : row;
                 for (uint8_t x = 0; x < kW; ++x)
                 {
-                    const int gx = h(x + 1, y, frac) - h(x > 0 ? x - 1 : 0, y, frac);
-                    const int gy = h(x, y + 1, frac) - h(x, y > 0 ? y - 1 : 0, frac);
+                    const int gx = row[x + 1 < kW ? x + 1 : x] - row[x > 0 ? x - 1 : 0];
+                    const int gy = up[x] - down[x];
                     // Refraction: the floor seen through a tilted surface is
                     // displaced along the slope, gradient / 21 pixels.
                     const int32_t sx = int32_t(x) * 256 + gx * 12;
@@ -247,21 +266,32 @@ namespace
                     }
                     f.at(x, y) = c;
                 }
+            }
         }
 
         static CRGB floorAt(uint8_t kind, int32_t sx, int32_t sy, int slope)
         {
-            CRGB c;
             if (kind == 0)
             {
-                // Bilinear between the four nearest pebble-map pixels.
+                // The shade is bilinear between the four nearest pebble-map
+                // pixels, so refraction slides the floor smoothly; the colour
+                // is the nearest pixel's pebble. Neighbouring pebbles only
+                // meet across a dark gap, where a hard colour change does not
+                // show, and one scalar blend is a third of three colour ones.
                 const auto x0 = uint8_t(sx >> 8), y0 = uint8_t(sy >> 8);
                 const auto fx = uint8_t(sx), fy = uint8_t(sy);
-                const CRGB a = blend(pebbleAt(x0, y0), pebbleAt(x0 + 1, y0), fx);
-                const CRGB b = blend(pebbleAt(x0, y0 + 1), pebbleAt(x0 + 1, y0 + 1), fx);
-                c = blend(a, b, fy);
+                const uint8_t v00 = pebbleCell(x0, y0), v10 = pebbleCell(x0 + 1, y0);
+                const uint8_t v01 = pebbleCell(x0, y0 + 1), v11 = pebbleCell(x0 + 1, y0 + 1);
+                const uint8_t a = lerp8by8(pebbleShade(v00), pebbleShade(v10), fx);
+                const uint8_t b = lerp8by8(pebbleShade(v01), pebbleShade(v11), fx);
+                const uint8_t shade = lerp8by8(a, b, fy);
+                const uint8_t near = fy < 128 ? (fx < 128 ? v00 : v10) : (fx < 128 ? v01 : v11);
+                const uint8_t* s = kStones[near >> 4];
+                CRGB c(CORE_READ_BYTE(s), CORE_READ_BYTE(s + 1), CORE_READ_BYTE(s + 2));
+                c.nscale8_video(shade);
+                return seenThroughWater(c);
             }
-            else if (kind == 1)
+            if (kind == 1)
             {
                 // 4-px tiles, teal and sand in a checker, with soft grout.
                 const int32_t u = sx & 1023, v = sy & 1023;
@@ -269,23 +299,15 @@ namespace
                 const int32_t dv = v < 512 ? v : 1024 - v;
                 const int32_t d = du < dv ? du : dv;
                 const bool teal = (((sx >> 10) + (sy >> 10)) & 1) != 0;
-                c = teal ? CRGB(30, 130, 135) : CRGB(175, 155, 115);
-                if (d < 80) c = blend(CRGB(35, 35, 30), c, uint8_t(d * 255 / 80));
+                CRGB c = teal ? CRGB(30, 130, 135) : CRGB(175, 155, 115);
+                // d * 255 / 80, as a multiply: 255 / 80 = 816 / 256 exactly.
+                if (d < 80) c = blend(CRGB(35, 35, 30), c, uint8_t((d * 816) >> 8));
+                return seenThroughWater(c);
             }
-            else
-            {
-                // No floor: deep water, lighter where the surface tilts up.
-                const int l = 60 + slope;
-                const auto v = uint8_t(l < 10 ? 10 : (l > 160 ? 160 : l));
-                return CRGB(0, scale8(v, 110), v);
-            }
-            // Tinted towards the water, then seen through a metre of it.
-            c = blend(c, CRGB(20, 60, 70), 90);
-            c.r = scale8(c.r, 150);
-            c.g = scale8(c.g, 200);
-            c.b = scale8(c.b, 210);
-            c += CRGB(0, 6, 14);
-            return c;
+            // No floor: deep water, lighter where the surface tilts up.
+            const int l = 60 + slope;
+            const auto v = uint8_t(l < 10 ? 10 : (l > 160 ? 160 : l));
+            return {0, scale8(v, 110), v};
         }
 
         int8_t cur_[kCells] = {};
