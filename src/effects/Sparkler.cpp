@@ -5,10 +5,15 @@
 //
 // Idea: FireLamp's EffectBengalL, Stepko's sparkler, SottNick's Фея. Own
 // implementation.
+//
+// The lamp is a cylinder: when it roams, the sparkler circles round the lamp
+// with a wobble rather than bouncing between two sides that do not exist,
+// and its sparks fly through the joint (core/Draw.h wraps x).
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Flash.h"
 #include "core/FrameOps.h"
@@ -70,8 +75,9 @@ namespace
             const bool fairy = uint8_t(mode) == 1;
 
             place(dtMs, dt, fairy);
-            // The emitter's own velocity, for the fairy's dust.
-            const int32_t evx = dt != 0 ? (int32_t(emitX) - prevX_) * 1000 / dt : 0;
+            // The emitter's own velocity, for the fairy's dust; the short way
+            // round, or crossing the joint would read as a leap.
+            const int32_t evx = dt != 0 ? core::dxWrapQ8(int32_t(emitX) - prevX_) * 1000 / dt : 0;
             const int32_t evy = dt != 0 ? (int32_t(emitY) - prevY_) * 1000 / dt : 0;
 
             f.fade(core::dtFade(dtMs, fairy ? 22 : 48));
@@ -133,12 +139,15 @@ namespace
         }
 
     private:
-        // The stick while it is deflected; otherwise a slow Lissajous wander,
-        // or a gentle hover when "Движение" is off. The sparkler eases to the
-        // target, so letting go of the stick is a glide, not a jump.
+        // The stick while it is deflected; otherwise a slow orbit round the
+        // lamp with a Lissajous wobble, or a gentle hover on the front when
+        // "Движение" is off. The sparkler eases to the target the short way
+        // round, so letting go of the stick is a glide, not a jump.
         void place(uint16_t dtMs, uint16_t dt, bool fairy)
         {
             const bool roam = move.on();
+            // Once round in ~14 s (~11 s for the fairy).
+            const uint16_t around = orbit_.advance(roam ? dt : 0, fairy ? 90 : 70);
             const uint16_t ax = pathX_.advance(dt, fairy ? 170 : 110);
             const uint16_t ay = pathY_.advance(dt, fairy ? 240 : 160);
             int32_t tx, ty;
@@ -151,13 +160,13 @@ namespace
             }
             else
             {
-                const core::Q8 spanX = roam ? core::q8(4.5) : core::q8(0.4);
+                const core::Q8 spanX = roam ? core::q8(2.0) : core::q8(0.4);
                 const core::Q8 spanY = roam ? core::q8(3.5) : core::q8(0.4);
-                tx = core::q8(7.5) + core::q8Sin(ax, spanX);
+                tx = core::q8(7.5) + (roam ? int32_t(around) * MATRIX_WIDTH / 256 : 0) + core::q8Sin(ax, spanX);
                 ty = core::q8(8.5) + core::q8Sin(ay, spanY);
             }
             const int32_t k = dtMs >= 80 ? 256 : int32_t(dtMs) * 256 / 80;
-            emitX = int16_t(emitX + (tx - emitX) * k / 256);
+            emitX = int16_t(core::wrapQ8(emitX + core::dxWrapQ8(tx - emitX) * k / 256));
             emitY = int16_t(emitY + (ty - emitY) * k / 256);
         }
 
@@ -215,6 +224,7 @@ namespace
         int16_t emitX = int16_t(7.5 * 256); // Q8 px
         int16_t emitY = int16_t(8 * 256);
         Spark sparks_[kSparks] = {};
+        core::Phase orbit_;
         core::Phase pathX_;
         core::Phase pathY_;
         int16_t prevX_ = 0;
