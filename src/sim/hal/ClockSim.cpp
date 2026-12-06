@@ -19,6 +19,8 @@ namespace hal
 
             void setUtcOffset(int16_t) override {}
 
+            void resync() override {}
+
             void now(core::Clock& out) override
             {
                 timeval tv{};

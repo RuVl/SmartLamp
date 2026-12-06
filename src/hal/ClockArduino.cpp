@@ -35,6 +35,14 @@ namespace hal
                 sntp_init();
             }
 
+            void resync() override
+            {
+                // The server name survives a stop; init sends the first
+                // request at once instead of after the backed-off retry.
+                sntp_stop();
+                sntp_init();
+            }
+
             void setUtcOffset(int16_t utcMinutes) override
             {
                 if (!validUtcOffset(utcMinutes)) utcMinutes = kUtcDefaultMinutes;

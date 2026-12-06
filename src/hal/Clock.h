@@ -34,6 +34,11 @@ namespace hal
 
         virtual void setUtcOffset(int16_t utcMinutes) = 0;
 
+        // Asks the time server again, now. For when the network has just come
+        // up: SNTP started before WiFi fails its first lookups and backs off,
+        // and the lamp then waited minutes for the time after a reboot.
+        virtual void resync() = 0;
+
         // Fills `out` with the local time now; out.valid is false until synced.
         virtual void now(core::Clock& out) = 0;
     };
