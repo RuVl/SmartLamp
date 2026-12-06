@@ -30,9 +30,9 @@ namespace
 
     struct Hyperjump final : core::Effect
     {
-        PARAM(speed, "Скорость", 1, 100, 75);
+        PARAM(speed, "Скорость", 1, 100, 55);
         PARAM(count, "Звёзды", 8, kMaxStars, 24);
-        PARAM(colored, "Цветные", core::Switch{false});
+        PARAM(colored, "Цветные", core::Switch{true});
         PARAM(jumpButton, "Прыжок", core::Button{});
         // Where the flight is heading: shifts the vanishing point and the
         // camera, so near stars sweep past more than far ones. Released, a
@@ -76,10 +76,11 @@ namespace
             dz16_ += uint32_t(v * 16.0f * float(sim) / 1000.0f);
             const auto dz = uint16_t(dz16_ >> 4);
             dz16_ &= 15;
-            // The streak spans the last ~80 ms of flight, at least a frame:
+            // The streak spans the last ~250 ms of flight, at least a frame:
             // at warp speed a star crosses the matrix in a few frames, and only
-            // a continuous streak keeps that from reading as a flicker.
-            const auto streak = uint16_t(v * 0.08f + float(dz));
+            // a continuous streak keeps that from reading as a flicker. Shorter
+            // streaks left a 16x16 field of stubby dots: grey speckle.
+            const auto streak = uint16_t(v * 0.25f + float(dz));
 
             // A short afterglow, so a slow star is a dot with a faint wake
             // rather than a grey speckle.
