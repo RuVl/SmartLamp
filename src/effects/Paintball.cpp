@@ -5,6 +5,7 @@
 
 #include "core/FrameOps.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -12,9 +13,22 @@ namespace
     {
         PARAM(speed, "Скорость", 1, 100, 50);
         PARAM(blur, "Размытие", 1, 100, 60);
+        PARAM(splash, "Брызнуть", core::Button{});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
+            // One press, one splat of paint somewhere on the matrix; the blur
+            // below spreads it like the blobs' own trails.
+            if (splash.pressed())
+            {
+                const uint8_t cx = random8(1, uint8_t(f.width() - 1));
+                const uint8_t cy = random8(1, uint8_t(f.height() - 1));
+                const CRGB paint = CHSV(random8(), 220, 255);
+                for (int8_t dy = -1; dy <= 1; ++dy)
+                    for (int8_t dx = -1; dx <= 1; ++dx)
+                        f.at(uint8_t(cx + dx), uint8_t(cy + dy)) = paint;
+            }
+
             // Time runs faster or slower with the speed setting; everything
             // below is a function of t, so the picture only depends on it.
             t_ += uint32_t(dtMs) * uint32_t(speed) / 50;
@@ -41,7 +55,7 @@ namespace
         uint8_t wave(uint16_t bpm, uint8_t lo, uint8_t hi) const
         {
             const uint8_t phase = uint8_t((t_ * bpm * 256UL / 60000UL) & 0xFF);
-            return uint8_t(lo + scale8(sin8(phase), uint8_t(hi - lo)));
+            return uint8_t(lo + scale8(core::isin8(phase), uint8_t(hi - lo)));
         }
 
         uint32_t t_ = 0;

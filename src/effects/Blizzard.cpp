@@ -11,6 +11,9 @@ namespace
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(density, "Плотность", 1, 100, 50);
         PARAM(tail, "Шлейф", 0, 100, 50);
+        // Where the wind blows from, and stays: sideways drift and an up- or
+        // down-draft on top of the gusts. Centre is the old calm-ish blizzard.
+        PARAM(wind, "Ветер", core::Joystick{core::Joystick::Hold});
 
         void begin(core::Frame& f) override
         {
@@ -31,14 +34,19 @@ namespace
             }
 
             // Fall speed in 1/256 px per 16 ms: speed 100 crosses the matrix in ~0.8 s.
-            const int16_t vy = int16_t(12 + (int(speed) * 70) / 100);
+            // An updraft (stick up) slows the fall to a third, a downdraft
+            // speeds it up by two thirds.
+            const int8_t windX = wind.x();
+            const int8_t windY = wind.y();
+            const int16_t vy = int16_t((12 + (int(speed) * 70) / 100) * (150 - windY) / 150);
+            const int16_t blow = int16_t(wind_ + windX * 40 / 100);
             const uint8_t active = uint8_t(4 + (int(density) * (kFlakes - 4)) / 100);
 
             for (uint8_t i = 0; i < active; ++i)
             {
                 Flake& k = flakes_[i];
                 k.y = int16_t(k.y - (vy * dtMs) / 16);
-                k.x = int16_t(k.x + ((int(k.drift) + wind_) * dtMs) / 16);
+                k.x = int16_t(k.x + ((int(k.drift) + blow) * dtMs) / 16);
 
                 const int16_t wrap = int16_t(f.width() << 8);
                 if (k.x < 0) k.x = int16_t(k.x + wrap);
@@ -75,4 +83,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Blizzard, "Метель", Nature)
+REGISTER_EFFECT(Blizzard, "Метель", Sky)

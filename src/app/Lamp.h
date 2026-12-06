@@ -17,6 +17,7 @@
 
 #include <atomic>
 
+#include "core/Env.h"
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/Registry.h"
@@ -27,6 +28,23 @@ namespace app
     // What the corner pixel tells the owner. Anything but Ok is drawn over the
     // effect so the lamp can be diagnosed without opening the case.
     enum class Status : uint8_t { Ok, AccessPoint, NoWifi, NoBroker, Updating };
+
+    // What the active effect's render() costs on this board, in microseconds:
+    // an exponential average over the last quarter second or so, and the
+    // slowest frame of the last one to two seconds. Interrupts and the SDK
+    // land inside the span too, so the max is the noisier figure. Both zero
+    // until the effect has drawn a frame.
+    struct RenderCost
+    {
+        uint16_t avgUs;
+        uint16_t maxUs;
+        // Frames timed since the effect was built, saturating at 255. The
+        // first frame of a fresh effect is often its heaviest; a reading with
+        // a second of frames behind it is the effect's own.
+        uint8_t frames;
+
+        [[nodiscard]] bool settled() const { return frames >= 60; }
+    };
 
     class Lamp
     {
@@ -88,11 +106,29 @@ namespace app
 
         [[nodiscard]] bool hasParams() const { return effect_ != nullptr && effect_->params() != nullptr; }
 
-        // Sets a parameter of the active effect by key. False if there is none.
-        bool setParam(const char* key, int16_t value);
+        // Sets a parameter of the active effect by key, from text as MQTT and
+        // the simulator send it: a number, or the readable form of a
+        // composite kind (core::Param::parse). False if there is no such
+        // parameter or the text does not parse.
+        bool setParam(const char* key, const char* text);
 
-        // The same for a Param handed out by forEachParam().
+        // The same for a Param handed out by forEachParam(). A Button is
+        // pressed; a momentary kind (Button, spring Joystick) is neither
+        // stored nor published.
         void setParam(core::Param& p, int16_t value);
+
+        // --- the text slot (core/Env.h): one per lamp, not per effect ---
+        // Stores and schedules the text for the next frame. From loop() only.
+        void setText(const char* utf8);
+
+        // The panel wrote the database itself (its Input binds to the key);
+        // only flags the reload, so it is safe from the sys context.
+        void textEdited() { textDirty_.store(true, std::memory_order_relaxed); }
+
+        [[nodiscard]] const char* text() const { return text_; }
+
+        // Time zone index (hal/Clock.h). From loop() only.
+        void setTimeZone(uint8_t zone);
 
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
@@ -106,6 +142,13 @@ namespace app
         bool consumeActivated();
 
         [[nodiscard]] uint16_t fps() const { return fps_.load(std::memory_order_relaxed); }
+
+        // Reset whenever another effect is built. Safe from the sys context.
+        [[nodiscard]] RenderCost renderCost() const
+        {
+            const uint32_t packed = renderCost_.load(std::memory_order_relaxed);
+            return {uint16_t(packed), uint16_t(packed >> 16), costFrames_.load(std::memory_order_relaxed)};
+        }
 
         // Supply limit in mA, LED_CURRENT_LIMIT_MA by default. The simulator
         // toggles it to show the lamp with and without the limiter.
@@ -140,8 +183,16 @@ namespace app
 
         void markChanged() { changed_ = true; }
 
+        void noteRenderCost(uint32_t us);
+
+        void resetRenderCost();
+
+        // Copies the stored text into text_ and tells the effects (core::Env).
+        void loadText();
+
         static constexpr uint16_t kPixelCount = MATRIX_WIDTH * MATRIX_HEIGHT;
         static constexpr uint16_t kFrameIntervalMs = 1000 / 60;
+        static constexpr uint16_t kMaxStepMs = 100;
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;
@@ -181,9 +232,23 @@ namespace app
         std::atomic<bool> activated_{false};
         std::atomic<uint16_t> fps_{0};
 
+        // The text effects read, through core::env(). Rewritten only by
+        // loadText() in tick(), which runs in loop() like render(): a frame
+        // never sees half an edit. Static, not a String: 65 bytes, no heap.
+        char text_[core::kTextMax + 1] = {};
+        std::atomic<bool> textDirty_{false};
+
         uint32_t lastRenderMs_ = 0;
         uint32_t fpsWindowMs_ = 0;
         uint16_t fpsCounter_ = 0;
+
+        // --- render() timing, owned by render(); see RenderCost ---
+        uint32_t costAvgQ4_ = 0; // average in 1/16 us
+        uint16_t costMaxNow_ = 0; // this fps window
+        uint16_t costMaxPrev_ = 0; // the one before
+        std::atomic<uint8_t> costFrames_{0};
+        // Average and max in one word, so a reader never pairs two frames.
+        std::atomic<uint32_t> renderCost_{0};
     };
 
     Lamp& lamp();

@@ -56,4 +56,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Cube, "Блуждающий кубик", Patterns)
+REGISTER_EFFECT(Cube, "Блуждающий кубик", Geometry)
