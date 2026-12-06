@@ -13,6 +13,7 @@
 #include "core/FrameOps.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -25,7 +26,7 @@ namespace
         PARAM(density, "Плотность", 1, 100, 50);
         PARAM(tail, "Шлейф", 0, 100, 50);
         // Where the wind blows from, and stays: sideways drift and an up- or
-        // down-draft on top of the gusts. Centre is the calm-ish blizzard.
+        // down-draft on top of the gusts. Centre leaves the wind to wander on its own.
         PARAM(wind, "Ветер", core::Joystick{core::Joystick::Hold});
         PARAM(mode, "Режим", core::Select{FSTR("Метель;Звездопад"), 0});
 
@@ -33,8 +34,10 @@ namespace
         {
             f.clear();
             for (Flake& k : flakes_) spawn(k, f, true);
-            for (Flake& s : flakes_) s.wait = random8(); // stars: staggered first launch
+            for (Flake& s : flakes_) s.wait = random16(4000); // stars: staggered first launch, ms
             sky_ = random8();
+            // Start the wandering mean wind on one side, not at its calm centre.
+            mean_.from = mean_.to = random8() & 1 ? random16(45875, 65535) : random16(0, 19661); // lean >= 0.64
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
@@ -63,7 +66,7 @@ namespace
             int8_t drift; // blizzard: own sideways tendency; stars: direction
             uint8_t hue;
             uint8_t bri;
-            uint8_t wait; // stars: frames-ish until launch, 0 = flying
+            uint16_t wait; // stars: ms until launch, 0 = flying
         };
 
         void configure(bool stars)
@@ -87,11 +90,18 @@ namespace
 
         void blizzard(core::Frame& f, uint16_t dtMs)
         {
-            // Gusts: a smooth random walk of the sideways wind, a new target
-            // every ~0.8 s, up to 0.6 of the fall speed either way (a slow
-            // blizzard has slow wind), plus whatever the joystick holds: at
-            // full tilt the snow flies sideways faster than it falls.
-            const int32_t gust = (int32_t(gust_.advance(dtMs, 1200)) - 32768) * int32_t(fall_) * 3 / 5 / 32768;
+            // Wind, in proportion to the fall (a slow blizzard has slow wind):
+            // a mean that wanders over ~20 s up to 1.25 x the fall either way,
+            // so even a centred joystick blows the snow sideways for a while,
+            // gusts on top (a new target every ~0.8 s, up to half the fall),
+            // and whatever the joystick holds: at full tilt the snow flies
+            // sideways faster than it falls.
+            // The mean is pushed away from calm (m * (2 - |m|)): a blizzard
+            // mostly blows one way or the other, and only passes through still.
+            const int32_t m = int32_t(mean_.advance(dtMs, 50)) - 32768;
+            const int32_t lean = m * (65536 - (m < 0 ? -m : m)) / 32768; // -32768..32768
+            const int32_t mean = lean * int32_t(fall_) * 5 / 4 / 32768;
+            const int32_t gust = mean + (int32_t(gust_.advance(dtMs, 1200)) - 32768) * int32_t(fall_) / 2 / 32768;
             const int8_t windX = wind.x();
             const int8_t windY = wind.y();
             const int32_t blow = gust + int32_t(windX) * (int32_t(fall_) + 4 * 256) / 100; // Q8 px/s
@@ -106,7 +116,7 @@ namespace
                 Flake& k = flakes_[i];
                 const int16_t x0 = k.x;
                 const int16_t y0 = k.y;
-                // Own drift +-2 px/s, light flakes (dim) blown harder.
+                // Own drift +-1 px/s, light flakes (dim) blown harder.
                 const int32_t vx = blow * (384 - k.bri) / 256 + int32_t(k.drift) * 26;
                 k.y = int16_t(k.y - move((vy * (192 + (k.bri >> 2))) >> 8, dtMs));
                 k.x = int16_t(k.x + move(vx, dtMs));
@@ -137,17 +147,19 @@ namespace
             // 1..6 stars in flight at most; the pause between launches shrinks
             // with density too.
             const uint8_t active = uint8_t(1 + (int(density) * (kStars - 1)) / 100);
-            const uint8_t pause = uint8_t(4 + (100 - int(density)) / 3);
-            tick_ = uint16_t(tick_ + dtMs);
-            const bool step = tick_ >= 16;
-            if (step) tick_ = uint16_t(tick_ - 16);
+            const auto pause = uint16_t(150 + (100 - int(density)) * 12); // ms: 0.15..1.35 s, waits up to 4x that
 
             for (uint8_t i = 0; i < active; ++i)
             {
                 Flake& s = flakes_[i];
                 if (s.wait)
                 {
-                    if (step && --s.wait == 0) launch(s, f, windX);
+                    if (s.wait > dtMs) s.wait = uint16_t(s.wait - dtMs);
+                    else
+                    {
+                        s.wait = 0;
+                        launch(s, f, windX);
+                    }
                     continue;
                 }
                 const int16_t x0 = s.x;
@@ -158,14 +170,16 @@ namespace
                 s.x = int16_t(s.x + move(v * s.drift / 64, dtMs));
                 if (s.y < -512 || s.x < -512 || s.x > int16_t((f.width() + 2) << 8))
                 {
-                    s.wait = uint8_t(random8(pause, uint8_t(pause * 4)));
+                    s.wait = random16(pause, uint16_t(pause * 4));
                     continue;
                 }
-                const CRGB c = CHSV(s.hue, 60, s.bri);
-                core::lineWu(f, x0, y0, s.x, s.y, c, core::Blend::Max);
+                // A bright tip on a thinner, dimmer streak: the line (and the
+                // fading frame behind it) at 60 %, the head at full light.
+                const CRGB c = CHSV(s.hue, 30, s.bri);
+                core::lineWu(f, x0, y0, s.x, s.y, CRGB(c).nscale8_video(153), core::Blend::Max);
                 // One in five is a big one: a two-pixel head.
                 if (s.bri == 255) core::discWu(f, s.x, s.y, core::q8(0.8), CRGB(255, 250, 230), core::Blend::Max);
-                else core::discWu(f, s.x, s.y, kHead, c, core::Blend::Max);
+                else core::discWu(f, s.x, s.y, core::q8(0.5), c, core::Blend::Max);
             }
         }
 
@@ -179,7 +193,7 @@ namespace
             const auto along = int16_t(random16(uint16_t(w * 2 / 3)));
             s.x = int16_t(s.drift > 0 ? along - 256 : w / 3 + along + 256);
             s.y = int16_t((f.height() << 8) + 256);
-            s.bri = random8(5) == 0 ? 255 : random8(130, 220);
+            s.bri = random8(5) == 0 ? 255 : random8(190, 250);
             s.hue = random8(2) ? random8(130, 170) : random8(20, 45); // cold or warm white
         }
 
@@ -189,8 +203,8 @@ namespace
             for (uint8_t i = 0; i < 10; ++i)
             {
                 const uint8_t h = uint8_t(sky_ + i * 97);
-                const uint8_t x = uint8_t(sin8(h) * f.width() >> 8);
-                const uint8_t y = uint8_t(cos8(uint8_t(h * 3 + 41)) * f.height() >> 8);
+                const uint8_t x = uint8_t(core::isin8(h) * f.width() >> 8);
+                const uint8_t y = uint8_t(core::icos8(uint8_t(h * 3 + 41)) * f.height() >> 8);
                 const uint8_t v = uint8_t(10 + (i & 3) * 4);
                 f.at(x, y) |= CRGB(v, v, uint8_t(v + 4)); // per-channel max: a tail passes over it
             }
@@ -219,8 +233,8 @@ namespace
 
         Flake flakes_[kFlakes] = {};
         core::Drift gust_;
+        core::Drift mean_;
         uint16_t fall_ = 0; // Q8 px/s
-        uint16_t tick_ = 0;
         int16_t speedSeen_ = -1;
         int16_t tailSeen_ = -1;
         uint8_t fade_ = 16;
