@@ -108,7 +108,7 @@ namespace
                 const uint16_t p = y.blink;
                 const uint8_t glow = p < kFlashEnd ? uint8_t(kEmber + scale8(flash(p), 255 - kEmber)) : kEmber;
                 const CRGB c = rainbow ? CRGB(CHSV(y.hue, 230, glow)) : CRGB(CHSV(uint8_t(52 + (y.hue >> 3)), 220, glow));
-                draw(f, y.x, y.y, c, xMax);
+                dot(f, y.x, y.y, c);
             }
         }
 
@@ -147,16 +147,8 @@ namespace
             return int16_t(n >= 0 ? (n + r) / 1000 : -((r - n) / 1000));
         }
 
-        // A glowing dot: a soft halo and a bright core. Near the left or
-        // right edge it is drawn on the other side as well, so a firefly
-        // crossing the seam of the cylinder does not blink out.
-        static void draw(core::Frame& f, int16_t x, int16_t y, CRGB c, int16_t xMax)
-        {
-            dot(f, x, y, c);
-            if (x < 256) dot(f, int16_t(x + xMax), y, c);
-            if (x > xMax - 512) dot(f, int16_t(x - xMax), y, c);
-        }
-
+        // A glowing dot: a soft halo and a bright core. discWu wraps x round
+        // the lamp, so a firefly crossing the joint is drawn on both sides.
         static void dot(core::Frame& f, int16_t x, int16_t y, CRGB c)
         {
             CRGB halo = c;
