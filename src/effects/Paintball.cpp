@@ -124,18 +124,20 @@ namespace
         // two the other, so they meet and mix their paint.
         void balls(core::Frame& f, uint16_t t, bool mirror)
         {
-            static constexpr int16_t kRound[4] = {113, -97, 83, -131}; // mHz
-            static constexpr int16_t kBob[4] = {121, 145, 97, 164};    // mHz
             const core::Q8 hiY = core::q8(f.height() - 2);
-            // Each blob's hue drifts at its own pace.
-            static constexpr uint8_t kHue[4] = {134, 95, 53, 40};
-            for (uint8_t b = 0; b < 4; ++b)
+            // Rates in mHz: round the lamp, bobbing, and the hue drift. Spelled
+            // out per blob rather than as tables, which would sit in DRAM.
+            auto blob = [&](uint8_t b, int16_t round, int16_t bob, uint8_t hue)
             {
-                const core::Q8 x = column(x_[2 * b].advance(t, kRound[b]));
-                const core::Q8 y = core::oscQ8(y_[2 * b].advance(t, kBob[b]), kLo, hiY);
-                const auto h = uint8_t(hue_[b].advance(t, kHue[b]) >> 8);
+                const core::Q8 x = column(x_[2 * b].advance(t, round));
+                const core::Q8 y = core::oscQ8(y_[2 * b].advance(t, bob), kLo, hiY);
+                const auto h = uint8_t(hue_[b].advance(t, hue) >> 8);
                 dot(f, b, x, y, CHSV(h, 200, 255), mirror);
-            }
+            };
+            blob(0, 113, 121, 134);
+            blob(1, -97, 145, 95);
+            blob(2, 83, 97, 53);
+            blob(3, -131, 164, 40);
         }
 
         // Dot i goes round at (12 + i) x 6.7 mHz and bobs at (15 + i) x 6.7,
