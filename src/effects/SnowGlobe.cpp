@@ -1,7 +1,8 @@
 // Snow globe: a tiny winter scene - a house with a warm flickering window, a
 // decorated spruce, or a lighthouse - in a globe of liquid. Snow drifts down
 // in slow, swirling motion and settles on the roofs, branches and ground;
-// every so often the globe is shaken and it all whirls up again.
+// a few flakes keep falling, and every so often (or on «Встряхнуть») the
+// globe is shaken and it all whirls up again.
 #include <FastLED.h>
 #include "core/Curve.h"
 #include "core/Draw.h"
@@ -125,6 +126,7 @@ namespace
         PARAM(drag, "Вязкость", 1, 100, 50);
         PARAM(scene, "Сцена", core::Select{FSTR("Домик;Ёлка;Маяк"), 0});
         PARAM(shakes, "Встряхивать", 1, 100, 60);
+        PARAM(shakeNow, "Встряхнуть", core::Button{});
 
         void begin(core::Frame& f) override
         {
@@ -133,11 +135,12 @@ namespace
         }
 
         // Shakes the globe: settled snow whirls up and the liquid swirls for
-        // a few seconds. The «Встряхнуть» button will call this.
-        void shake()
+        // a few seconds. Only the flakes in play: lifting snow into flakes the
+        // slider leaves out would make it vanish.
+        void shake(uint8_t n)
         {
             energy_ = 255;
-            for (uint8_t i = 0; i < kMaxFlakes; ++i)
+            for (uint8_t i = 0; i < n && i < kMaxFlakes; ++i)
             {
                 Flake& p = flakes_[i];
                 if (!p.active)
@@ -158,23 +161,30 @@ namespace
         void render(core::Frame& f, uint16_t dtMs) override
         {
             if (uint8_t(scene) != sceneSeen_) setScene(uint8_t(scene));
-            // Next shake: every 5 min at 1, every 15 s at 100.
+            const auto n = uint8_t(flakes);
+            // Next shake: every 3 min at 1, every 12 s at 100.
+            if (shakeNow.pressed()) untilShake_ = 0;
             if (untilShake_ > dtMs) untilShake_ -= dtMs;
             else
             {
-                shake();
-                untilShake_ = uint32_t(core::sliderMapF(shakes, 300.0f, 15.0f) * 1000.0f);
+                shake(n);
+                untilShake_ = shakeInterval();
             }
-            // The swirl dies away over about five seconds.
+            // The swirl dies away over about five seconds: exponential, plus
+            // a small constant so the tail ends. Remainders carry over, so
+            // the decay does not depend on the frame rate.
             if (energy_ > 0)
             {
-                const uint32_t loss = (uint32_t(energy_) * dtMs) / 1300 + 1;
+                lossAcc_ += (uint32_t(energy_) + 15) * dtMs;
+                const uint32_t loss = lossAcc_ / 1300;
+                lossAcc_ %= 1300;
                 energy_ = loss >= energy_ ? 0 : uint8_t(energy_ - loss);
             }
+            else lossAcc_ = 0;
             t_ += uint32_t(dtMs) * (6 + (energy_ >> 3));
+            snowfall(n, dtMs);
 
             drawScene(f, dtMs);
-            const auto n = uint8_t(flakes);
             for (uint8_t i = 0; i < n && i < kMaxFlakes; ++i) move(flakes_[i], dtMs);
             settleSlopes(dtMs);
             drawSnow(f);
@@ -205,7 +215,42 @@ namespace
                 p.active = true;
             }
             energy_ = 200;
-            untilShake_ = uint32_t(core::sliderMapF(shakes, 300.0f, 15.0f) * 1000.0f);
+            untilShake_ = shakeInterval();
+        }
+
+        [[nodiscard]] uint32_t shakeInterval() const { return uint32_t(core::sliderMapF(shakes, 180.0f, 12.0f) * 1000.0f); }
+
+        // Between shakes a few flakes keep falling, so the globe is never a
+        // still picture: once most of the snow has settled, a flake's worth
+        // is taken off the deepest pile and let fall from the top every
+        // 0.6-1 s. The snow stays conserved.
+        void snowfall(uint8_t n, uint16_t dtMs)
+        {
+            if (energy_ > 0) return;
+            uint8_t airborne = 0;
+            for (uint8_t i = 0; i < n && i < kMaxFlakes; ++i) airborne = uint8_t(airborne + flakes_[i].active);
+            if (airborne * 4 >= n) return;
+            if (untilFlake_ > dtMs)
+            {
+                untilFlake_ = uint16_t(untilFlake_ - dtMs);
+                return;
+            }
+            untilFlake_ = uint16_t(600 + random16(400));
+            uint8_t deepest = 0;
+            for (uint8_t x = 1; x < kW; ++x)
+                if (depth_[x] > depth_[deepest]) deepest = x;
+            if (depth_[deepest] < kPerFlake) return;
+            for (uint8_t i = 0; i < n && i < kMaxFlakes; ++i)
+            {
+                Flake& p = flakes_[i];
+                if (p.active) continue;
+                depth_[deepest] = uint8_t(depth_[deepest] - kPerFlake);
+                p.x = int16_t(random16(15 * 256));
+                p.y = int16_t(15 * 256);
+                p.vx = p.vy = 0;
+                p.active = true;
+                return;
+            }
         }
 
         // Top of the snow pile in column x: the lowest y a flake can occupy,
@@ -243,8 +288,15 @@ namespace
             // Gravity minus buoyancy: terminal speed 0.9 / visc px/s, so at
             // the default a flake takes half a minute from top to bottom.
             const int32_t g = 346; // 1.35 px/s^2, Q8
-            int32_t vx = p.vx + int32_t((int64_t(u - p.vx) * k * dtMs) / 256000);
-            int32_t vy = p.vy + int32_t((int64_t(v - p.vy) * k * dtMs) / 256000) - (g * dtMs) / 1000;
+            // Relaxation towards the liquid by k*dt, capped at all the way:
+            // past that explicit Euler overshoots (dt > ~220 ms at the
+            // thickest setting). Q8 fraction; int32 throughout.
+            const int32_t kdt = k * dtMs;
+            const int32_t follow = kdt >= 256000 ? 256 : kdt / 1000;
+            int32_t vx = p.vx + (((u - p.vx) * follow) >> 8);
+            int32_t vy = p.vy + (((v - p.vy) * follow) >> 8) - (g * dtMs) / 1000;
+            vx = vx > 8000 ? 8000 : (vx < -8000 ? -8000 : vx);
+            vy = vy > 8000 ? 8000 : (vy < -8000 ? -8000 : vy);
             int32_t x = p.x + (vx * dtMs) / 1000;
             int32_t y = p.y + (vy * dtMs) / 1000;
             // The glass.
@@ -311,7 +363,7 @@ namespace
                     CRGB c = sky;
                     switch (CORE_READ_BYTE(&kScenes.cell[k][(y * kW) + x]))
                     {
-                    case Ground: c = CRGB(120, 130, 155); break;
+                    case Ground: c = CRGB(50, 55, 75); break; // darker than snow, so drifts show
                     case Wall: c = CRGB(70, 34, 14); break;
                     case Roof: c = CRGB(90, 16, 10); break;
                     case Window: c = CRGB(window, scale8(window, 140), scale8(window, 40)); break;
@@ -357,8 +409,11 @@ namespace
                 {
                     const core::Q8 from = side > 0 ? core::q8(10) : core::q8(5);
                     const core::Q8 to = side > 0 ? core::q8(15) : core::q8(0);
-                    const auto a = uint8_t((reach - 40) / 5);
-                    core::lineWu(f, from, core::q8(12), to, core::q8(12) + (side > 0 ? 128 : -128), CRGB(a, scale8(a, 220), scale8(a, 120)));
+                    // The scene's signature: a bright two-pixel fan.
+                    const auto a = uint8_t((reach - 40) * 3 / 4);
+                    const CRGB ray(a, scale8(a, 220), scale8(a, 120));
+                    core::lineWu(f, from, core::q8(12), to, core::q8(12) + 192, ray);
+                    core::lineWu(f, from, core::q8(12), to, core::q8(12) - 192, ray);
                 }
             }
         }
@@ -386,7 +441,9 @@ namespace
         uint32_t t_ = 0;
         uint32_t flicker_ = 0;
         core::Phase beam_;
+        uint32_t lossAcc_ = 0;
         uint16_t slideAcc_ = 0;
+        uint16_t untilFlake_ = 0;
         uint8_t energy_ = 0;
         uint8_t sceneSeen_ = 255;
     };
