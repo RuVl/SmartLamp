@@ -102,8 +102,9 @@ namespace
         const uint8_t edge = v & 15;
         const uint8_t* s = kStones[id];
         CRGB c(CORE_READ_BYTE(s), CORE_READ_BYTE(s + 1), CORE_READ_BYTE(s + 2));
-        // Dark gaps between pebbles, rounded tops in the middle.
-        c.nscale8_video(uint8_t(edge < 3 ? 14 : 150 + edge * 7));
+        // Gaps between pebbles, rounded tops in the middle - low contrast,
+        // so the rings and not the gravel are the subject.
+        c.nscale8_video(uint8_t(edge < 3 ? 60 : 170 + edge * 4));
         return c;
     }
 
@@ -112,6 +113,7 @@ namespace
         PARAM(rain, "Дождь", 1, 100, 45);
         PARAM(damp, "Вязкость", 1, 100, 40);
         PARAM(floor, "Дно", core::Select{FSTR("Галька;Плитка;Без дна"), 0});
+        PARAM(splash, "Камень", core::Button{});
 
         void begin(core::Frame& f) override
         {
@@ -121,8 +123,7 @@ namespace
         }
 
         // A drop at (x, y): a dent in the surface that the wave equation turns
-        // into a ring. The «Камень» button will call this with a big strength,
-        // the «Палец» joystick with a small one every step.
+        // into a ring.
         void drop(uint8_t x, uint8_t y, int8_t depth)
         {
             if (x >= kW || y >= kH) return;
@@ -144,6 +145,7 @@ namespace
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
+            if (splash.pressed()) stone();
             rainDrops(dtMs);
             acc_ += dtMs;
             if (acc_ > 200) acc_ = 200; // after a stall, do not run a burst of steps
@@ -180,8 +182,8 @@ namespace
         // off the matrix reads as the cell on the edge.
         void step()
         {
-            const auto sh = uint8_t(6 - ((int(damp) - 1) * 3 + 49) / 99); // 1 -> 6 (long rings), 100 -> 3
-            const int keep = 256 - (256 >> sh);
+            // Energy kept per step: 252/256 at 1 (long rings), 222/256 at 100.
+            const int keep = 252 - ((int(damp) - 1) * 30) / 99;
             for (uint8_t y = 0; y < kH; ++y)
                 for (uint8_t x = 0; x < kW; ++x)
                 {
@@ -207,7 +209,7 @@ namespace
         }
 
         // Height between the last two steps, so motion is smooth at 60 fps
-        // although the water steps at 30.
+        // although the water steps at 12.5 Hz.
         [[nodiscard]] int h(uint8_t x, uint8_t y, uint8_t frac) const
         {
             if (x >= kW) x = kW - 1;
@@ -229,15 +231,17 @@ namespace
                     const int32_t sx = int32_t(x) * 256 + gx * 12;
                     const int32_t sy = int32_t(y) * 256 + gy * 12;
                     CRGB c = floorAt(kind, sx, sy, gx + gy);
-                    // Light from the upper right: slopes facing away darken,
-                    // slopes facing it catch a white glint.
+                    // Light from the upper right: slopes facing away darken
+                    // well, slopes facing it catch a sky-tinted glint that
+                    // stays short of white, so a ring reads as a circle of
+                    // light and shade rather than a few white sparks.
                     const int slope = gx + gy;
-                    if (slope < 0) c.nscale8_video(uint8_t(slope < -40 ? 95 : 255 + slope * 4));
-                    const int spec = (slope - 12) * 3;
+                    if (slope < 0) c.nscale8_video(uint8_t(slope < -39 ? 60 : 255 + slope * 5));
+                    const int spec = (slope - 16) * 2;
                     if (spec > 0)
                     {
-                        const auto s = uint8_t(spec > 255 ? 255 : spec);
-                        c += CRGB(s, s, s);
+                        const auto s = uint8_t(spec > 150 ? 150 : spec);
+                        c += CRGB(scale8(s, 204), scale8(s, 230), s);
                     }
                     f.at(x, y) = c;
                 }
@@ -273,7 +277,8 @@ namespace
                 const auto v = uint8_t(l < 10 ? 10 : (l > 160 ? 160 : l));
                 return CRGB(0, scale8(v, 110), v);
             }
-            // Seen through a metre of greenish water.
+            // Tinted towards the water, then seen through a metre of it.
+            c = blend(c, CRGB(20, 60, 70), 90);
             c.r = scale8(c.r, 150);
             c.g = scale8(c.g, 200);
             c.b = scale8(c.b, 210);
