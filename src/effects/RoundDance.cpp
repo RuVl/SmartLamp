@@ -1,11 +1,14 @@
-// Round dance: glowing comets chasing each other around a Lissajous figure
-// that slowly changes shape. A showcase of the core helpers - Phase and
+// Round dance: glowing comets chasing each other round the lamp on a wavy
+// ring that slowly changes shape - a Lissajous figure rolled onto the tube:
+// x is an angle (one cycle = all 16 columns, so the ring closes on itself),
+// y a sine that bobs 1.25 to 2.25 times per turn. A showcase of the core helpers - Phase and
 // Drift for motion, Wu lines and dots for subpixel drawing, dtFade and blur2d
 // for the trails, the shared palette catalogue for colour.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -55,7 +58,7 @@ namespace
                 const auto lag = uint16_t(step * i);
                 const auto px = uint16_t(ax - lag);
                 const auto py = uint16_t(ay - uint16_t((uint32_t(lag) * ratio) >> 8));
-                const core::Q8 x = core::oscQ8(px, kLo, kHi);
+                const auto x = core::Q8(px >> 4); // 65536 = 16 columns
                 const core::Q8 y = core::oscQ8(uint16_t(py + 16384), kLo, kHi);
 
                 // Ping-pong through the palette so that a linear one (fire,
@@ -68,7 +71,8 @@ namespace
                 // continuous however fast it flies. Max, not Add: a slow comet
                 // redraws the same pixels every frame, and adding would burn
                 // its colour out to white.
-                if (!fresh_) core::lineWu(f, prevX_[i], prevY_[i], x, y, c, core::Blend::Max);
+                // From where it was, the short way round across the joint.
+                if (!fresh_) core::lineWu(f, x - core::dxWrapQ8(x - prevX_[i]), prevY_[i], x, y, c, core::Blend::Max);
                 // A touch of white makes the head read as hot; Max again, so it
                 // does not pile up while the comet crosses a pixel.
                 core::discWu(f, x, y, kHead, c + CRGB(50, 50, 50), core::Blend::Max);
@@ -79,7 +83,8 @@ namespace
         }
 
     private:
-        // Paths stay half a pixel inside the edges so a head is never clipped.
+        // Paths stay half a pixel inside the top and the bottom so a head is
+        // never clipped.
         static constexpr core::Q8 kLo = core::q8(0.5);
         static constexpr core::Q8 kHi = core::q8(14.5);
         // A head about two pixels across: a lone Wu dot spreads one pixel's
@@ -94,7 +99,9 @@ namespace
             comets_ = n;
             speedSeen_ = speed;
             trailSeen_ = trail;
-            rate_ = int32_t(core::sliderMapF(speedSeen_, 60, 1200) + 0.5f); // 0.06..1.2 turns a second
+            // 0.06..0.7 turns a second. A turn is 16 columns now, and the comets bob
+            // up to 2.25 times per turn: 1.2 (a flat figure's top) was a blur.
+            rate_ = int32_t(core::sliderMapF(speedSeen_, 60, 700) + 0.5f);
             // "Шлейф" is a length on the matrix, not a time: a fast comet's
             // trail fades sooner, or at full speed the trails fill the whole
             // matrix and the comets are lost in them.
