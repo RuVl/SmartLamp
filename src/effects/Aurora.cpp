@@ -1,7 +1,7 @@
 // Northern lights over a spruce forest: curtains with a sharp green lower hem
 // that waves slowly, vertical rays rippling along them, fading up into
 // magenta; stars behind, snow below. Every few minutes a substorm: brighter,
-// faster, the hem flushes pink.
+// faster, the hem flushes pink. «Вспышка» calls one up at once.
 //
 // Per column, not per pixel: the hem height and the ray brightness are one
 // noise sample each per column (32 inoise8 a frame); every pixel is then a
@@ -22,38 +22,45 @@ namespace
     const uint8_t kProfile[24] CORE_PROGMEM = {255, 200, 160, 135, 118, 105, 95, 86, 78, 70, 63, 56,
                                                50,  44,  38,  33,  28,  23,  18, 14, 10, 6,  3,  0};
 
-    // Spruce silhouettes standing on the snow: one bit per column, rows 1..6
-    // from the bottom. Three tiered spruces and a sapling; x = 0 is the left.
-    //   6 ......#.........
-    //   5 ......#......#..
-    //   4 .#...###.....#..
-    //   3 .#....#.....###.
-    //   2 ###..###..#..#..
-    //   1 ###.#####.#.###.
-    constexpr uint8_t kForestRows = 6;
-    const uint16_t kForest[kForestRows] CORE_PROGMEM = {0x75F7, 0x24E7, 0x7042, 0x20E2, 0x2040, 0x0040};
+    // Spruce silhouettes standing on the snow: one bit per column, rows 1..4
+    // from the bottom, so they stand black under the hem rather than chop it
+    // into speckle. x = 0 is the left.
+    //   4 .#....#.......#.
+    //   3 .#...###.....###
+    //   2 ###..###..#...#.
+    //   1 ###.#####.#..###
+    constexpr uint8_t kForestRows = 4;
+    const uint16_t kForest[kForestRows] CORE_PROGMEM = {0xE5F7, 0x44E7, 0xE0E2, 0x4042};
 
     // Colours as hues: the hem, and the top the curtain turns to from 2 px
     // above the hem to 8 px. Interpolating the hue rather than RGB keeps the
     // transition saturated: green to violet in RGB passes through grey.
     // The span is signed, so it also says which way round the wheel to go.
+    // `gap` darkens the middle of the path instead: the red palette would
+    // cross yellow, which at low brightness reads as olive, so it fades
+    // through a dark band, as a real green-under-red aurora does.
     struct Hues
     {
         uint8_t hem;
         int8_t span;
+        uint8_t gap;
     };
     const Hues kHues[3] CORE_PROGMEM = {
-        {100, 105},  // Классика: oxygen green into violet, through blue
-        {96, -100},  // Красное: green hem under a red top, through yellow
-        {175, 60},   // Фиолетовое: blue-violet into pink
+        {100, 105, 0},  // Классика: oxygen green into violet, through blue
+        {96, -100, 255}, // Красное: green hem under a red top
+        {175, 60, 0},   // Фиолетовое: blue-violet into pink
     };
+    // The substorm hem: nitrogen pink, reached going up the wheel through
+    // blue from every palette's hem.
+    constexpr uint8_t kStormHue = 235;
 
     struct Aurora final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 35);
-        PARAM(activity, "Активность", 1, 100, 50);
+        PARAM(activity, "Активность", 1, 100, 60);
         PARAM(palette, "Цвета", core::Select{FSTR("Классика;Красное;Фиолетовое"), 0});
         PARAM(forest, "Лес", core::Switch{true});
+        PARAM(flash, "Вспышка", core::Button{});
 
         void begin(core::Frame& f) override
         {
@@ -68,6 +75,7 @@ namespace
         {
             if (dtMs > 100) dtMs = 100;
             configure();
+            if (flash.pressed()) callStorm();
             substorm(dtMs);
 
             // A storm speeds the rays up 2.5x and the hem 1.5x.
@@ -85,15 +93,21 @@ namespace
             const uint8_t pal = uint8_t(palette) < 3 ? uint8_t(palette) : 0;
             const uint8_t hemHue = CORE_READ_BYTE(&kHues[pal].hem);
             const auto span = int16_t(int8_t(CORE_READ_BYTE(&kHues[pal].span)));
+            const uint8_t gap = CORE_READ_BYTE(&kHues[pal].gap);
+            // In a substorm the lower border turns pink. The hue walks there
+            // up the wheel through blue; green and pink mixed in RGB give
+            // grey-beige.
+            const auto toPink = int16_t(uint8_t(kStormHue - hemHue));
+            const uint8_t pink = scale8(storm_, 240);
             const bool trees = forest.on();
 
             for (uint8_t x = 0; x < w; ++x)
             {
                 // Per column: where the hem is and how bright the ray. The hem
-                // waves slowly around row 2-3, low enough for the trees to stand
-                // black against it; the rays are finer noise scrolling
-                // sideways, contrast-stretched so dark gaps open between folds.
-                const int32_t hem = core::q8(1.5) + (int16_t(inoise8(uint16_t(x * 22), slow)) - 128) * 8;
+                // waves slowly around row 4-5, just above the tree tops; the
+                // rays are finer noise scrolling sideways, contrast-stretched
+                // so dark gaps open between folds.
+                const int32_t hem = core::q8(4.5) + (int16_t(inoise8(uint16_t(x * 22), slow)) - 128) * 4;
                 int16_t r = int16_t(inoise8(uint16_t(x * 70 + fast), uint16_t(slow * 2 + 9000)));
                 r = int16_t((r - 90) * 3);
                 if (r < 0) r = 0;
@@ -131,13 +145,27 @@ namespace
                         lit = scale8(a, level);
                         // Hem hue up to 3 px above the hem, top hue from 9 px.
                         const int32_t up = dy < core::q8(3) ? 0 : (dy > core::q8(9) ? core::q8(6) : dy - core::q8(3));
-                        const auto hue = uint8_t(hemHue + (span * up) / core::q8(6));
-                        CRGB col = CHSV(hue, 230, 255);
-                        // In a substorm the hem flushes pink, as the real one does.
-                        if (storm_ != 0 && up < core::q8(3)) col = blend(col, CRGB(255, 50, 150), scale8(storm_, 150));
-                        c = col.nscale8(lit);
+                        // A gap palette does not walk the hue at all: it jumps
+                        // at the dark middle of the band, where nobody sees it.
+                        auto hue = gap != 0 ? uint8_t(up < core::q8(3) ? hemHue : hemHue + span)
+                                            : uint8_t(hemHue + (span * up) / core::q8(6));
+                        if (pink != 0)
+                        {
+                            // Full at the hem, gone 2 px above it.
+                            const int32_t near = dy < 0 ? 256 : (dy > core::q8(2) ? 0 : 256 - dy / 2);
+                            hue = uint8_t(hue + ((toPink * ((pink * near) >> 8)) >> 8));
+                        }
+                        if (gap != 0)
+                        {
+                            // A triangle over the path, peaking half way.
+                            const int32_t mid = up < core::q8(3) ? up : core::q8(6) - up;
+                            lit = scale8(lit, uint8_t(255 - (gap * mid) / core::q8(3)));
+                        }
+                        c = CRGB(CHSV(hue, 230, 255)).nscale8(lit);
                     }
-                    if (y >= 1 && y <= 4) glow += CRGB(c).nscale8(30);
+                    else
+                        c = CRGB(glow).nscale8(110); // the sky under the hem, lit by it: the trees' backdrop
+                    if (y >= 3 && y <= 7) glow += CRGB(c).nscale8(24);
 
                     // Stars: a fixed hashed sky, each twinkling at its own pace,
                     // washed out where the aurora is bright.
@@ -196,6 +224,15 @@ namespace
             meanStormS_ = uint16_t(core::sliderMapF(a, 600.0f, 30.0f));
         }
 
+        // The button: a storm that swells in 1.5 s rather than 5, or, if
+        // one is already fading, back to full from where it is now.
+        void callStorm()
+        {
+            rise_ = 1500;
+            if (stormClock_ == 0 || stormClock_ >= rise_ + kHoldMs)
+                stormClock_ = uint32_t(storm_) * rise_ / 255 + 1;
+        }
+
         // Substorms arrive at random (Poisson, mean `meanStormS_`), swell for
         // 5 s, hold 8 s and fade over 7 s.
         void substorm(uint16_t dtMs)
@@ -204,20 +241,26 @@ namespace
             {
                 // P(start this frame) = dt / mean.
                 if (uint32_t(random16()) * meanStormS_ < uint32_t(dtMs) * 65)
+                {
                     stormClock_ = 1;
+                    rise_ = 5000;
+                }
                 storm_ = 0;
                 return;
             }
             stormClock_ += dtMs;
-            if (stormClock_ < 5000)
-                storm_ = uint8_t(stormClock_ * 255 / 5000);
-            else if (stormClock_ < 13000)
+            if (stormClock_ < rise_)
+                storm_ = uint8_t(stormClock_ * 255 / rise_);
+            else if (stormClock_ < rise_ + kHoldMs)
                 storm_ = 255;
-            else if (stormClock_ < 20000)
-                storm_ = uint8_t(255 - (stormClock_ - 13000) * 255 / 7000);
+            else if (stormClock_ < rise_ + kHoldMs + kFadeMs)
+                storm_ = uint8_t(255 - (stormClock_ - rise_ - kHoldMs) * 255 / kFadeMs);
             else
                 stormClock_ = 0;
         }
+
+        static constexpr uint32_t kHoldMs = 8000;
+        static constexpr uint32_t kFadeMs = 7000;
 
         uint32_t slow_ = 0;
         uint32_t fast_ = 0;
@@ -225,6 +268,7 @@ namespace
         uint32_t stormClock_ = 0;
         uint16_t rate_ = 50;
         uint16_t meanStormS_ = 120;
+        uint16_t rise_ = 5000;
         int16_t speedSeen_ = -1;
         int16_t activitySeen_ = -1;
         uint8_t storm_ = 0;
