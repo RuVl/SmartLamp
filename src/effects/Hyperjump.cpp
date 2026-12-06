@@ -36,7 +36,7 @@ namespace
     struct Hyperjump final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 55);
-        PARAM(count, "Звёзды", 8, kMaxStars, 24);
+        PARAM(count, "Звёзды", 12, kMaxStars, 24); // 8 left the lamp nearly black (bright 0.026)
         PARAM(colored, "Цветные", core::Switch{true});
         PARAM(jumpButton, "Прыжок", core::Button{});
         // Where the flight is heading: shifts the vanishing point and the
