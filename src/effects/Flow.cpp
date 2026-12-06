@@ -49,7 +49,7 @@ namespace
         PARAM(change, "Изменчивость", 1, 100, 40);
         PARAM(tail, "Шлейф", 1, 100, 85);
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
-        PARAM(mode, "Режим", core::Select{FSTR("Поток;Вихри пламени;Разноцветные вихри"), 0});
+        PARAM(mode, "Режим", core::Select{FSTR("Поток;Вихри пламени;Разноцветные вихри"), 1});
 
         void begin(core::Frame& f) override
         {
@@ -65,15 +65,18 @@ namespace
                 changeSeen_ = change;
                 tailSeen_ = tail;
                 pxPerSec_ = int32_t(core::sliderMapF(speedSeen_, 1.0f, 10.0f) * 256.0f);
-                // Field evolution, noise units per ms in Q12: ~0.03 to ~1 cell
-                // a second, fine enough that the slow end still differs.
-                zRate_ = uint32_t(core::sliderMapF(changeSeen_, 0.008f, 0.25f) * 4096.0f + 0.5f);
+                // Field evolution, noise units per ms in Q12: ~0.04 to ~2.3
+                // cells a second. Up to 1 cell a second the streams bent so
+                // slowly that the whole slider looked the same for a minute.
+                zRate_ = uint32_t(core::sliderMapF(changeSeen_, 0.01f, 0.6f) * 4096.0f + 0.5f);
                 // Fade per 16 ms in Q4: down to 1/16 of a level, so 100 keeps
                 // whole streamlines.
                 fadeQ4_ = uint16_t(core::sliderMapF(int16_t(101 - tailSeen_), 8.0f, 320.0f));
             }
-            // Noise units per pixel: small scale = big, lazy swirls.
-            const auto sc = uint16_t(8 + (int32_t(scale) - 1) * 60 / 99);
+            // Noise units per pixel: small scale = big, lazy swirls (a third
+            // of a noise cell round the lamp: near-parallel lanes), large =
+            // tight eddies (seven cells round).
+            const auto sc = uint16_t(6 + (int32_t(scale) - 1) * 114 / 99);
             z_ += zRate_ * dtMs;
             const auto z = uint16_t(z_ >> 12);
             const uint8_t hue = uint8_t(hue_.advance(dtMs, 30) >> 8);
