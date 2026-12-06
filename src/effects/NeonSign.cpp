@@ -1,8 +1,9 @@
 // Neon sign: the lamp's text bent from glass tubes on a dark brick wall.
 //
 // The tubes are drawn twice: once in their pure colour and blurred - the glow
-// they throw on the bricks around them - and once on top with white-hot
-// cores. On start the letters strike one after another with the stutter of a
+// they throw on the bricks around them - and once on top with nearly white
+// cores. The glow is kept faint and a scrolling text gets 2-px letter gaps:
+// a 5x8 letter has 1-px counters, and a strong glow fills them in. On start the letters strike one after another with the stutter of a
 // cold tube; later, now and then, one letter misbehaves: it buzzes, flickers
 // or dies for a moment. Text that fits the matrix stands still, longer text
 // creeps past.
@@ -14,15 +15,21 @@
 #include "core/Font.h"
 #include "core/FrameOps.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
     using core::Q8;
 
-    constexpr const core::Font& kFont = core::kFont5x8;
-    constexpr int16_t kTop = 11;          // capitals on rows 5..10
+    // Text that fits stands still in 5x8; a longer one scrolls in 6x10, whose
+    // lowercase letters are a row taller and keep their counters open.
+    constexpr int16_t kTopSmall = 11;     // 5x8 capitals on rows 5..10
+    constexpr int16_t kTopLarge = 12;     // 6x10 capitals on rows 5..11
     constexpr uint8_t kGap = 10;          // between repeats of a scrolling text
     constexpr uint16_t kStrikeMs = 260;   // one letter's ignition stutter
+
+    // What the sign says while the text slot is empty.
+    const char kPlaceholder[] CORE_PROGMEM = "ОТКРЫТО";
 
     // Brightness of a cold tube striking, `t` ms into its ignition: a weak
     // flash, dark, a second try, a dip, then steady. Each phase lasts several
@@ -64,7 +71,21 @@ namespace
         {
             if (text.changed()) restart();
             const char* s = text.str();
-            const uint16_t width = core::textWidth(kFont, s);
+            char placeholder[sizeof kPlaceholder];
+            if (*s == 0)
+            {
+                for (size_t i = 0; i < sizeof kPlaceholder; ++i)
+                    placeholder[i] = char(CORE_READ_BYTE(&kPlaceholder[i]));
+                s = placeholder;
+            }
+            uint16_t width = core::textWidth(core::kFont5x8, s);
+            spacing_ = 1;
+            large_ = width > f.width();
+            if (large_)
+            {
+                spacing_ = 2;
+                width = core::textWidth(core::kFont6x10, s, spacing_);
+            }
 
             if (age_ < 60000) age_ = uint16_t(age_ + dtMs);
             hum_ += dtMs;
@@ -81,7 +102,9 @@ namespace
             else
             {
                 const float pxPerS = core::sliderMapF(speed, 1.5f, 15.0f);
-                scroll_ += uint32_t(pxPerS * 256.0f * float(dtMs) / 1000.0f);
+                carry_ += uint32_t(pxPerS * 65536.0f * float(dtMs) / 1000.0f);   // 1/65536 px
+                scroll_ += carry_ >> 8;
+                carry_ &= 0xFF;
                 if (scroll_ >= period) scroll_ -= period;
                 x0 = -Q8(scroll_);
             }
@@ -90,8 +113,7 @@ namespace
             f.clear();
             tubes(f, s, x0, period, false);
             core::blur2d(f, 172);
-            core::blur2d(f, 150);
-            f.scale(150);   // the glow is light on bricks, dimmer than the tube
+            f.scale(60);    // light on bricks, well below the tube, so gaps stay dark
             if (wall.on()) bricks(f);
             // The tubes themselves, cores nearly white.
             visible_ = 0;
@@ -103,6 +125,7 @@ namespace
         {
             age_ = 0;
             scroll_ = 0;
+            carry_ = 0;
             bad_ = 0xFF;
             // The first fault comes soon after the sign is lit, so the owner
             // sees what Капризность does; later ones at its own pace.
@@ -126,7 +149,8 @@ namespace
                 for (uint32_t cp = core::utf8Next(p); cp != 0; cp = core::utf8Next(p), ++letter)
                 {
                     const uint8_t g = core::glyphOf(cp);
-                    const uint8_t w = core::glyphWidth(kFont, g);
+                    const core::Font& font = large_ ? core::kFont6x10 : core::kFont5x8;
+                    const uint8_t w = core::glyphWidth(font, g);
                     if (g == core::kGlyphSpace) ++word;
                     if (gx + core::q8(w) > 0 && gx < core::q8(f.width()))
                     {
@@ -135,12 +159,12 @@ namespace
                         if (lv > 0)
                         {
                             CRGB c = (word & 1) ? c2 : c1;
-                            if (cores) c = blend(c, CRGB::White, 110);
+                            if (cores) c = blend(c, CRGB::White, 170);
                             c.nscale8_video(lv);
-                            core::drawGlyph(f, kFont, g, gx, kTop, c, 1, core::Blend::Add);
+                            core::drawGlyph(f, font, g, gx, large_ ? kTopLarge : kTopSmall, c, 1, core::Blend::Add);
                         }
                     }
-                    gx += core::q8(w + 1);
+                    gx += core::q8(w + spacing_);
                 }
                 x += Q8(period);
             } while (period != 0 && x < core::q8(f.width()));
@@ -155,9 +179,9 @@ namespace
             if (i != bad_) return 255;
             switch (badKind_)
             {
-            case 0:   // a buzz: the letter wavers at a few hertz
-                return uint8_t(150 + scale8(sin8(uint8_t(badAge_ / 3)), 105));
-            case 1:   // flickers: two drop-outs
+            case 0:   // a buzz: the letter wavers, a little over once a second
+                return uint8_t(150 + scale8(core::isin8(uint8_t(badAge_ / 3)), 105));
+            case 1:   // flickers: four short drop-outs in 2.2 s
                 return (badAge_ % 700) < 90 ? 20 : 255;
             default:  // dead for a while, then strikes again
                 if (badAge_ < 1800) return 0;
@@ -188,6 +212,8 @@ namespace
                 return;
             }
             // Only a letter in sight: a fault off-screen is a fault nobody sees.
+            // visible_ holds the first 32 letters only; a longer text just
+            // has well-behaved letters after the 32nd.
             uint8_t n = 0;
             for (uint32_t v = visible_; v != 0; v &= v - 1) ++n;
             uint8_t pick = random8(n);
@@ -226,12 +252,15 @@ namespace
         }
 
         uint32_t scroll_ = 0;   // Q8 px
+        uint32_t carry_ = 0;    // 1/65536 px not yet in scroll_
         uint32_t hum_ = 0;
         uint16_t age_ = 0;      // ms since the sign was switched on, saturating
         uint32_t nextBad_ = 0;  // ms until the next letter acts up
         uint16_t badAge_ = 0;
         uint8_t bad_ = 0xFF;    // the misbehaving letter, 0xFF for none
         uint8_t badKind_ = 0;
+        uint8_t spacing_ = 1;
+        bool large_ = false;
         uint32_t visible_ = 0;  // letters on screen in the last frame, a bit each
     };
 }
