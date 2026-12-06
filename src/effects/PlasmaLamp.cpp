@@ -51,7 +51,7 @@ namespace
                 speedSeen_ = speed;
                 // Turns of the star a second: the original's legs swung at
                 // 0.2..2 Hz; a lamp is happier at the slow end.
-                rate_ = int32_t(core::sliderMapF(speedSeen_, 40.0f, 1200.0f));
+                rate_ = int32_t(core::sliderMapF(speedSeen_, 40.0f, 600.0f));
             }
             const uint16_t a = swing_.advance(dtMs, rate_);
             const uint16_t turn = turn_.advance(dtMs, rate_ / 12); // the pair revolving
