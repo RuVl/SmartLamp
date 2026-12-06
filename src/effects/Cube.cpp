@@ -59,7 +59,7 @@ namespace
 
             if (trail.on())
             {
-                // A trail of about two cube lengths whatever the speed.
+                // A trail of about one cube length whatever the speed.
                 const uint32_t k = 2 + uint32_t(pace_) * 3 / (256 * n);
                 f.fade(core::dtFade(dtMs, uint8_t(k > 80 ? 80 : k)));
             }
