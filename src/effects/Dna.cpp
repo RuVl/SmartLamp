@@ -29,8 +29,9 @@ namespace
             const uint16_t spin = spin_.advance(dtMs, int32_t(core::sliderMapF(speed, 100.0f, 1600.0f)));
             const auto hue = uint8_t(hue_.advance(dtMs, 60) >> 8);
             // Twist per step along the axis: from a lazy half turn over the
-            // whole length to two full turns.
-            const auto perStep = uint16_t(2048 + (int32_t(twist) - 1) * 6144 / 99);
+            // whole length to one and a quarter; with more, a half turn is
+            // under four rows and the strands merge into stripes.
+            const auto perStep = uint16_t(2048 + (int32_t(twist) - 1) * 3072 / 99);
             const bool across = uint8_t(orient) == 1;
             const uint8_t len = across ? f.width() : f.height();
             const uint8_t span = across ? f.height() : f.width();
@@ -61,7 +62,7 @@ namespace
                         if (!withRungs || (h & 1) || (s % 3) != 1) continue;
                         // Dim, in a colour between the strands' (mixing the two
                         // themselves would give grey).
-                        const CRGB c = p(fold(p, uint8_t(s * 8 + hue + 64)), 55);
+                        const CRGB c = p(fold(p, uint8_t(s * 3 + hue + 64)), 55);
                         line(f, across, along, mid + off, mid - off, c);
                         continue;
                     }
@@ -71,13 +72,15 @@ namespace
                     const bool drawA = (pass == 2) == (depth > 0);
                     const int32_t d = drawA ? depth : -depth; // -32767..32767
                     const auto bri = uint8_t(150 + (d >> 8) * 105 / 128);
-                    const CRGB c = p(fold(p, uint8_t(s * 8 + hue + (drawA ? 0 : 128))), bri);
+                    const CRGB c = p(fold(p, uint8_t(s * 3 + hue + (drawA ? 0 : 128))), bri);
                     const core::Q8 o = drawA ? mid + off : mid - off;
                     if (across)
                         core::discWu(f, along, o, kRope, c, core::Blend::Max);
                     else
                         core::discWu(f, o, along, kRope, c, core::Blend::Max);
                 }
+            // Per frame on purpose: a slight softening of the discs, not a
+            // time-based smear (the fade above is the time-based part).
             core::blur2d(f, 12);
         }
 
