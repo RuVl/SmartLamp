@@ -117,19 +117,26 @@ namespace
             const auto dens = uint8_t(density);
             const bool incandescent = warm.on();
 
-            // Reseeded every frame: pixel i always gets the same offset,
-            // speed and colour salt, so nothing needs storing.
-            uint16_t prng = 11337;
+            // A hash of the pixel index: pixel i always gets the same offset,
+            // speed and colour salt, so nothing needs storing. The
+            // original's 16-bit LCG stepped from pixel to pixel correlates
+            // neighbours, and on a 16-wide matrix whole rows and columns
+            // twinkled in sync; a finalising mix (murmur3's) has no such
+            // structure.
+            uint32_t i = 0;
             for (uint8_t y = 0; y < f.height(); ++y)
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    prng = uint16_t(prng * 2053) + 1384;
-                    const uint16_t offset = prng;
-                    prng = uint16_t(prng * 2053) + 1384;
+                    uint32_t h = (++i) * 0x9E3779B1u;
+                    h ^= h >> 15;
+                    h *= 0x85EBCA6Bu;
+                    h ^= h >> 13;
+                    const auto offset = uint16_t(h);
+                    const auto bits = uint8_t(h >> 16);
                     // Speed 1.0 .. 2.9x, in Q5.3.
-                    const auto speedQ53 = uint8_t(((((prng & 0xFF) >> 4) + (prng & 0x0F)) & 0x0F) + 0x08);
+                    const auto speedQ53 = uint8_t((((bits >> 4) + (bits & 0x0F)) & 0x0F) + 0x08);
                     const uint32_t myClock = ((clock32 * speedQ53) >> 3) + offset;
-                    const auto salt = uint8_t(prng >> 8);
+                    const auto salt = uint8_t(h >> 24);
 
                     const CRGB c = oneTwinkle(pal, myClock, salt, dens, incandescent);
                     const uint8_t cLight = c.getAverageLight();
