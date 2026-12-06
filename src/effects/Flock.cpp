@@ -2,13 +2,16 @@
 // turns towards the heading of its neighbours and drifts towards their
 // centre; together that is a flock that swirls, splits and regroups. A red
 // predator hunts the nearest bird and scatters the flock when it comes close.
-// The matrix is a torus: what flies out of one edge comes in at the other.
+// The lamp is a tube: birds fly round it through the joint, and the floor and
+// the ceiling are real - the flock turns away from them instead of vanishing
+// at the top and coming back at the bottom.
 //
 // After Aurora's PatternFlock (MIT), rewritten in fixed point.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/FrameOps.h"
 #include "core/Osc.h"
@@ -19,27 +22,36 @@
 namespace
 {
     constexpr uint8_t kMaxBirds = 16;
-    constexpr int32_t kSide = 16 * 256; // world size, Q8 px
+    constexpr int32_t kTop = 15 * 256; // highest row centre, Q8 px
+    constexpr int32_t kEdge = 3 * 256; // the birds start to turn this far from the floor or the ceiling
 
     struct Bird
     {
-        int16_t x, y;   // Q8 px, 0..kSide
+        int16_t x, y;   // Q8 px: x round the lamp 0..16 px, y 0..kTop
         int16_t vx, vy; // Q8 px/s
     };
 
-    // Shortest offset on the torus.
-    inline int32_t wrapDelta(int32_t d)
+    // Moves a bird on by its velocity: round the lamp, and kept between the
+    // floor and the ceiling (a bird that still reaches one bounces off it).
+    inline void fly(Bird& b, uint16_t dtMs)
     {
-        if (d > kSide / 2) return d - kSide;
-        if (d < -kSide / 2) return d + kSide;
-        return d;
+        b.x = int16_t(core::wrapQ8(b.x + b.vx * int32_t(dtMs) / 1000));
+        int32_t y = b.y + b.vy * int32_t(dtMs) / 1000;
+        if (y < 0 || y > kTop)
+        {
+            y = y < 0 ? 0 : kTop;
+            b.vy = int16_t(-b.vy);
+        }
+        b.y = int16_t(y);
     }
 
-    inline int16_t wrapPos(int32_t p)
+    // Push away from the floor and the ceiling, Q8 px/s^2: nothing in the
+    // middle, growing over the last kEdge.
+    inline int32_t edgeAvoid(int32_t y)
     {
-        while (p < 0) p += kSide;
-        while (p >= kSide) p -= kSide;
-        return int16_t(p);
+        if (y < kEdge) return (kEdge - y) * 8;
+        if (y > kTop - kEdge) return -(y - (kTop - kEdge)) * 8;
+        return 0;
     }
 
     // |v| approximated by the octagonal norm max + min/2: within 12 %, no root.
@@ -73,13 +85,13 @@ namespace
             f.clear();
             for (Bird& b : birds_)
             {
-                b.x = int16_t(random16(kSide));
-                b.y = int16_t(random16(kSide));
+                b.x = int16_t(random16(16 * 256));
+                b.y = int16_t(random16(kTop));
                 const uint8_t a = random8();
                 b.vx = int16_t((int32_t(core::icos8(a)) - 128) * 8);
                 b.vy = int16_t((int32_t(core::isin8(a)) - 128) * 8);
             }
-            hawk_ = Bird{0, 0, 300, 200};
+            hawk_ = Bird{0, 2 * 256, 300, 200};
             fresh_ = true;
         }
 
@@ -125,8 +137,7 @@ namespace
                 Bird& b = birds_[i];
                 const int16_t ox = b.x;
                 const int16_t oy = b.y;
-                b.x = wrapPos(b.x + b.vx * int32_t(sim) / 1000);
-                b.y = wrapPos(b.y + b.vy * int32_t(sim) / 1000);
+                fly(b, sim);
                 // Stay clear of the rainbow's red end: red is the predator's.
                 draw(f, ox, oy, b, p(uint8_t(i * 10 + 50)));
             }
@@ -134,8 +145,7 @@ namespace
             {
                 const int16_t ox = hawk_.x;
                 const int16_t oy = hawk_.y;
-                hawk_.x = wrapPos(hawk_.x + hawk_.vx * int32_t(sim) / 1000);
-                hawk_.y = wrapPos(hawk_.y + hawk_.vy * int32_t(sim) / 1000);
+                fly(hawk_, sim);
                 draw(f, ox, oy, hawk_, CRGB(255, 0, 0));
                 core::discWu(f, hawk_.x, hawk_.y, core::q8(1.0), CRGB(255, 10, 0), core::Blend::Max);
             }
@@ -155,8 +165,8 @@ namespace
             {
                 if (j == i) continue;
                 const Bird& o = birds_[j];
-                const int32_t dx = wrapDelta(int32_t(o.x) - b.x);
-                const int32_t dy = wrapDelta(int32_t(o.y) - b.y);
+                const int32_t dx = core::dxWrapQ8(int32_t(o.x) - b.x);
+                const int32_t dy = int32_t(o.y) - b.y;
                 const int32_t d2 = (dx * dx + dy * dy) >> 8; // Q8 px^2
                 if (d2 < sep2)
                 {
@@ -193,8 +203,8 @@ namespace
             }
             if (hunt)
             {
-                const int32_t dx = wrapDelta(int32_t(hawk_.x) - b.x);
-                const int32_t dy = wrapDelta(int32_t(hawk_.y) - b.y);
+                const int32_t dx = core::dxWrapQ8(int32_t(hawk_.x) - b.x);
+                const int32_t dy = int32_t(hawk_.y) - b.y;
                 const int32_t d = norm(dx, dy);
                 if (d < 4 * 256)
                 {
@@ -208,6 +218,7 @@ namespace
             // perfectly straight line.
             ax += nudgeX_[i] * 3;
             ay += nudgeY_[i] * 3;
+            ay += edgeAvoid(b.y);
 
             int32_t vx = b.vx + dv(ax, dtMs);
             int32_t vy = b.vy + dv(ay, dtMs);
@@ -221,8 +232,8 @@ namespace
             int32_t tx, ty;
             if (hunterHeld)
             {
-                tx = wrapDelta(int32_t(hunterX) - hawk_.x);
-                ty = wrapDelta(int32_t(hunterY) - hawk_.y);
+                tx = core::dxWrapQ8(int32_t(hunterX) - hawk_.x);
+                ty = int32_t(hunterY) - hawk_.y;
             }
             else
             {
@@ -231,8 +242,8 @@ namespace
                 tx = ty = 0;
                 for (uint8_t i = 0; i < n; ++i)
                 {
-                    const int32_t dx = wrapDelta(int32_t(birds_[i].x) - hawk_.x);
-                    const int32_t dy = wrapDelta(int32_t(birds_[i].y) - hawk_.y);
+                    const int32_t dx = core::dxWrapQ8(int32_t(birds_[i].x) - hawk_.x);
+                    const int32_t dy = int32_t(birds_[i].y) - hawk_.y;
                     const int32_t d = norm(dx, dy);
                     if (d < best)
                     {
@@ -244,7 +255,7 @@ namespace
             }
             // A heavy, slower hunter: it turns wide and the birds outrun it.
             int32_t vx = hawk_.vx + dv(tx * 2, dtMs);
-            int32_t vy = hawk_.vy + dv(ty * 2, dtMs);
+            int32_t vy = hawk_.vy + dv(ty * 2 + edgeAvoid(hawk_.y), dtMs);
             limit(vx, vy, vMax_ / 3, vMax_ * 3 / 4);
             hawk_.vx = int16_t(vx);
             hawk_.vy = int16_t(vy);
@@ -265,21 +276,15 @@ namespace
             }
         }
 
-        // A short line from the last position keeps the trail continuous,
-        // unless the bird just wrapped round an edge.
+        // A short line from the last position keeps the trail continuous;
+        // across the joint it starts a step back, the short way round.
         void draw(core::Frame& f, int16_t ox, int16_t oy, const Bird& b, CRGB c) const
         {
-            const int32_t jx = int32_t(b.x) - ox;
+            const int32_t jx = core::dxWrapQ8(int32_t(b.x) - ox);
             const int32_t jy = int32_t(b.y) - oy;
             if (!fresh_ && jx < 256 && jx > -256 && jy < 256 && jy > -256 && (jx != 0 || jy != 0))
-                core::lineWu(f, ox, oy, b.x, b.y, c, core::Blend::Max);
+                core::lineWu(f, b.x - jx, oy, b.x, b.y, c, core::Blend::Max);
             core::pointWu(f, b.x, b.y, c);
-            // The edge: draw the copy on the far side as it crosses.
-            const bool right = b.x > kSide - 256;
-            const bool top = b.y > kSide - 256;
-            if (right) core::pointWu(f, b.x - kSide, b.y, c);
-            if (top) core::pointWu(f, b.x, b.y - kSide, c);
-            if (right && top) core::pointWu(f, b.x - kSide, b.y - kSide, c);
         }
 
         Bird birds_[kMaxBirds] = {};
