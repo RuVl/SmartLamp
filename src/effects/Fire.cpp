@@ -1,83 +1,276 @@
+// Fire: tongues of flame rising off a solid bed of embers, with sparks.
+//
+// The flame is not simulated, it is sampled: a 3D noise field scrolls upwards
+// through the matrix, and every row subtracts a little more "heat" than the
+// one below, so the noise survives as tall tongues at the bottom and only its
+// peaks reach the top. Noise is continuous in space and time, so neighbouring
+// columns belong to the same tongue and no slider position can make it blink.
+// Idea: Fire2021 by Stefan Petrick (noise minus a height gradient). Own code.
+
 #include <FastLED.h>
 
+#include "core/Curve.h"
+#include "core/Draw.h"
+#include "core/Flash.h"
 #include "core/Registry.h"
 
 namespace
 {
+    constexpr uint8_t kMaxSparks = 8;
+
+    // Flame colours, cold to hot: 5 stops at fixed heat values. Each is a
+    // metal salt or a fuel the colour comes from, which is how people know
+    // fire colours. Index 0 (Обычный) is rebuilt from the hue parameter.
+    // The stops sit low, so most of the flame's body is past the red stop
+    // and the yellow core reaches half way up. Tables indexed at run time go
+    // to flash: a constexpr array would be copied into RAM.
+    constexpr uint8_t kStops = 5;
+    const uint8_t kStopAt[kStops] CORE_PROGMEM = {0, 40, 90, 150, 230};
+    constexpr uint8_t kFlames = 7;
+    const uint8_t kFlameRgb[kFlames][kStops][3] CORE_PROGMEM = {
+        {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}},                         // Обычный
+        {{0, 0, 0}, {90, 0, 4}, {230, 0, 24}, {255, 50, 60}, {255, 180, 170}},           // Литий
+        {{0, 0, 0}, {0, 50, 20}, {0, 170, 70}, {40, 255, 150}, {190, 255, 230}},         // Медь
+        {{0, 0, 0}, {40, 0, 70}, {130, 20, 200}, {200, 110, 255}, {245, 210, 255}},      // Калий
+        {{0, 0, 0}, {0, 8, 80}, {0, 60, 230}, {60, 160, 255}, {200, 235, 255}},          // Спирт
+        {{0, 0, 0}, {60, 0, 60}, {170, 0, 150}, {230, 60, 230}, {255, 190, 255}},        // Рубидий
+        {{0, 0, 0}, {60, 0, 0}, {170, 10, 0}, {240, 70, 0}, {255, 160, 40}},             // Магма
+    };
+
     struct Fire final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(cooling, "Остывание", 10, 100, 55);
         PARAM(spark, "Искры", 10, 200, 120);
         PARAM(hue, "Оттенок пламени", 0, 60, 10);
+        PARAM(scale, "Масштаб", 1, 100, 40);
+        PARAM(palette, "Палитра", core::Select{FSTR("Обычный;Литий;Медь;Калий;Спирт;Рубидий;Магма"), 0});
 
         void begin(core::Frame& f) override
         {
-            for (uint16_t i = 0; i < f.count(); ++i) heat_[i] = 0;
+            f.clear();
+            for (uint8_t& h : heat_) h = 0;
+            z_ = uint32_t(random16()) << 8;
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            // Simulation runs on its own clock. The lamp renders at a fixed rate,
-            // so an effect must never assume "one call == one step" - it advances
-            // by the time that actually passed. This is why speed looks the same
-            // on the board and in the simulator, with the web panel open or not.
-            const uint16_t stepMs = uint16_t(1000 / (10 + int(speed)));
-            accumulator_ += dtMs;
-            while (accumulator_ >= stepMs)
-            {
-                accumulator_ -= stepMs;
-                advance(f);
-            }
-            draw(f);
+            // A stalled frame (a flash write, a WiFi reconnect) must not throw
+            // the noise forward by a lattice cell: past ~3 frames the jump would
+            // read as a cut, so the flame just runs a little late instead.
+            if (dtMs > 50) dtMs = 50;
+            configure();
+
+            // Everything moves by time, not by call count: the lamp renders at a
+            // fixed rate and a late frame simply covers more ground. Positions
+            // are in noise units x256 so a slow flame still moves every frame.
+            rise_ += uint32_t(risePerMs_) * dtMs;
+            z_ += uint32_t(risePerMs_ / 3) * dtMs;
+            drift_ += uint32_t(risePerMs_ / 2) * dtMs;
+
+            burn(f, dtMs);
+            sparks(f, dtMs);
         }
 
     private:
-        // One column of the matrix is one independent flame.
-        void advance(core::Frame& f)
+        // Slider values are turned into rates only when they change: a few
+        // float operations per frame would be cheap, but there is no reason to
+        // pay for them, and the palette has to be rebuilt anyway.
+        void configure()
         {
-            const uint8_t w = f.width();
-            const uint8_t h = f.height();
+            const int16_t s = speed;
+            const int16_t c = cooling;
+            const int16_t k = scale;
+            const int16_t h = hue;
+            const int16_t p = palette;
+            if (s == speedSeen_ && c == coolingSeen_ && k == scaleSeen_ && h == hueSeen_ && p == paletteSeen_) return;
+            speedSeen_ = s;
+            coolingSeen_ = c;
+            scaleSeen_ = k;
+            hueSeen_ = h;
+            paletteSeen_ = p;
 
-            for (uint8_t x = 0; x < w; ++x)
+            // Noise units per pixel: 256 is one lattice cell of inoise8, so 90
+            // puts a tongue every ~3 px and 30 one every ~8 px.
+            // Rise speed is set in pixels a second and converted to noise
+            // units, so the scale does not change it: 1 is a lazy hearth, 100
+            // a roaring one at 1 px a frame, which still reads as rising
+            // tongues because the noise is continuous.
+            stepX_ = uint8_t(core::expMap(k, 1, 100, 90, 30)); // big slider = big tongues
+            stepY_ = uint8_t(stepX_ / 3);                      // tongues taller than wide
+            const float pxPerS = core::sliderMapF(s, 5.0f, 60.0f);
+            risePerMs_ = uint32_t(pxPerS * float(stepY_) * 256.0f / 1000.0f + 0.5f);
+            // Spark rise in Q8 pixels per ms, x256 for the vy share.
+            sparkRise_ = uint16_t(pxPerS * 1.4f * 256.0f * 65536.0f / 255000.0f + 0.5f);
+
+            // "Остывание" keeps its old meaning: more = a lower flame. It is the
+            // heat every row above the bed loses, in palette units. Even the
+            // bottom of the slider keeps tongues rather than a wall of fire.
+            loss_ = uint8_t(5 + ((c - 10) * 11) / 90);
+
+            buildPalette(uint8_t(p), uint8_t(h));
+        }
+
+        void buildPalette(uint8_t which, uint8_t tint)
+        {
+            CRGB stop[kStops];
+            if (which == 0 || which >= kFlames)
             {
-                uint8_t* col = &heat_[size_t(x) * h];
-
-                // Cool every cell a little; the taller the matrix, the less each
-                // step may take, or the flame never reaches the top.
-                for (uint8_t y = 0; y < h; ++y)
-                {
-                    const uint8_t loss = random8(0, uint8_t((int(cooling) * 10) / h + 2));
-                    col[y] = qsub8(col[y], loss);
-                }
-
-                // Heat drifts upwards, smeared across the two cells below.
-                for (uint8_t y = uint8_t(h - 1); y >= 2; --y)
-                    col[y] = uint8_t((col[y - 1] + col[y - 2] + col[y - 2]) / 3);
-
-                // New embers at the base.
-                if (random8() < uint8_t(spark))
-                    col[random8(2)] = qadd8(col[random8(2)], random8(160, 255));
+                // The classic flame, turned by "Оттенок пламени": 0 is a deep red
+                // fire, 60 a yellow-green one. Saturation falls towards the core
+                // so the hottest part is always near white.
+                // The default 10 lands on the red-orange-yellow of wood fire;
+                // 0 wraps a little into crimson.
+                const auto b = uint8_t(tint - 8);
+                stop[0] = CRGB::Black;
+                stop[1] = CHSV(b, 255, 190);
+                stop[2] = CHSV(uint8_t(b + 14), 255, 255);
+                stop[3] = CHSV(uint8_t(b + 30), 200, 255);
+                stop[4] = CHSV(uint8_t(b + 40), 90, 255);
+            }
+            else
+            {
+                for (uint8_t i = 0; i < kStops; ++i)
+                    stop[i] = CRGB(CORE_READ_BYTE(&kFlameRgb[which][i][0]), CORE_READ_BYTE(&kFlameRgb[which][i][1]),
+                                   CORE_READ_BYTE(&kFlameRgb[which][i][2]));
+            }
+            // Sixteen entries, each a linear blend between the stops around it.
+            for (uint8_t e = 0; e < 16; ++e)
+            {
+                const uint8_t at = uint8_t(e * 17);
+                uint8_t i = 0;
+                while (i + 2 < kStops && CORE_READ_BYTE(&kStopAt[i + 1]) < at) ++i;
+                const uint8_t lo = CORE_READ_BYTE(&kStopAt[i]);
+                const uint8_t hi = CORE_READ_BYTE(&kStopAt[i + 1]);
+                const uint8_t t = at >= hi ? 255 : uint8_t(((at - lo) * 255) / (hi - lo));
+                pal_[e] = blend(stop[i], stop[i + 1], t);
             }
         }
 
-        void draw(core::Frame& f)
+        void burn(core::Frame& f, uint16_t dtMs)
         {
-            const uint8_t base = uint8_t(hue);
-            for (uint8_t x = 0; x < f.width(); ++x)
-                for (uint8_t y = 0; y < f.height(); ++y)
+            const uint8_t w = f.width();
+            const uint8_t h = f.height();
+            const uint16_t rise = uint16_t(rise_ >> 8);
+            const uint16_t z = uint16_t(z_ >> 8);
+
+            // Temporal low-pass on the heat map: the noise is already smooth, but
+            // at a high speed one frame can still swap a dark and a bright cell,
+            // which is exactly the flicker the eye reads as a strobe. The share
+            // of the new value is per 16 ms, so late frames catch up more.
+            uint16_t k = uint16_t((uint32_t(150) * dtMs) >> 4);
+            if (k > 255) k = 255;
+
+            for (uint8_t y = 0; y < h; ++y)
+            {
+                // The flame leans and sways as a whole: each row is shifted by a
+                // slow 1D noise, so a tongue bends instead of every column
+                // twitching on its own.
+                const int16_t sway =
+                    int16_t((int16_t(inoise8(uint16_t(y * 40), uint16_t(drift_ >> 8))) - 128) * y / 8);
+                // Heat this row loses. Growing faster than the height (y * (8 + y))
+                // keeps the body of the flame full and thins out only the tips;
+                // a straight ramp gives a flat-topped wall of fire.
+                const int16_t lift = y < 2 ? 0 : int16_t((uint16_t(loss_) * (y - 1) * (8 + y)) >> 4);
+                // The bottom rows are the bed of embers: always burning.
+                const int16_t bed = y < 4 ? int16_t(100 - y * 30) : 0;
+
+                for (uint8_t x = 0; x < w; ++x)
                 {
-                    const uint8_t t = heat_[(size_t(x) * f.height()) + y];
-                    // HeatColor gives the classic black-red-yellow-white ramp;
-                    // the hue parameter tints it towards green or violet flame.
-                    CRGB c = HeatColor(t);
-                    if (base != 0) c = blend(c, CHSV(base, 255, t), uint8_t(base * 4));
-                    f.at(x, y) = c;
+                    const uint16_t nx = uint16_t(x * stepX_ + sway);
+                    const uint16_t ny = uint16_t(y * stepY_ - rise);
+                    // inoise8 hugs the middle of its range; stretch it so a
+                    // tongue is either clearly burning or clearly gone.
+                    int16_t n = int16_t(inoise8(nx, ny, z));
+                    n = int16_t(((n - 128) * 3) / 2 + 128);
+
+                    // A slight taper at the sides makes the flame a shape, not
+                    // a wall.
+                    const int16_t edge = int16_t((x < w / 2 ? (w / 2 - 1 - x) : (x - w / 2)) * 5);
+
+                    int16_t target = n + bed - lift - edge;
+                    if (target < 0) target = 0;
+                    if (target > 255) target = 255;
+
+                    uint8_t& cell = heat_[uint16_t(y) * w + x];
+                    cell = uint8_t(cell + ((int16_t(target) - cell) * int16_t(k) >> 8));
+                    f.at(x, y) = ColorFromPalette(pal_, cell, 255, LINEARBLEND_NOWRAP);
                 }
+            }
         }
 
+        // Sparks: a few bright dots that leave the flame tips and climb on,
+        // wobbling, until they burn out. "Искры" 10 is none, 11 is one, 200 is
+        // eight.
+        void sparks(core::Frame& f, uint16_t dtMs)
+        {
+            const uint8_t want = uint8_t(((int16_t(spark) - 10) * kMaxSparks + 189) / 190);
+            const uint8_t w = f.width();
+            const uint8_t h = f.height();
+            for (uint8_t i = 0; i < kMaxSparks; ++i)
+            {
+                Spark& s = sparks_[i];
+                if (s.life == 0)
+                {
+                    // Only the first `want` slots respawn, and each one waits a
+                    // random while, so sparks leave one by one, not in volleys.
+                    if (i >= want || random8() > uint8_t(dtMs / 2)) continue;
+                    // Born at the tip of whatever tongue is under it, so a spark
+                    // always comes out of the fire, never out of the dark.
+                    const uint8_t x = uint8_t(2 + random8(uint8_t(w - 4)));
+                    uint8_t y = uint8_t(h - 1);
+                    while (y > 2 && heat_[uint16_t(y) * w + x] < 80) --y;
+                    if (y < 4) continue; // no tongue here right now: try later
+                    s.x = int16_t(core::q8(x));
+                    s.y = int16_t(core::q8(y));
+                    s.vy = random8(150, 255);
+                    s.life = random8(180, 255);
+                    continue;
+                }
+                // Faster than the flame that threw it: up to 1.4x its rise.
+                s.y = int16_t(s.y + int16_t((uint32_t(sparkRise_) * s.vy * dtMs) >> 16));
+                // Sideways along a slow noise curve per spark: a random step
+                // every frame would make it jitter instead of drift.
+                const int16_t wob = int16_t(inoise8(uint16_t(i * 97), uint16_t(s.y)) - 128);
+                s.x = int16_t(s.x + ((wob * int16_t(dtMs)) >> 7));
+                const uint8_t decay = uint8_t(1 + (dtMs * 3 >> 4));
+                s.life = s.life > decay ? uint8_t(s.life - decay) : 0;
+                if (s.y >= int16_t(core::q8(h)) || s.x < 0 || s.x > int16_t(core::q8(w - 1))) s.life = 0;
+                if (s.life == 0) continue;
+                // Orange to yellow as it cools, never the near-white top of the
+                // palette. A Wu dot spreads one pixel of light over four, so the
+                // colour is pushed to full brightness and then scaled by life:
+                // doubling the channels would clip red first and turn the
+                // spark khaki.
+                CRGB c = ColorFromPalette(pal_, uint8_t(100 + scale8(s.life, 60)), 255, LINEARBLEND_NOWRAP);
+                c.maximizeBrightness(s.life);
+                core::pointWu(f, s.x, s.y, c, core::Blend::Max);
+            }
+        }
+
+        struct Spark
+        {
+            int16_t x, y; // Q8.8 pixels
+            uint8_t vy;   // share of the flame's rise, 255 = 1.4x
+            uint8_t life;
+        };
+
         uint8_t heat_[MATRIX_WIDTH * MATRIX_HEIGHT] = {};
-        uint16_t accumulator_ = 0;
+        CRGBPalette16 pal_;
+        Spark sparks_[kMaxSparks] = {};
+        uint32_t rise_ = 0;
+        uint32_t z_ = 0;
+        uint32_t drift_ = 0;
+        uint32_t risePerMs_ = 0;
+        uint16_t sparkRise_ = 0;
+        int16_t speedSeen_ = -1;
+        int16_t coolingSeen_ = -1;
+        int16_t scaleSeen_ = -1;
+        int16_t hueSeen_ = -1;
+        int16_t paletteSeen_ = -1;
+        uint8_t stepX_ = 40;
+        uint8_t stepY_ = 30;
+        uint8_t loss_ = 16;
     };
 }
 
