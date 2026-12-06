@@ -3,12 +3,16 @@
 // drag. "Город" puts a skyline with lit windows on the horizon and a river
 // below it that mirrors the sky with a wobble.
 //
+// The lamp is a tube: rockets go up anywhere round it, sparks fly across the
+// joint, and the river's ripple borrows light from the other side of it.
+//
 // Ideas: jasoncoon's fireworks gist, WLED's particle-system fireworks. Own
 // implementation.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Flash.h"
 #include "core/FrameOps.h"
@@ -65,8 +69,6 @@ namespace
     // 6/s in one Euler step would reverse every spark.
     constexpr uint16_t kMaxStepMs = 40;
 
-    inline uint8_t clampX(int32_t x, uint8_t w) { return uint8_t(x < 0 ? 0 : (x >= w ? w - 1 : x)); }
-
     struct Fireworks final : core::Effect
     {
         PARAM(rate, "Запуски", 1, 100, 40);
@@ -93,8 +95,7 @@ namespace
             const bool town = city.on();
             const int16_t floor = town ? kHorizon : 0;
             const uint8_t apex = town ? uint8_t(random8(11, 15)) : uint8_t(random8(9, 13));
-            const uint8_t w = cols_;
-            r->x = int16_t((w / 5 + random8(uint8_t(w - 2 * (w / 5)))) * 256 + random8());
+            r->x = int16_t(random16(uint16_t(cols_ * 256)));
             r->y = int16_t(floor * 256 - 128);
             r->vx = int16_t(random8(160)) - 80;
             // Climb to the apex: v0 = sqrt(2 g h), in Q8.8 px/s.
@@ -248,15 +249,18 @@ namespace
                 p.vx = int16_t(p.vx - travel(p.vx * drag, dtMs));
                 p.vy = int16_t(p.vy - travel(p.vy * drag, dtMs));
             }
-            p.x = int16_t(p.x + travel(p.vx, dtMs));
+            p.x = int16_t(core::wrapQ8(p.x + travel(p.vx, dtMs)));
             p.y = int16_t(p.y + travel(p.vy, dtMs));
+            // Where it was, the short way round: a streak across the joint is
+            // a step back, not a line across the whole lamp.
+            const int16_t sx = int16_t(p.x - core::dxWrapQ8(p.x - ox));
 
             if (kind == kRocket)
             {
                 // Exhaust: a few dim sparks left behind, only into free slots.
                 if (random8() < dtMs * 6)
                     spark(ox, oy, int16_t(int16_t(random8(128)) - 64), -128, 110, 24, kSpark, false);
-                core::lineWu(f, ox, oy, p.x, p.y, CRGB(255, 160, 60));
+                core::lineWu(f, sx, oy, p.x, p.y, CRGB(255, 160, 60));
                 core::pointWu(f, p.x, p.y, CRGB(255, 220, 150));
                 if (p.vy <= 0)
                 {
@@ -274,7 +278,7 @@ namespace
             const uint32_t dec = uint32_t(perSec) * dtMs;
             uint16_t drop = uint16_t(dec / 1000);
             if (random16(1000) < dec % 1000) ++drop;
-            if (drop >= p.life || p.y < -256 || p.x < -512 || p.x > cols_ * 256 + 512)
+            if (drop >= p.life || p.y < -256)
             {
                 p.life = 0;
                 return;
@@ -311,7 +315,7 @@ namespace
                 return;
             }
             const CRGB c = CHSV(hue, sat, val);
-            if (ox != p.x || oy != p.y) core::lineWu(f, ox, oy, p.x, p.y, c);
+            if (sx != p.x || oy != p.y) core::lineWu(f, sx, oy, p.x, p.y, c);
             core::pointWu(f, p.x, p.y, c);
         }
 
@@ -372,8 +376,8 @@ namespace
                 for (uint8_t x = 0; x < w && x < 32; ++x)
                 {
                     const int32_t sx = x + whole;
-                    const CRGB a = f.at(clampX(sx, w), src);
-                    const CRGB b = f.at(clampX(sx + 1, w), src);
+                    const CRGB a = f.at(uint8_t(core::wrapX(sx)), src);
+                    const CRGB b = f.at(uint8_t(core::wrapX(sx + 1)), src);
                     CRGB c = blend(a, b, frac);
                     c.nscale8(uint8_t(150 - (kHorizon - 1 - y) * 25));
                     c += CRGB(0, 1, 4);
