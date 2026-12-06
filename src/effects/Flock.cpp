@@ -91,20 +91,41 @@ namespace
             }
             const uint8_t n = uint8_t(count);
             const bool hunt = predator.on();
-            const int32_t coh = (int32_t(cohesion) - 1) * 2 * 256 / 99; // 0..2 per s^2, Q8
+            // Pull towards the neighbours' centre, 0..8 per s^2 (Q8): at the
+            // low end the birds keep apart in loose groups, at the top the
+            // flock is one tight ball.
+            const int32_t coh = (int32_t(cohesion) - 1) * 8 * 256 / 99;
+            const bool loose = cohesion < 20;
+            // Physics never steps more than 50 ms: after a long frame the
+            // birds resume, they do not jump across the matrix.
+            const uint16_t sim = dtMs > 50 ? 50 : dtMs;
 
-            for (uint8_t i = 0; i < n; ++i) steer(i, n, coh, hunt, dtMs);
-            if (hunt) chase(n, dtMs);
+            // A new random nudge for every bird ten times a second, so the
+            // restlessness does not depend on the frame rate.
+            nudgeMs_ = uint16_t(nudgeMs_ + dtMs);
+            if (nudgeMs_ >= 100)
+            {
+                nudgeMs_ = 0;
+                for (uint8_t i = 0; i < kMaxBirds; ++i)
+                {
+                    nudgeX_[i] = int8_t(random8() - 128);
+                    nudgeY_[i] = int8_t(random8() - 128);
+                }
+            }
 
-            f.fade(core::dtFade(dtMs, 40));
+            for (uint8_t i = 0; i < n; ++i) steer(i, n, coh, loose, hunt, sim);
+            if (hunt) chase(n, sim);
+
+            // Short tails, so each bird's heading reads.
+            f.fade(core::dtFade(dtMs, 18));
             const core::PaletteRef p = core::palette(uint8_t(palette));
             for (uint8_t i = 0; i < n; ++i)
             {
                 Bird& b = birds_[i];
                 const int16_t ox = b.x;
                 const int16_t oy = b.y;
-                b.x = wrapPos(b.x + b.vx * int32_t(dtMs) / 1000);
-                b.y = wrapPos(b.y + b.vy * int32_t(dtMs) / 1000);
+                b.x = wrapPos(b.x + b.vx * int32_t(sim) / 1000);
+                b.y = wrapPos(b.y + b.vy * int32_t(sim) / 1000);
                 // Stay clear of the rainbow's red end: red is the predator's.
                 draw(f, ox, oy, b, p(uint8_t(i * 10 + 50)));
             }
@@ -112,8 +133,8 @@ namespace
             {
                 const int16_t ox = hawk_.x;
                 const int16_t oy = hawk_.y;
-                hawk_.x = wrapPos(hawk_.x + hawk_.vx * int32_t(dtMs) / 1000);
-                hawk_.y = wrapPos(hawk_.y + hawk_.vy * int32_t(dtMs) / 1000);
+                hawk_.x = wrapPos(hawk_.x + hawk_.vx * int32_t(sim) / 1000);
+                hawk_.y = wrapPos(hawk_.y + hawk_.vy * int32_t(sim) / 1000);
                 draw(f, ox, oy, hawk_, CRGB(255, 0, 0));
                 core::discWu(f, hawk_.x, hawk_.y, core::q8(1.0), CRGB(255, 10, 0), core::Blend::Max);
             }
@@ -121,20 +142,22 @@ namespace
         }
 
     private:
-        void steer(uint8_t i, uint8_t n, int32_t coh, bool hunt, uint16_t dtMs)
+        void steer(uint8_t i, uint8_t n, int32_t coh, bool loose, bool hunt, uint16_t dtMs)
         {
             Bird& b = birds_[i];
             int32_t sepX = 0, sepY = 0, avX = 0, avY = 0, cX = 0, cY = 0;
-            uint8_t near = 0;
+            uint8_t aligned = 0;
+            uint8_t flock = 0;
+            // Personal space: wider when the flock is loose.
+            const int32_t sep2 = loose ? 9 * 256 : 4 * 256;
             for (uint8_t j = 0; j < n; ++j)
             {
                 if (j == i) continue;
                 const Bird& o = birds_[j];
                 const int32_t dx = wrapDelta(int32_t(o.x) - b.x);
                 const int32_t dy = wrapDelta(int32_t(o.y) - b.y);
-                if (dx > 5 * 256 || dx < -5 * 256 || dy > 5 * 256 || dy < -5 * 256) continue;
                 const int32_t d2 = (dx * dx + dy * dy) >> 8; // Q8 px^2
-                if (d2 < 4 * 256)
+                if (d2 < sep2)
                 {
                     sepX -= dx;
                     sepY -= dy;
@@ -143,20 +166,29 @@ namespace
                 {
                     avX += o.vx;
                     avY += o.vy;
+                    ++aligned;
+                }
+                // Cohesion looks further than alignment: birds see the flock
+                // from across half the matrix.
+                if (d2 < 64 * 256)
+                {
                     cX += dx;
                     cY += dy;
-                    ++near;
+                    ++flock;
                 }
             }
             // Accelerations, Q8 px/s^2.
             int32_t ax = sepX * 6;
             int32_t ay = sepY * 6;
-            if (near != 0)
+            if (aligned != 0)
             {
-                ax += (avX / near - b.vx) * 3 / 2;
-                ay += (avY / near - b.vy) * 3 / 2;
-                ax += (cX / near) * coh / 256;
-                ay += (cY / near) * coh / 256;
+                ax += (avX / aligned - b.vx) * 3 / 2;
+                ay += (avY / aligned - b.vy) * 3 / 2;
+            }
+            if (flock != 0)
+            {
+                ax += (cX / flock) * coh / 256;
+                ay += (cY / flock) * coh / 256;
             }
             if (hunt)
             {
@@ -173,8 +205,8 @@ namespace
             }
             // A little restlessness, so a settled flock never flies in a
             // perfectly straight line.
-            ax += (int32_t(random8()) - 128) * 3;
-            ay += (int32_t(random8()) - 128) * 3;
+            ax += nudgeX_[i] * 3;
+            ay += nudgeY_[i] * 3;
 
             int32_t vx = b.vx + dv(ax, dtMs);
             int32_t vy = b.vy + dv(ay, dtMs);
@@ -242,12 +274,18 @@ namespace
                 core::lineWu(f, ox, oy, b.x, b.y, c, core::Blend::Max);
             core::pointWu(f, b.x, b.y, c);
             // The edge: draw the copy on the far side as it crosses.
-            if (b.x > kSide - 256) core::pointWu(f, b.x - kSide, b.y, c);
-            if (b.y > kSide - 256) core::pointWu(f, b.x, b.y - kSide, c);
+            const bool right = b.x > kSide - 256;
+            const bool top = b.y > kSide - 256;
+            if (right) core::pointWu(f, b.x - kSide, b.y, c);
+            if (top) core::pointWu(f, b.x, b.y - kSide, c);
+            if (right && top) core::pointWu(f, b.x - kSide, b.y - kSide, c);
         }
 
         Bird birds_[kMaxBirds] = {};
         Bird hawk_ = {};
+        int8_t nudgeX_[kMaxBirds] = {};
+        int8_t nudgeY_[kMaxBirds] = {};
+        uint16_t nudgeMs_ = 0;
         int32_t vMax_ = 0;
         int16_t speedSeen_ = -1;
         bool fresh_ = true;
