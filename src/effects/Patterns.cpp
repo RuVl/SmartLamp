@@ -189,7 +189,7 @@ namespace
             const uint8_t h = uint8_t(hue_.advance(dtMs, 25 + pxPerS_ / 64) >> 8);
             const uint8_t s = core::osc8(satPh_.advance(dtMs, 90), 150, 255);
             CRGB ink[4];
-            ink[0] = CHSV(h, 255, 170);
+            ink[0] = CHSV(h, 255, 70); // dark ground: at 170 it was nearly as bright as the figure
             ink[1] = CHSV(uint8_t(h + 96), s, 255);
             ink[2] = CRGB(230, 230, 210);
             ink[3] = CRGB::Black;
