@@ -139,4 +139,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Pendulums, "Маятники", Simulation)
+REGISTER_EFFECT(Pendulums, "Волна маятников", Simulation)

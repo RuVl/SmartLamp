@@ -190,4 +190,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Radar, "Радар", Space)
+REGISTER_EFFECT(Radar, "Радар", Geometry)

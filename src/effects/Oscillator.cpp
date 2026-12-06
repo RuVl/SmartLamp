@@ -242,4 +242,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Oscillator, "Осциллятор", Simulation)
+REGISTER_EFFECT(Oscillator, "Спиральные волны", Simulation)

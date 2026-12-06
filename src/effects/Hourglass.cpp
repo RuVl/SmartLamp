@@ -295,4 +295,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Hourglass, "Песочные часы", Simulation)
+REGISTER_EFFECT(Hourglass, "Песочные часы", Text)

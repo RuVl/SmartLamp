@@ -151,4 +151,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(BurningBush, "Неопалимая купина", Flame)
+REGISTER_EFFECT(BurningBush, "Огненный цветок", Flame)
