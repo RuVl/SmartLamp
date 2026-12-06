@@ -59,20 +59,79 @@ namespace
             const uint16_t a = turn_.advance(dtMs, rate_ / 2 + 1);
             const int32_t c = core::sinFull(uint16_t(a + 16384));
             const int32_t s = core::sinFull(a);
-            const CRGB from = color.rgb();
-            const CRGB to = color2.rgb();
+            // Blended in HSV, not RGB: a straight RGB line between two far
+            // hues (orange and blue by default) passes through grey. Hue goes
+            // the short way round; 17 stops a frame, RGB-blended between.
+            Hsv a0 = toHsv(color.rgb());
+            Hsv a1 = toHsv(color2.rgb());
+            // A grey or white end has no hue of its own: take the other's,
+            // or the blend would sweep the wheel on the way.
+            if (a0.s < 16) a0.h = a1.h;
+            if (a1.s < 16) a1.h = a0.h;
+            int dh = a1.h - a0.h;
+            if (dh > 768) dh -= 1536;
+            if (dh < -768) dh += 1536;
+            CRGB stops[17];
+            for (uint8_t i = 0; i < 17; ++i)
+            {
+                const int k = i * 16; // 0..256
+                int hue = a0.h + dh * k / 256;
+                if (hue < 0) hue += 1536;
+                if (hue >= 1536) hue -= 1536;
+                stops[i] = fromHsv(hue, a0.s + (a1.s - a0.s) * k / 256, a0.v + (a1.v - a0.v) * k / 256);
+            }
             const int32_t w = f.width() - 1;
             const int32_t h = f.height() - 1;
+            const int32_t perHalfPx = 255 * 65536 / (2 * w); // no division per pixel
             for (uint8_t y = 0; y < f.height(); ++y)
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
                     // Offset from the centre in half pixels, projected on the
                     // axis: -15..15 on 16x16 edge to edge, more in the corners.
                     const int32_t p = ((2 * x - w) * c + (2 * y - h) * s) >> 15;
-                    int32_t t = 128 + p * 255 / (2 * w);
+                    int32_t t = 128 + ((p * perHalfPx) >> 16);
                     t = t < 0 ? 0 : (t > 255 ? 255 : t);
-                    f.at(x, y) = blend(from, to, uint8_t(t));
+                    f.at(x, y) = blend(stops[t >> 4], stops[(t >> 4) + 1], uint8_t((t & 15) << 4));
                 }
+        }
+
+        // Plain hexcone HSV, hue 0..1535 (six sectors of 256). Not FastLED's
+        // rgb2hsv_approximate: that one returns hue 113 (green) for #FF8200.
+        struct Hsv
+        {
+            int h, s, v;
+        };
+
+        static Hsv toHsv(CRGB c)
+        {
+            const int mx = c.r > c.g ? (c.r > c.b ? c.r : c.b) : (c.g > c.b ? c.g : c.b);
+            const int mn = c.r < c.g ? (c.r < c.b ? c.r : c.b) : (c.g < c.b ? c.g : c.b);
+            const int d = mx - mn;
+            if (d == 0) return {0, 0, mx};
+            int h;
+            if (mx == c.r) h = (int(c.g) - c.b) * 256 / d;
+            else if (mx == c.g) h = 512 + (int(c.b) - c.r) * 256 / d;
+            else h = 1024 + (int(c.r) - c.g) * 256 / d;
+            if (h < 0) h += 1536;
+            return {h, d * 255 / mx, mx};
+        }
+
+        static CRGB fromHsv(int h, int s, int v)
+        {
+            const int f = h & 255;
+            const auto p = uint8_t(v * (255 - s) / 255);
+            const auto q = uint8_t(v * (65025 - s * f) / 65025);
+            const auto t = uint8_t(v * (65025 - s * (255 - f)) / 65025);
+            const auto w = uint8_t(v);
+            switch (h >> 8)
+            {
+            case 0: return {w, t, p};
+            case 1: return {q, w, p};
+            case 2: return {p, w, t};
+            case 3: return {p, q, w};
+            case 4: return {t, p, w};
+            default: return {w, p, q};
+            }
         }
 
         core::Phase hue_;
