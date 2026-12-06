@@ -53,7 +53,6 @@ namespace
     struct Sand final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 50);
-        PARAM(flow, "Сыпучесть", 1, 100, 60);
         PARAM(amount, "Количество", 1, 100, 50);
         PARAM(mode, "Режим", core::Select{FSTR("Кинетический;Драже"), 0});
         PARAM(palette, "Палитра", core::Select{FSTR("Пустыня;Радуга;Мрамор;Свой"), 0});
@@ -189,7 +188,11 @@ namespace
             if ((random16() & 0x1FFF) < (angle & 0x1FFF)) d = uint8_t((d + 1) & 7);
             const int8_t gx = dirX(d);
             const int8_t gy = dirY(d);
-            const uint8_t flowP = uint8_t(40 + (int(flow) - 1) * 215 / 99);
+            // A grain that cannot fall straight slides aside only now and
+            // then: avalanches roll down a slope instead of teleporting.
+            // (Not a slider: it barely shows, and Sand already has the
+            // largest panel page of the catalogue - docs/memory.md.)
+            constexpr uint8_t flowP = 170;
 
             // Cells nearest the floor first, so a grain only ever moves into a
             // row (column) that has already had its turn and moves at most
