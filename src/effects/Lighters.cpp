@@ -1,11 +1,19 @@
-// Fireflies: soft glowing dots wandering slowly over the lamp, each lighting
-// up and dimming on its own slow rhythm. With «Со шлейфом» they leave glowing
-// trails that blur and fade.
+// Fireflies, two ways.
 //
-// Motion is subpixel (Wu-drawn discs), headings wander smoothly, the lamp is a
-// cylinder (wrap left-right) with a floor and a ceiling to turn back from.
+// «Бегают» (the default) is the lamp's original effect: sharp single-pixel
+// dots of their own colour scurrying about, each nudged onto a slightly
+// different heading every 300 ms, so they jitter and run rather than glide.
+// With «Со шлейфом» they leave a short comet tail.
+//
+// «Мерцают»: soft glowing dots wandering slowly, each lighting up and dimming
+// on its own slow rhythm; the trail blurs and lasts. Motion is subpixel
+// (Wu-drawn discs) and headings wander smoothly.
+//
+// Both: the lamp is a cylinder (wrap left-right) with a floor and a ceiling.
 
 #include <math.h>
+
+#include <algorithm>
 
 #include <FastLED.h>
 
@@ -24,7 +32,9 @@ namespace
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(count, "Количество", 1, kFlies, 7);
         PARAM(trace, "Со шлейфом", core::Switch{false});
-        PARAM(palette, "Палитра", core::Select{FSTR("Светлячки;Радуга"), 0});
+        // Rainbow by default: the running fireflies always had their own colours.
+        PARAM(palette, "Палитра", core::Select{FSTR("Светлячки;Радуга"), 1});
+        PARAM(mode, "Режим", core::Select{FSTR("Бегают;Мерцают"), 0});
 
         void begin(core::Frame& f) override
         {
@@ -39,10 +49,68 @@ namespace
                 y.hue = random8();
                 y.pace = random8();
                 y.flip = false;
+                y.vx = int8_t(random8(40) - 20);
+                y.vy = int8_t(random8(40) - 20);
             }
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
+        {
+            if (int(mode) == 0) run(f, dtMs);
+            else flicker(f, dtMs);
+        }
+
+    private:
+        // «Бегают». Speed is linear, as it always was: at 100 the fastest fly
+        // covers ~20 px/s, at the default 40 about 8.
+        void run(core::Frame& f, uint16_t dtMs)
+        {
+            // Fades a share proportional to the step: a tail of ~2-3 px.
+            if (trace.on()) f.fade(uint8_t(dtMs > 127 ? 255 : dtMs * 2));
+            else f.clear();
+
+            nudgeMs_ = uint16_t(nudgeMs_ + dtMs);
+            const bool nudge = nudgeMs_ >= 300;
+            if (nudge) nudgeMs_ = uint16_t(nudgeMs_ % 300);
+
+            const bool rainbow = int(palette) == 1;
+            const int16_t xMax = int16_t(f.width() << 8);
+            const int16_t yMax = int16_t((f.height() << 8) - 1);
+            const int32_t gain = int32_t(speed);
+            const auto n = uint8_t(count);
+
+            for (uint8_t i = 0; i < n && i < kFlies; ++i)
+            {
+                Fly& y = flies_[i];
+                if (nudge)
+                {
+                    y.vx = int8_t(std::clamp(y.vx + int(random8(7)) - 3, -20, 20));
+                    y.vy = int8_t(std::clamp(y.vy + int(random8(7)) - 3, -20, 20));
+                }
+                // Q8 px: v * gain / 400 per ms. Dithered, so a slow fly at a
+                // low speed still creeps instead of standing still.
+                y.x = int16_t(y.x + runStep(int32_t(y.vx) * gain * dtMs));
+                y.y = int16_t(y.y + runStep(int32_t(y.vy) * gain * dtMs));
+
+                // Round the lamp horizontally, bounce off the floor and ceiling.
+                while (y.x < 0) y.x = int16_t(y.x + xMax);
+                while (y.x >= xMax) y.x = int16_t(y.x - xMax);
+                if (y.y < 0) { y.y = 0; y.vy = int8_t(-y.vy); }
+                if (y.y > yMax) { y.y = yMax; y.vy = int8_t(-y.vy); }
+
+                const CRGB c = rainbow ? CRGB(CHSV(y.hue, 255, 255)) : CRGB(CHSV(uint8_t(52 + (y.hue >> 3)), 220, 255));
+                f.at(uint8_t(y.x >> 8), uint8_t(y.y >> 8)) = c;
+            }
+        }
+
+        static int16_t runStep(int32_t q8x400)
+        {
+            const int32_t r = random16(400);
+            return int16_t(q8x400 >= 0 ? (q8x400 + r) / 400 : -((r - q8x400) / 400));
+        }
+
+        // «Мерцают».
+        void flicker(core::Frame& f, uint16_t dtMs)
         {
             const int16_t sp = speed;
             if (sp != speedSeen_)
@@ -114,7 +182,6 @@ namespace
             }
         }
 
-    private:
         struct Fly
         {
             int16_t x; // Q8 px
@@ -125,6 +192,8 @@ namespace
             uint8_t hue;
             uint8_t pace; // own speed, 0.6x..1.4x
             bool flip; // vertical part of the heading mirrored
+            int8_t vx; // «Бегают»: velocity, Q8 px per 400 ms per speed step
+            int8_t vy;
         };
 
         // Between flashes a firefly is a faint ember, not gone: a lamp of
@@ -167,6 +236,7 @@ namespace
         Fly flies_[kFlies] = {};
         uint16_t fly_ = 0;
         uint16_t fadeMs_ = 0;
+        uint16_t nudgeMs_ = 0;
         uint8_t traceFade_ = 8;
         int16_t speedSeen_ = -1;
     };
