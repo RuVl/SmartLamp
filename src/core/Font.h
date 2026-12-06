@@ -51,12 +51,12 @@ namespace core
 
     // 5x8: capitals 6 rows tall, one row of descent. About three letters fit
     // the 16x16 matrix: the classic running-text font of the Russian lamps.
-    constexpr Font kFont5x8{kFont5x8Bits, kFont5x8Offsets, 8, 7, 1};
+    inline constexpr Font kFont5x8{kFont5x8Bits, kFont5x8Offsets, 8, 7, 1};
     // 6x10: capitals 7 rows tall, two rows of descent; the most legible of
     // the three at lamp distance, under three letters on screen.
-    constexpr Font kFont6x10{kFont6x10Bits, kFont6x10Offsets, 10, 8, 2};
+    inline constexpr Font kFont6x10{kFont6x10Bits, kFont6x10Offsets, 10, 8, 2};
     // 7x13 bold: capitals 9 rows tall, two of descent, two letters on screen.
-    constexpr Font kFont7x13B{kFont7x13BBits, kFont7x13BOffsets, 13, 11, 2};
+    inline constexpr Font kFont7x13B{kFont7x13BBits, kFont7x13BOffsets, 13, 11, 2};
 
     // Glyph indices: 0..94 ASCII 0x20..0x7E, 95..158 А..я, then Ё ё ° № « » — ….
     constexpr uint8_t kGlyphCount = 167;
@@ -119,9 +119,9 @@ namespace core
     // clock that does not know the time yet).
     constexpr uint8_t kDigitDash = 10;
 
-    constexpr DigitFont kDigits3x5{kDigits3x5Rows, 3, 5};   // the classic 3x5
-    constexpr DigitFont kDigits4x5{kDigits4x5Rows, 4, 5};   // rounded, inside a seconds ring
-    constexpr DigitFont kDigits5x7{kDigits5x7Rows, 5, 7};   // large
+    inline constexpr DigitFont kDigits3x5{kDigits3x5Rows, 3, 5};   // the classic 3x5
+    inline constexpr DigitFont kDigits4x5{kDigits4x5Rows, 4, 5};   // rounded, inside a seconds ring
+    inline constexpr DigitFont kDigits5x7{kDigits5x7Rows, 5, 7};   // large
 
     // Pixel (x, y) of a glyph, y counted from its top row. False outside.
     bool digitPixel(const DigitFont& font, uint8_t glyph, uint8_t x, uint8_t y);
