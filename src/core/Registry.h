@@ -109,7 +109,7 @@ namespace core
     // more heap. tools/memory_budget.py fails the build when the catalogue
     // outgrows it - raise it then.
 #ifndef EFFECT_CAPACITY
-#define EFFECT_CAPACITY 88
+#define EFFECT_CAPACITY 96
 #endif
     constexpr uint16_t kEffectCapacity = EFFECT_CAPACITY;
 

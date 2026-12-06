@@ -194,4 +194,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Moths, "Мотыльки", Particles)
+REGISTER_EFFECT(Moths, "Мотыльки", Light)

@@ -176,4 +176,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Snakes, "Змейки", Particles)
+REGISTER_EFFECT(Snakes, "Змейки", Simulation)

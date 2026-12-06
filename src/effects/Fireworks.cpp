@@ -403,4 +403,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Fireworks, "Фейерверк", Particles)
+REGISTER_EFFECT(Fireworks, "Фейерверк", Sky)

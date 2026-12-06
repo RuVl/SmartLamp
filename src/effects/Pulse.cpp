@@ -162,4 +162,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Pulse, "Пульс", Particles)
+REGISTER_EFFECT(Pulse, "Пульс", Geometry)
