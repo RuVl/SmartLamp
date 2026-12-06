@@ -1,10 +1,12 @@
-// Glowing surf: a night beach seen from above, with a diagonal shoreline,
-// dark sand and a black sea. Every few seconds a wave line rolls in; where it
+// Glowing surf: a night beach, dark sand below and a black sea above, the
+// shoreline running round the lamp (the lamp is a cylinder, so the beach
+// closes on itself: a diagonal shore would break at the joint). Every few seconds a wave line rolls in; where it
 // breaks the plankton ignite electric blue, and the glow lingers on the wet
 // sand as the backwash slides away. Sparse sparkles in the open water; now
 // and then a fish jumps and leaves a glowing ring.
 #include <FastLED.h>
 #include "core/Curve.h"
+#include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
@@ -14,8 +16,9 @@ namespace
 {
     constexpr uint8_t kW = MATRIX_WIDTH;
     constexpr uint8_t kH = MATRIX_HEIGHT;
-    // Shore coordinate s = x + y (Q8): 0 in the bottom-left corner, 30 in the
-    // top-right. The dry beach is below kShore, the sea above.
+    // Shore coordinate s = 2y (Q8), plus a wobble along the beach: 0 at the
+    // bottom row, 30 at the top. The dry beach is below kShore, the sea
+    // above.
     constexpr int32_t kShore = 11 * 256;
     constexpr int32_t kFar = 32 * 256;     // where a new wave appears, past the corner
     constexpr int32_t kRunUp = 7 * 256;    // how far up the sand a wave reaches
@@ -100,16 +103,18 @@ namespace
         }
 
         // Shore coordinate of a pixel, with a gentle wobble along the beach
-        // so the shoreline is not a ruler-straight diagonal.
+        // so the shoreline is not a ruler-straight line. Whole periods
+        // round the lamp (x * 16, x * 48), so it closes at the joint.
         static int32_t shoreOf(uint8_t x, uint8_t y)
         {
-            const int32_t along = int32_t(x) - int32_t(y);
-            return (int32_t(x) + y) * 256 + (int32_t(core::isin8(uint8_t(along * 9 + 40))) - 128) * 3;
+            return int32_t(y) * 512 + (int32_t(core::isin8(uint8_t(x * 16 + 40))) - 128) * 2 +
+                   (int32_t(core::isin8(uint8_t(x * 48 + 150))) - 128);
         }
 
         void ignite(int32_t x, int32_t y, uint8_t v)
         {
-            if (x < 0 || y < 0 || x >= kW || y >= kH) return;
+            if (y < 0 || y >= kH) return;
+            x = core::wrapX(x);
             uint8_t& g = glow_[(y * kW) + x];
             if (v > g) g = v;
         }
@@ -135,6 +140,9 @@ namespace
             // Weak as it starts to break, strongest on the sand.
             const int32_t power = front < kShore ? 255 : 255 - ((front - kShore) * 150) / (zone - kShore);
             const auto t = uint16_t(noise_ >> 4);
+            // Noise along the crest, closed into a ring round the lamp.
+            core::CylNoise ring;
+            ring.setup(60);
             for (uint8_t y = 0; y < kH; ++y)
                 for (uint8_t x = 0; x < kW; ++x)
                 {
@@ -142,7 +150,7 @@ namespace
                     if (d >= 256) continue;
                     // Squared noise: bright knots and dark gaps along the
                     // crest, so it sparkles instead of glowing as one band.
-                    const uint8_t patch = inoise8(uint16_t((int32_t(x) - y) * 60 + 3000), t);
+                    const uint8_t patch = inoise8(ring.u(x), ring.v(x), uint16_t(t + y * 40));
                     const int32_t knot = (int32_t(patch) * patch) >> 8;
                     const int32_t v = (power * (256 - d) >> 8) * (30 + knot) / 285;
                     ignite(x, y, uint8_t(v > 255 ? 255 : v));
@@ -173,7 +181,7 @@ namespace
                 uint8_t x = 0, y = 0;
                 do
                 {
-                    x = random8(4, kW);
+                    x = random8(kW);
                     y = random8(4, kH);
                 } while (shoreOf(x, y) < kShore + 6 * 256);
                 pebble(x, y);
@@ -190,7 +198,7 @@ namespace
             for (uint8_t y = 0; y < kH; ++y)
                 for (uint8_t x = 0; x < kW; ++x)
                 {
-                    const int32_t r = int32_t(core::hypot32((int32_t(x) - ringX_) * 256, (int32_t(y) - ringY_) * 256));
+                    const int32_t r = int32_t(core::hypot32(core::dxWrap(int32_t(x) - ringX_) * 256, (int32_t(y) - ringY_) * 256));
                     const int32_t d = abs(r - ringR_);
                     if (d < 200) ignite(x, y, uint8_t(v * (200 - d) / 200));
                 }
