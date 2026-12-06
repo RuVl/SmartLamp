@@ -19,18 +19,14 @@ namespace
     // inside, 0 is a cap. Both chambers narrow by one cell a row towards a
     // two-cell neck, so every grain can slide down to it, and the shape is the
     // same upside down, so turning the glass over is mirroring the grid.
+    //
+    // Arithmetic rather than a switch: GCC turns a dense switch of constants
+    // into a lookup table, and on the ESP8266 that table sits in DRAM.
     uint8_t halfWidth(int8_t y)
     {
-        switch (y)
-        {
-        case 1: case 2: case 13: case 14: return 6;
-        case 3: case 12: return 5;
-        case 4: case 11: return 4;
-        case 5: case 10: return 3;
-        case 6: case 9: return 2;
-        case 7: case 8: return 1;
-        default: return 0;
-        }
+        if (y < 1 || y > 14) return 0;
+        const auto fromNeck = uint8_t(y <= 7 ? 7 - y : y - 8);
+        return uint8_t(fromNeck >= 5 ? 6 : fromNeck + 1);
     }
 
     bool inside(int8_t x, int8_t y)
