@@ -313,6 +313,10 @@ namespace
                 if (face_.thin) bits &= col + 1 < w ? core::glyphColumn(fnt, g, uint8_t(col + 1)) : 0;
                 if (bits == 0) continue;
                 const Q8 cx = x + core::q8(col);
+                // core::plot wraps x round the lamp: a column past either
+                // edge would land on the text at the other one. Only the
+                // column straddling the joint is drawn, shared by 15 and 0.
+                if (cx <= -core::q8(1) || cx >= core::q8(f.width())) continue;
                 Q8 lift = hop;
                 // A demoscene sine scroller: one wave per screen width.
                 if (motion_ == 1) lift = core::q8Sin(uint16_t(wave_.get() + uint32_t(cx) * 16), amp);
