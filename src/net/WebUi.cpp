@@ -14,10 +14,7 @@
 
 #include "WebUi.h"
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-#include <SettingsAsyncWS.h>
-#pragma GCC diagnostic pop
+#include "SettingsWs.h"
 
 #include "Config.h"
 #include "Log.h"
@@ -41,7 +38,7 @@ namespace net::web
         // Minimum gap between any two pushes we start from loop().
         constexpr uint32_t kPushGapMs = 250;
 
-        SettingsAsyncWS settings("SmartLamp", &hal::database());
+        SettingsWs settings("SmartLamp", &hal::database());
         String g_effectOptions; // "Огонь;Радуга;…", built once from the registry
 
         // The build callbacks run inside the WebSocket receive callback, i.e. in
