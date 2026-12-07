@@ -33,14 +33,27 @@
         }
 
         #canvas {
-            width: 320px;
-            height: 320px;
+            width: 420px;
+            height: auto;
             background: #000;
             border: 1px solid #333
         }
 
-        #canvas.raw {
-            image-rendering: pixelated
+        /* The frame itself, one square per LED, for laying an effect out. */
+        #pixels {
+            display: block;
+            width: 320px;
+            height: 320px;
+            margin-top: 14px;
+            image-rendering: pixelated;
+            cursor: crosshair
+        }
+
+        #pixelInfo {
+            color: #777;
+            margin-top: 4px;
+            font-variant-numeric: tabular-nums;
+            min-height: 1.3em
         }
 
         #view {
@@ -212,6 +225,8 @@
 <body>
 <div>
     <canvas id="canvas"></canvas>
+    <canvas id="pixels"></canvas>
+    <div id="pixelInfo">x 0 слева, y 0 снизу</div>
     <div id="fps"></div>
 </div>
 <div id="view">
@@ -243,16 +258,16 @@
     <label class="toggle"><input type="checkbox" id="tLimit" checked> Лимит тока 3 А
         <small>как на плате; белый кадр тускнеет</small></label>
     <label class="toggle"><input type="checkbox" id="tDiffuser" checked> Как глазом
-        <small>светодиоды и рассеиватель; выключить — голые пиксели</small></label>
+        <small>плафон по замерам с камеры; выключить — голые пиксели</small></label>
     <label class="toggle"><input type="checkbox" id="tShade" checked> Плафон
-        <small>только в 3D: матовый колпак поверх матрицы</small></label>
+        <small>только в 3D; выключить — матрица без плафона</small></label>
 </div>
 
 <script>
     // ---------------------------------------------------------------- display --
     // The lamp hands us what the strip would receive: linear light, 8 bit per
     // channel. Optional transforms make a monitor show roughly what the eye
-    // sees on the strip; the same picture is the 2D view and the 3D texture.
+    // sees on the lamp; one kernel draws both the 2D view and the 3D one.
 
     // LED RGB -> sRGB matrix from typical WS2812B chromaticities (R 620 nm,
     // G 525 nm, B 470 nm) and luminous intensities within the datasheet's
@@ -278,57 +293,217 @@
         return m.map(r => r.map(v => v / peak));
     })();
 
-    // The lowest PWM steps come out bluer still: a value of 1 gives roughly
-    // half the red and nine tenths of the green that the step size predicts,
-    // as if each channel lost a fixed slice of its first pulse (measured on
-    // lamp B against the value 8). Matters only at 1-2 % brightness, where
-    // that is all the strip ever shows.
-    const dead = [0.45, 0.1, 0];
+    // How the strip turns a byte into light, measured on lamp B with the
+    // camera (tools/camcal.py tone, the whole matrix one channel at a time):
+    // every channel loses about a step to the dead time of each PWM pulse, red
+    // 1.2, so a value of 1 gives a seventh (red) to a quarter (green) of a
+    // step's light and 2 about one step. The firmware undoes this
+    // (core::toStrip): the bytes the page gets already carry the extra step,
+    // and this turns them back into the light the strip gives for them.
+    const LOW = [[0, 0.14, 0.86], [0, 0.27, 1.03], [0, 0.2, 1.0]];
+    const LOSS = [1.2, 1.0, 1.0];
+    const level = (v, c) => {
+        if (!settings.led || v === 0) return v;
+        if (LOW[c] && v < LOW[c].length) return LOW[c][v];
+        return Math.max(0, v - LOSS[c]);
+    };
 
     const settings = {srgb: true, led: true, diffuser: true, shade: true, exposure: 6};
 
-    // The lamp is far brighter than a monitor: its full white is some twenty
-    // times the screen's, so at the top of the range it can only clip, while
-    // 2 % - a clearly lit night light in a dark room - would be a few display
-    // steps above black if the screen's white stood for the strip's. The eye
-    // adapts; the exposure control does the same here, with a soft knee so
-    // the bright end saturates instead of cutting.
-    const tone = (v) => {
-        const k = settings.exposure, e = k * v;
-        return e * (1 + e / (k * k)) / (1 + e);
-    };
-    // Linear 0..255 -> sRGB 0..255. Kept in floating point up to here: the
-    // strip's lowest steps are fractions of a display step, and rounding
-    // them away first would black out 1 % brightness.
-    const enc = (v) => {
-        const c = Math.min(1, tone(Math.max(0, v / 255)));
-        return 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
-    };
-
-    function toDisplay(r, g, b, out, o) {
+    // Linear light of one LED, 0..1 per display primary, into out[o..o+2].
+    function ledLight(r, g, b, out, o) {
+        r = level(r, 0) / 255;
+        g = level(g, 1) / 255;
+        b = level(b, 2) / 255;
         if (settings.led) {
-            if (r) r -= dead[0];
-            if (g) g -= dead[1];
-            if (b) b -= dead[2];
             const m = ledToSrgb;
-            const R = m[0][0] * r + m[0][1] * g + m[0][2] * b;
-            const G = m[1][0] * r + m[1][1] * g + m[1][2] * b;
-            const B = m[2][0] * r + m[2][1] * g + m[2][2] * b;
-            r = R;
-            g = G;
-            b = B;
+            out[o] = m[0][0] * r + m[0][1] * g + m[0][2] * b;
+            out[o + 1] = m[1][0] * r + m[1][1] * g + m[1][2] * b;
+            out[o + 2] = m[2][0] * r + m[2][1] * g + m[2][2] * b;
+        } else {
+            out[o] = r;
+            out[o + 1] = g;
+            out[o + 2] = b;
         }
-        if (settings.srgb) {
-            r = enc(r);
-            g = enc(g);
-            b = enc(b);
-        }
-        // Uint8ClampedArray rounds and clips for us.
-        out[o] = r;
-        out[o + 1] = g;
-        out[o + 2] = b;
-        out[o + 3] = 255;
+        out[o + 3] = 1;
     }
+
+    // ------------------------------------------------------ the measured lamp --
+    // What the eye sees is not a grid of coloured squares. The matrix sits on a
+    // former 27 mm in radius inside a frosted tube twice as wide (50 mm), and
+    // each lit LED shows up twice: as a halo the tube's plastic scatters over
+    // some 40 mm around the point straight out from the LED, and as the LED
+    // itself seen through the plastic - a bright core, softened over ~9 mm, at
+    // the LED's own depth. The core sits 23 mm behind the halo, so it shifts
+    // against it as the view moves round the lamp: that parallax is real.
+    //
+    // Measured on lamp B by tools/camcal.py, in two passes: the geometry from
+    // single LEDs photographed one at a time from a known camera pose, the
+    // profiles below from sixteen frames of real effects shown on the lamp and
+    // photographed from the same place (docs/sim-calibration.md). Do not
+    // hand-tune these - rerun the fit.
+    //   halo         light on the tube by distance from the LED's point on it,
+    //                1 mm a step; horizontal distance is divided by haloStretch
+    //                first - the light cone lands on a wider cylinder and
+    //                spreads more round it. Flat for the first 10 mm, a tenth
+    //                at 50 mm: the edge of the LED's cone
+    //   core         the LED seen through the plastic: light by how far the
+    //                LED is from the line of sight, 0.25 mm a step - a spot
+    //                round from any angle, centred on the LED itself
+    //   shade        the tube's own response by height, 2 mm a step from its
+    //                bottom: a bright rim at each cut edge, the lowest fifth
+    //                dimmest
+    //   coreFalloff  an LED seen from the side dims as cos^coreFalloff - its
+    //                light leaves mostly straight out
+    // Both in one unit: the halo's centre is 1.
+    const LAMP = /*camcal:model*/{"halo": [1.0, 0.99938, 0.99749, 0.99425, 0.98951, 0.98311, 0.97487, 0.96462, 0.95221, 0.93757, 0.92069, 0.90162, 0.8805, 0.85756, 0.83304, 0.80724, 0.78044, 0.75291, 0.72487, 0.69649, 0.66787, 0.63907, 0.61012, 0.58102, 0.5518, 0.52249, 0.49317, 0.46397, 0.43506, 0.40665, 0.37896, 0.35223, 0.32665, 0.30242, 0.27966, 0.25845, 0.23884, 0.22081, 0.20431, 0.18925, 0.17556, 0.16311, 0.15182, 0.14158, 0.13231, 0.12393, 0.11637, 0.10957, 0.10347, 0.09801, 0.09315, 0.08883, 0.085, 0.0816, 0.0786, 0.07594, 0.07358, 0.07147, 0.06956, 0.06784, 0.06625, 0.06476, 0.06336, 0.06202, 0.06072, 0.05943, 0.05814, 0.05685, 0.05552, 0.05416, 0.05275, 0.05128, 0.04974, 0.04812, 0.04642, 0.04462, 0.04274, 0.04076, 0.03871, 0.03659, 0.03441, 0.0322, 0.02998, 0.02778, 0.02561, 0.02352, 0.02151, 0.01963, 0.01789, 0.0163, 0.01488, 0.01364, 0.01256, 0.01166, 0.0109, 0.0103, 0.00981, 0.00944, 0.00916, 0.00895, 0.00879, 0.00869, 0.00861, 0.00856, 0.00853, 0.00851, 0.00849, 0.00849, 0.00848, 0.00848, 0.00847, 0.00847, 0.00846, 0.00846, 0.00845, 0.00843, 0.00841, 0.00838, 0.00835, 0.0083, 0.00824, 0.00817, 0.00808, 0.00797, 0.00785, 0.00771, 0.00755, 0.00738, 0.00719, 0.00699, 0.00678, 0.00655, 0.00632, 0.00609, 0.00585, 0.00561, 0.00537, 0.00513, 0.00491, 0.00468, 0.00447, 0.00427, 0.00408, 0.00391, 0.00375, 0.0036, 0.00347, 0.00335, 0.00325, 0.00316, 0.00307, 0.003, 0.00294, 0.00288, 0.00282, 0.00277, 0.00272, 0.00268, 0.00264, 0.0026, 0.00256, 0.00253, 0.0025, 0.00247, 0.00244, 0.0], "core": [53.4816, 53.3714, 53.0421, 52.4979, 51.7457, 50.7953, 49.6589, 48.3515, 46.8902, 45.2941, 43.5839, 41.7812, 39.9078, 37.9858, 36.0362, 34.0793, 32.1336, 30.2157, 28.3403, 26.5198, 24.7642, 23.0816, 21.4777, 19.9566, 18.5203, 17.1695, 15.9037, 14.7214, 13.6202, 12.5971, 11.6487, 10.7713, 9.9609, 9.2134, 8.5246, 7.8904, 7.3066, 6.7693, 6.2746, 5.8189, 5.3986, 5.0106, 4.652, 4.3201, 4.0124, 3.7268, 3.4614, 3.2145, 2.9844, 2.77, 2.57, 2.3834, 2.2093, 2.0469, 1.8954, 1.7541, 1.6223, 1.4995, 1.3849, 1.278, 1.1783, 1.0853, 0.9985, 0.9176, 0.8422, 0.772, 0.7069, 0.6464, 0.5904, 0.5385, 0.4905, 0.446, 0.4048, 0.3666, 0.3313, 0.2985, 0.2682, 0.2402, 0.2144, 0.1909, 0.1695, 0.1501, 0.1326, 0.1169, 0.103, 0.0905, 0.0794, 0.0695, 0.0606, 0.0527, 0.0456, 0.0392, 0.0334, 0.0282, 0.0235, 0.0194, 0.0], "shade": [1.0, 0.949, 0.898, 0.847, 0.797, 0.746, 0.695, 0.644, 0.593, 0.542, 0.532, 0.534, 0.535, 0.536, 0.538, 0.539, 0.54, 0.542, 0.543, 0.549, 0.559, 0.569, 0.579, 0.589, 0.599, 0.609, 0.619, 0.629, 0.638, 0.645, 0.653, 0.66, 0.668, 0.675, 0.683, 0.69, 0.698, 0.705, 0.711, 0.717, 0.723, 0.729, 0.735, 0.741, 0.747, 0.753, 0.758, 0.762, 0.765, 0.768, 0.771, 0.774, 0.777, 0.78, 0.783, 0.786, 0.786, 0.786, 0.786, 0.785, 0.785, 0.784, 0.784, 0.783, 0.783, 0.783, 0.785, 0.786, 0.788, 0.789, 0.791, 0.792, 0.794, 0.795, 0.796, 0.794, 0.793, 0.791, 0.79, 0.788, 0.787, 0.786, 0.784, 0.783, 0.779, 0.775, 0.771, 0.767, 0.763, 0.759, 0.755, 0.751, 0.747, 0.76, 0.776, 0.793, 0.809, 0.825, 0.842, 0.858, 0.874, 0.89], "haloStretch": 1.25, "coreFalloff": 1.5, "ledRadius": 27.1, "shadeRadius": 50.0, "row0": 26.4, "shadeHeight": 202.8}/*camcal:end*/;
+    const ROW_PITCH = 10;
+    const TAU = 2 * Math.PI;
+
+    // The kernel, shared by the 2D view (plain WebGL2) and the 3D one (three.js).
+    // Column x faces the angle (x + 0.5 - 8) / 16 of a turn: column 0 just
+    // right of the back, the seam (x = 15 | 0) straight at the back.
+    const f = (v) => v.toFixed(5);
+    const LAMP_GLSL = `
+    uniform sampler2D uLeds;   // 16 x 16, linear light per LED, row 0 at y = 0
+    uniform sampler2D uHalo;   // LAMP.halo
+    uniform sampler2D uCore;   // LAMP.core
+    uniform sampler2D uShade;  // LAMP.shade
+    const float TAU = 6.28318531;
+    const float COL = TAU / 16.0;
+    const float SHADE_R = ${f(LAMP.shadeRadius)};
+    const float SHADE_H = ${f(LAMP.shadeHeight)};
+    const float LED_R = ${f(LAMP.ledRadius)};
+    const float ROW0 = ${f(LAMP.row0)};
+    const float ROW_PITCH = ${f(ROW_PITCH)};
+    const float HALO_STRETCH = ${f(LAMP.haloStretch)};
+    const float HALO_MAX = ${f(LAMP.halo.length - 2)};
+    const float CORE_MAX = ${f((LAMP.core.length - 2) / 4)};
+    const float CORE_FALLOFF = ${f(LAMP.coreFalloff)};
+    const float SHADE_STEP = 2.0;
+
+    float wrapAngle(float a) { return a - TAU * floor(a / TAU + 0.5); }
+    float columnAngle(float x) { return (x + 0.5 - 8.0) * COL; }
+    float rowHeight(float y) { return ROW0 + ROW_PITCH * y; }
+    vec3 led(int x, int y) { return texelFetch(uLeds, ivec2(x, y), 0).rgb; }
+    float table(sampler2D t, float i) {
+        int i0 = int(i);
+        return mix(texelFetch(t, ivec2(i0, 0), 0).r, texelFetch(t, ivec2(i0 + 1, 0), 0).r, i - float(i0));
+    }
+
+    // The scattered light on the tube at (angle, height). Every LED reaches
+    // every point: the far side still lights the near one, dimly.
+    vec3 haloAt(float phi, float z) {
+        vec3 s = vec3(0.0);
+        for (int y = 0; y < 16; y++) {
+            float dz = z - rowHeight(float(y));
+            if (abs(dz) >= HALO_MAX) continue;
+            for (int x = 0; x < 16; x++) {
+                vec3 l = led(x, y);
+                if (l == vec3(0.0)) continue;
+                float ds = wrapAngle(phi - columnAngle(float(x))) * SHADE_R / HALO_STRETCH;
+                float rho = length(vec2(ds, dz));
+                if (rho < HALO_MAX) s += l * table(uHalo, rho);
+            }
+        }
+        return s * table(uShade, clamp(z, 0.0, SHADE_H - SHADE_STEP) / SHADE_STEP);
+    }
+
+    // The LEDs seen through the plastic along the line of sight from p in
+    // direction d. Each is a soft spot around that line, by the distance
+    // between the line and the LED, so it stays round however slanted the
+    // view, and it dims as the LED turns away from the eye. The board hides
+    // the LEDs on its far side. Only the neighbours of where the line passes
+    // the matrix reach: the core is gone 24 mm out.
+    vec3 coreAlong(vec3 p, vec3 d) {
+        // the line's hit on the LED cylinder, or its nearest approach to the
+        // axis when it passes beside the matrix
+        float a = max(dot(d.xz, d.xz), 1e-6), b = dot(p.xz, d.xz);
+        float disc = b * b - a * (dot(p.xz, p.xz) - LED_R * LED_R);
+        vec3 q = p + d * (disc > 0.0 ? (-b - sqrt(disc)) / a : -b / a);
+        int cx = int(floor(atan(q.x, q.z) / COL + 8.0));
+        int cy = int(floor((q.y - ROW0) / ROW_PITCH + 0.5));
+        vec3 s = vec3(0.0);
+        for (int dy = -3; dy <= 3; dy++) {
+            int y = cy + dy;
+            if (y < 0 || y > 15) continue;
+            // seen at a slant the columns crowd together: reach further round
+            for (int dx = -5; dx <= 5; dx++) {
+                int x = (cx + dx + 32) % 16;
+                float ang = columnAngle(float(x));
+                vec3 n = vec3(sin(ang), 0.0, cos(ang));
+                float facing = -dot(n, d);
+                if (facing <= 0.0) continue;
+                vec3 v = vec3(n.x * LED_R, rowHeight(float(y)), n.z * LED_R) - p;
+                float rho = length(v - dot(v, d) * d);
+                if (rho < CORE_MAX) s += led(x, y) * table(uCore, rho * 4.0) * pow(facing, CORE_FALLOFF);
+            }
+        }
+        return s;
+    }
+
+    // The tube unrolled and seen straight on everywhere, as the 2D view has it.
+    vec3 coreFlat(float phi, float z) {
+        vec3 n = vec3(sin(phi), 0.0, cos(phi));
+        return coreAlong(vec3(n.x * SHADE_R, z, n.z * SHADE_R), -n);
+    }
+
+    // The matrix with nothing over it: the frame as squares, one per LED.
+    vec3 squareAt(float phi, float z) {
+        int x = int(floor(phi / COL + 8.0)) % 16;
+        float row = (z - ROW0) / ROW_PITCH + 0.5;
+        if (row < 0.0 || row >= 16.0) return vec3(0.0);
+        return led((x + 16) % 16, int(row));
+    }
+
+    // Linear light -> the monitor. The lamp is far brighter than a monitor:
+    // its full white is some twenty times the screen's, so at the top of the
+    // range it can only clip, while 2 % - a clearly lit night light in a dark
+    // room - would be a few display steps above black if the screen's white
+    // stood for the strip's. The eye adapts; the exposure does the same here,
+    // with a soft knee so the bright end saturates instead of cutting.
+    uniform float uExposure;
+    uniform bool uSrgb;
+    uniform float uNorm;       // NORM
+    float toneMap(float v) {
+        float k = uExposure, e = k * v;
+        return e * (1.0 + e / (k * k)) / (1.0 + e);
+    }
+    float encode(float c) {
+        c = clamp(c, 0.0, 1.0);
+        return c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+    }
+    vec3 display(vec3 v) {
+        v = max(v, 0.0);
+        if (!uSrgb) return clamp(v, 0.0, 1.0);
+        return vec3(encode(toneMap(v.r)), encode(toneMap(v.g)), encode(toneMap(v.b)));
+    }
+    `;
+
+    // A frame of full white, through the kernel at the centre of an LED in the
+    // middle row, seen straight on: the
+    // unit everything is divided by, so that white at 255 means 1 as before
+    // and the exposure keeps its meaning.
+    const NORM = (() => {
+        const at = (t, i) => {
+            const i0 = Math.floor(i);
+            return i0 + 1 >= t.length ? 0 : t[i0] + (t[i0 + 1] - t[i0]) * (i - i0);
+        };
+        const col = TAU / 16;
+        const wrap = (a) => a - TAU * Math.floor(a / TAU + 0.5);
+        const shade = at(LAMP.shade, (LAMP.row0 + 8 * ROW_PITCH) / 2);
+        let s = 0;
+        for (let y = 0; y < 16; y++)
+            for (let x = 0; x < 16; x++) {
+                const dz = (y - 8) * ROW_PITCH, dphi = wrap((x - 8) * col);
+                s += shade * at(LAMP.halo, Math.hypot(dphi * LAMP.shadeRadius / LAMP.haloStretch, dz));
+                // straight on: the LED is off the line of sight by its own
+                // sideways offset and height, and turned away by dphi
+                if (Math.cos(dphi) > 0)
+                    s += at(LAMP.core, 4 * Math.hypot(LAMP.ledRadius * Math.sin(dphi), dz)) * Math.cos(dphi) ** LAMP.coreFalloff;
+            }
+        return 1 / s;
+    })();
 
     // -------------------------------------------------------------- controls --
     const query = (url, body) => fetch(url, {method: 'POST', body: body});
@@ -636,9 +811,10 @@
     load();
 
     // ----------------------------------------------------------------- frames --
-    // Matrix order, row 0 at the bottom, as the lamp sends it. The canvas has
-    // its origin at the top, so rows are flipped and nothing else.
-    const img = new ImageData(16, 16);
+    // Matrix order, row 0 at the bottom, as the lamp sends it - and as the LED
+    // texture wants it: its row 0 is at the bottom too.
+    const leds = new Float32Array(16 * 16 * 4);
+    const bytes = new Uint8Array(16 * 16 * 3); // the frame as sent, for the pixel grid's readout
     let onFrame = null; // set by the 3D view once it is up
 
     // Frames per wall-clock second, not per N frames: SSE data arrives in
@@ -652,10 +828,13 @@
             const r = parseInt(h.substr(i * 6, 2), 16);
             const g = parseInt(h.substr(i * 6 + 2, 2), 16);
             const b = parseInt(h.substr(i * 6 + 4, 2), 16);
-            const y = 15 - (i >> 4), x = i & 15;
-            toDisplay(r, g, b, img.data, (y * 16 + x) * 4);
+            ledLight(r, g, b, leds, i * 4);
+            bytes[i * 3] = r;
+            bytes[i * 3 + 1] = g;
+            bytes[i * 3 + 2] = b;
         }
-        renderLamp();
+        renderFlat();
+        renderPixels();
         if (onFrame) onFrame();
         ++n;
         const now = performance.now();
@@ -666,175 +845,151 @@
         }
     };
 
-    // ------------------------------------------------------------ the lamp --
-    // What the eye sees is not a grid of coloured squares. Each 5050 package is
-    // a bright spot about half the pitch wide, and the diffuser sheet in front
-    // of it smears the light over the neighbours: a lit LED reads as a hot
-    // core inside a soft halo, and a solid colour as dots on a glowing field.
-    // Tuned against photographs of lamp B; the same picture is the 2D view
-    // and the texture wrapped around the 3D tube.
-    const PITCH = 32; // render pixels per LED
-    const SIZE = 16 * PITCH;
+    // For tools/camcal.py compare: hold one given frame, the simulator's own
+    // stream stopped, so the page shows exactly what the lamp was sent.
+    window.simShowFrame = (hex) => {
+        events.close();
+        events.onmessage({data: hex});
+    };
+
+    // ------------------------------------------------------------- 2D view --
+    // The tube unrolled: the whole way round, seam at the edges, bottom to
+    // top of the shade, in true proportion - a column is twice as wide as a
+    // row is tall here, because the tube is twice the matrix's radius. Every
+    // point seen straight on, so the cores sit on their halos.
     const canvas = document.getElementById('canvas');
-    canvas.width = canvas.height = SIZE;
-    const ctx = canvas.getContext('2d');
-
-    // The raw frame, and the same frame tiled three times across so that
-    // halos and bloom wrap around the seam the way they do on the tube.
-    const raw = document.createElement('canvas');
-    raw.width = raw.height = 16;
-    const rawCtx = raw.getContext('2d');
-    const tiled = document.createElement('canvas');
-    tiled.width = 48;
-    tiled.height = 16;
-    const tiledCtx = tiled.getContext('2d');
-
-    const CORE = 0.5 * PITCH; // the package: 5 mm on a 10 mm pitch, seen through the sheet
-    const INSET = (PITCH - CORE) / 2;
-
-    // Light leaves the board only through the packages. The aperture mask is
-    // static: a soft disc per LED, which the frame is cut out through, so a
-    // solid colour still reads as dots on a field.
-    const stencil = (columns, pitch) => {
-        const c = document.createElement('canvas');
-        c.width = columns * pitch;
-        c.height = 16 * pitch;
-        const a = c.getContext('2d');
-        const core = CORE / PITCH * pitch;
-        for (let y = 0; y < 16; y++)
-            for (let x = 0; x < columns; x++) {
-                const cx = x * pitch + pitch / 2, cy = y * pitch + pitch / 2;
-                const g = a.createRadialGradient(cx, cy, 0, cx, cy, core * 0.7);
-                g.addColorStop(0, 'rgba(255,255,255,1)');
-                g.addColorStop(0.7, 'rgba(255,255,255,1)');
-                g.addColorStop(1, 'rgba(255,255,255,0)');
-                a.fillStyle = g;
-                a.fillRect(cx - core, cy - core, 2 * core, 2 * core);
-            }
-        return c;
-    };
-    const layer = (w, h) => {
-        const c = document.createElement('canvas');
-        c.width = w;
-        c.height = h;
-        return c;
-    };
-
-    // Blurs cost by the pixel, so everything soft is made at a quarter of the
-    // scale and enlarged: a halo has no detail that would show the difference.
-    // Only the packages themselves are cut out at full scale.
-    const LO = PITCH / 4;
-    const loW = 48 * LO, loH = 16 * LO;
-    const aperture = stencil(16, PITCH);
-    const apertureLo = stencil(48, LO);
-    const lit = layer(SIZE, SIZE);
-    const litLo = layer(loW, loH);
-    const bloomLo = layer(loW, loH);
-    const haloLo = layer(loW, loH);
-    const hotLo = layer(loW, loH);
-    const glowLo = layer(loW, loH);
-
-    // The frame cut out through the aperture mask, at the given scale.
-    function cutOut(target, src, mask) {
-        const c = target.getContext('2d');
-        c.globalCompositeOperation = 'source-over';
-        c.imageSmoothingEnabled = false;
-        c.drawImage(src, 0, 0, target.width, target.height);
-        c.globalCompositeOperation = 'destination-in';
-        c.drawImage(mask, 0, 0);
-    }
-
-    function soften(target, src, filter) {
-        const c = target.getContext('2d');
-        c.clearRect(0, 0, target.width, target.height);
-        c.filter = filter;
-        c.imageSmoothingEnabled = true;
-        c.drawImage(src, 0, 0, target.width, target.height);
-        c.filter = 'none';
-    }
-
-    function renderLamp() {
-        rawCtx.putImageData(img, 0, 0);
-        for (let k = 0; k < 3; k++) tiledCtx.drawImage(raw, k * 16, 0);
-        canvas.classList.toggle('raw', !settings.diffuser);
-        if (!settings.diffuser) {
-            ctx.globalAlpha = 1;
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(raw, 0, 0, SIZE, SIZE);
-            return;
+    canvas.width = 256;
+    canvas.height = Math.round(256 * LAMP.shadeHeight / (TAU * LAMP.shadeRadius));
+    const renderFlat = (() => {
+        const gl = canvas.getContext('webgl2', {antialias: false, depth: false});
+        if (!gl) {
+            document.getElementById('fps').textContent = 'нет WebGL2: 2D-вид недоступен';
+            return () => {};
         }
+        const compile = (type, src) => {
+            const s = gl.createShader(type);
+            gl.shaderSource(s, src);
+            gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+            return s;
+        };
+        const prog = gl.createProgram();
+        gl.attachShader(prog, compile(gl.VERTEX_SHADER, `#version 300 es
+            out vec2 vUv;
+            void main() {
+                vec2 p = vec2(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID & 2) * 2 - 1));
+                vUv = p * 0.5 + 0.5;
+                gl_Position = vec4(p, 0.0, 1.0);
+            }`));
+        gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, `#version 300 es
+            precision highp float;
+            precision highp int;
+            precision highp sampler2D;
+            ${LAMP_GLSL}
+            uniform bool uBare;
+            in vec2 vUv;
+            out vec4 outColor;
+            void main() {
+                float phi = (vUv.x * 16.0 - 8.0) * COL;
+                float z = vUv.y * SHADE_H;
+                vec3 v = uBare ? squareAt(phi, z) : (haloAt(phi, z) + coreFlat(phi, z)) * uNorm;
+                outColor = vec4(display(v), 1.0);
+            }`));
+        gl.linkProgram(prog);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+        gl.useProgram(prog);
 
-        // Dark board with the unlit packages just visible, as through the sheet.
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.fillStyle = '#08080a';
-        ctx.fillRect(0, 0, SIZE, SIZE);
-        ctx.fillStyle = '#0f0f12';
-        for (let y = 0; y < 16; y++)
-            for (let x = 0; x < 16; x++)
-                ctx.fillRect(x * PITCH + INSET, y * PITCH + INSET, CORE, CORE);
+        const texture = (unit, w, h, format, internal, data) => {
+            const tex = gl.createTexture();
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, gl.FLOAT, data);
+            return tex;
+        };
+        texture(1, LAMP.halo.length, 1, gl.RED, gl.R32F, new Float32Array(LAMP.halo));
+        texture(2, LAMP.core.length, 1, gl.RED, gl.R32F, new Float32Array(LAMP.core));
+        texture(3, LAMP.shade.length, 1, gl.RED, gl.R32F, new Float32Array(LAMP.shade));
+        texture(0, 16, 16, gl.RGBA, gl.RGBA32F, leds);
+        const u = (name) => gl.getUniformLocation(prog, name);
+        gl.uniform1i(u('uLeds'), 0);
+        gl.uniform1i(u('uHalo'), 1);
+        gl.uniform1i(u('uCore'), 2);
+        gl.uniform1i(u('uShade'), 3);
+        gl.uniform1f(u('uNorm'), NORM);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        return () => {
+            gl.activeTexture(gl.TEXTURE0);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 16, 16, gl.RGBA, gl.FLOAT, leds);
+            gl.uniform1f(u('uExposure'), settings.exposure);
+            gl.uniform1i(u('uSrgb'), settings.srgb ? 1 : 0);
+            gl.uniform1i(u('uBare'), settings.diffuser ? 0 : 1);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+        };
+    })();
 
-        // Light adds, in three scales: a wide bloom that fills the gaps on a
-        // solid colour, a halo around each package, and the package itself -
-        // hotter than anything the sheet passes on, washing towards white at
-        // the top of the range the way a bare LED does to the eye.
-        cutOut(lit, raw, aperture);
-        cutOut(litLo, tiled, apertureLo);
-        soften(bloomLo, tiled, `blur(${LO * 0.9}px)`);
-        soften(haloLo, litLo, `blur(${LO * 0.4}px)`);
-        soften(hotLo, litLo, `blur(${LO * 0.15}px) saturate(60%) brightness(1.2)`);
+    // ---------------------------------------------------------- pixel grid --
+    // The frame as plain squares, x to the right and row 0 at the bottom, the
+    // way an effect addresses it: no tube, no parallax, nothing between a
+    // pixel and the eye. Colours go through the same display transform as the
+    // views above, so a dim frame stays readable; the readout under the grid
+    // gives the bytes themselves.
+    const renderPixels = (() => {
+        const CELL = 20, GAP = 1;
+        const c = document.getElementById('pixels');
+        c.width = c.height = 16 * CELL;
+        const ctx = c.getContext('2d');
+        const info = document.getElementById('pixelInfo');
+        const encode = (v) => {
+            v = Math.max(v, 0);
+            if (!settings.srgb) return Math.min(v, 1);
+            const k = settings.exposure, e = k * v;
+            v = Math.min(e * (1 + e / (k * k)) / (1 + e), 1);
+            return v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+        };
+        let hover = -1;
+        const readout = () => {
+            if (hover < 0) {
+                info.textContent = 'x 0 слева, y 0 снизу';
+                return;
+            }
+            const i = hover * 3;
+            info.textContent = `x ${hover & 15}, y ${hover >> 4}: ${bytes[i]} ${bytes[i + 1]} ${bytes[i + 2]}`;
+        };
+        c.onmousemove = (e) => {
+            const r = c.getBoundingClientRect();
+            const x = Math.min(15, Math.floor((e.clientX - r.left) / r.width * 16));
+            const y = 15 - Math.min(15, Math.floor((e.clientY - r.top) / r.height * 16));
+            hover = y * 16 + x;
+            readout();
+        };
+        c.onmouseleave = () => {
+            hover = -1;
+            readout();
+        };
+        return () => {
+            ctx.fillStyle = '#1c1b22';
+            ctx.fillRect(0, 0, c.width, c.height);
+            for (let i = 0; i < 256; i++) {
+                const o = i * 4, x = i & 15, y = 15 - (i >> 4);
+                const [r, g, b] = [0, 1, 2].map(k => Math.round(encode(leds[o + k]) * 255));
+                ctx.fillStyle = `rgb(${r},${g},${b})`;
+                ctx.fillRect(x * CELL + GAP, y * CELL + GAP, CELL - 2 * GAP, CELL - 2 * GAP);
+            }
+            readout();
+        };
+    })();
 
-        // Summed while still small; the full-size canvas takes two draws.
-        const g = glowLo.getContext('2d');
-        g.globalCompositeOperation = 'source-over';
-        g.clearRect(0, 0, loW, loH);
-        g.globalAlpha = 0.3;
-        g.drawImage(bloomLo, 0, 0);
-        g.globalCompositeOperation = 'lighter';
-        g.globalAlpha = 0.6;
-        g.drawImage(haloLo, 0, 0);
-        g.globalAlpha = 0.45;
-        g.drawImage(hotLo, 0, 0);
-
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.imageSmoothingEnabled = true;
-        ctx.globalAlpha = 1;
-        ctx.drawImage(glowLo, -SIZE, 0, 3 * SIZE, SIZE);
-        ctx.globalAlpha = 0.8;
-        ctx.drawImage(lit, 0, 0);
-    }
-
-    // The shade: a frosted plastic cylinder some 10 mm out from the matrix.
-    // What reaches its surface is the frame smeared by about a pitch, and the
-    // plastic itself scatters more, so it reads as a soft column of dots in a
-    // faint glow. Kept small: it is only ever seen blurred.
-    const shade = layer(16 * LO, 16 * LO);
-    const shadeLo = layer(loW, loH);
-
-    function renderShade() {
-        soften(shadeLo, tiled, `blur(${LO * 1.1}px)`);
-        const c = shade.getContext('2d');
-        c.globalCompositeOperation = 'source-over';
-        c.globalAlpha = 1;
-        c.fillStyle = '#1c1b20'; // the plastic itself, in a dim room
-        c.fillRect(0, 0, shade.width, shade.height);
-        c.globalCompositeOperation = 'lighter';
-        c.globalAlpha = 0.4;
-        c.drawImage(shadeLo, -shade.width, 0, 3 * shade.width, shade.height);
-    }
-
-    // Mean colour of the frame in linear light - what the lamp throws on the table.
+    // Mean light of the frame - what the lamp throws on the table.
     function spill() {
         let r = 0, g = 0, b = 0;
-        const d = img.data;
         for (let i = 0; i < 256; i++) {
-            r += d[i * 4];
-            g += d[i * 4 + 1];
-            b += d[i * 4 + 2];
+            r += leds[i * 4];
+            g += leds[i * 4 + 1];
+            b += leds[i * 4 + 2];
         }
-        const lin = (v) => Math.pow(v / 256 / 255, 2.2);
-        return [lin(r), lin(g), lin(b)];
+        return [r / 256, g / 256, b / 256];
     }
 </script>
 
@@ -848,10 +1003,8 @@
     }
 </script>
 <script type="module">
-    // The lamp body: the 16x16 matrix bent into a tube, 10 mm pixel pitch, so
-    // the circumference is 160 mm and the height 160 mm. Columns run around
-    // the tube, rows up it, the seam (x = 0 | x = 15) at the back. Everything
-    // is in millimetres.
+    // The lamp as it stands: the frosted tube on the table, the matrix inside
+    // it, lit by the same kernel as the 2D view. Millimetres throughout.
     const view = document.getElementById('view');
     const note = document.getElementById('note');
     let THREE, OrbitControls;
@@ -872,8 +1025,8 @@
         view.prepend(renderer.domElement);
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(35, W / H, 1, 2000);
-        const home = {pos: new THREE.Vector3(0, 170, 440), target: new THREE.Vector3(0, 85, 0)};
+        const camera = new THREE.PerspectiveCamera(35, W / H, 1, 3000);
+        const home = {pos: new THREE.Vector3(0, 230, 620), target: new THREE.Vector3(0, 100, 0)};
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
         const resetView = () => {
@@ -886,54 +1039,118 @@
         reset.hidden = false;
         reset.onclick = resetView;
 
-        const radius = 16 * 10 / (2 * Math.PI);
-        const height = 160;
-        // The shade, measured off the lamp: wider than the matrix, a little
-        // taller, closed at the top, standing straight on the table.
-        const shadeRadius = radius * 1.4;
-        const shadeHeight = 175;
-
-        const texture = (source) => {
-            // flipY puts the canvas top at the top of the tube; the halo
-            // already wraps across the seam.
-            const t = new THREE.CanvasTexture(source);
-            t.colorSpace = THREE.SRGBColorSpace; // the bytes are already display-encoded
-            t.wrapS = THREE.RepeatWrapping;
-            t.wrapT = THREE.ClampToEdgeWrapping;
-            t.magFilter = THREE.LinearFilter;
-            t.minFilter = THREE.LinearFilter;
-            t.generateMipmaps = false;
-            return t;
+        // For tools/camcal.py compare: look from where the calibration camera
+        // stood, at its resolution, and stay there.
+        let fixedView = false;
+        window.simView = ({position, quaternion, fov, width, height}) => {
+            fixedView = true;
+            controls.enabled = false;
+            view.style.width = width + 'px';
+            view.style.height = height + 'px';
+            renderer.setSize(width, height);
+            camera.aspect = width / height;
+            camera.fov = fov;
+            camera.position.fromArray(position);
+            camera.quaternion.fromArray(quaternion);
+            camera.updateProjectionMatrix();
         };
-        const face = texture(canvas);
-        const frost = texture(shade);
 
-        const cylinder = (r, h, material) => {
-            const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 64, 1, true), material);
-            mesh.position.y = h / 2;
-            mesh.rotation.y = Math.PI; // seam to the back
-            return mesh;
+        const R = LAMP.shadeRadius, HT = LAMP.shadeHeight;
+        const dataTexture = (data, w, h, format) => {
+            const tex = new THREE.DataTexture(data, w, h, format, THREE.FloatType);
+            tex.minFilter = tex.magFilter = THREE.NearestFilter;
+            tex.needsUpdate = true;
+            return tex;
         };
-        const tube = cylinder(radius, height, new THREE.MeshBasicMaterial({map: face, side: THREE.DoubleSide}));
-        // The plastic passes the matrix through softened and adds its own glow.
-        const cover = cylinder(shadeRadius, shadeHeight,
-            new THREE.MeshBasicMaterial({map: frost, transparent: true, opacity: 0.8}));
-        scene.add(tube, cover);
+        const ledTex = dataTexture(leds, 16, 16, THREE.RGBAFormat);
+        const uniforms = {
+            uLeds: {value: ledTex},
+            uHalo: {value: dataTexture(new Float32Array(LAMP.halo), LAMP.halo.length, 1, THREE.RedFormat)},
+            uCore: {value: dataTexture(new Float32Array(LAMP.core), LAMP.core.length, 1, THREE.RedFormat)},
+            uShade: {value: dataTexture(new Float32Array(LAMP.shade), LAMP.shade.length, 1, THREE.RedFormat)},
+            uHaloMap: {value: null},
+            uNorm: {value: NORM},
+            uExposure: {value: settings.exposure},
+            uSrgb: {value: settings.srgb},
+            uBare: {value: false},
+        };
+        const material = (fragmentShader, vertexShader, extra = {}) => new THREE.ShaderMaterial({
+            glslVersion: THREE.GLSL3, uniforms, toneMapped: false,
+            vertexShader: vertexShader || `
+                out vec3 vWorld;
+                void main() {
+                    vec4 w = modelMatrix * vec4(position, 1.0);
+                    vWorld = w.xyz;
+                    gl_Position = projectionMatrix * viewMatrix * w;
+                }`,
+            fragmentShader: LAMP_GLSL + 'out vec4 fragColor;\n' + fragmentShader, ...extra
+        });
 
-        // The lid: the same plastic, lit from below by whatever the top rows
-        // show, with the dark plug in the middle.
-        const lidMaterial = new THREE.MeshBasicMaterial({color: 0x1c1b20, transparent: true, opacity: 0.95});
-        const lid = new THREE.Mesh(new THREE.CircleGeometry(shadeRadius, 64), lidMaterial);
+        // The halo does not depend on where it is seen from, so it is worked
+        // out once per frame into a map of the tube, not once per screen pixel
+        // per frame of the orbit.
+        const haloMap = new THREE.WebGLRenderTarget(256, 164, {
+            type: THREE.HalfFloatType, depthBuffer: false,
+            minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping
+        });
+        uniforms.uHaloMap.value = haloMap.texture;
+        const haloScene = new THREE.Scene();
+        haloScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material(`
+            in vec2 vUv;
+            void main() {
+                fragColor = vec4(haloAt((vUv.x * 16.0 - 8.0) * COL, vUv.y * SHADE_H), 1.0);
+            }`, `
+            out vec2 vUv;
+            void main() {
+                vUv = uv;
+                gl_Position = vec4(position.xy, 0.0, 1.0);
+            }`)));
+        const haloCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+        const HALO_MAP = `
+            uniform sampler2D uHaloMap;
+            vec3 haloMap(float phi, float z) {
+                return texture(uHaloMap, vec2(phi / TAU + 0.5, clamp(z / SHADE_H, 0.0, 1.0))).rgb;
+            }`;
+
+        // The shade: what is actually seen. Its own scattered light, plus the
+        // LEDs behind it along the line of sight.
+        const shade = new THREE.Mesh(new THREE.CylinderGeometry(R, R, HT, 96, 1, true), material(HALO_MAP + `
+            in vec3 vWorld;
+            void main() {
+                vec3 p = vWorld;
+                vec3 d = normalize(p - cameraPosition);
+                vec3 v = (haloMap(atan(p.x, p.z), p.y) + coreAlong(p, d)) * uNorm;
+                fragColor = vec4(display(v), 1.0);
+            }`));
+        shade.position.y = HT / 2;
+
+        // The lid: the same plastic, lit from below by the light that reaches the
+        // top of the tube.
+        const lid = new THREE.Mesh(new THREE.CircleGeometry(R, 96), material(HALO_MAP + `
+            in vec3 vWorld;
+            void main() {
+                vec3 v = haloMap(atan(vWorld.x, vWorld.z), SHADE_H - 1.0) * uNorm * 0.5;
+                fragColor = vec4(display(v), 1.0);
+            }`));
         lid.rotation.x = -Math.PI / 2;
-        lid.position.y = shadeHeight;
-        const plug = new THREE.Mesh(new THREE.CircleGeometry(shadeRadius * 0.3, 32),
-            new THREE.MeshBasicMaterial({color: 0x0c0c0e}));
-        plug.rotation.x = -Math.PI / 2;
-        plug.position.y = shadeHeight + 0.2;
-        scene.add(lid, plug);
+        lid.position.y = HT;
+
+        // Without the shade: the matrix itself, squares or bare LEDs.
+        const matrix = new THREE.Mesh(new THREE.CylinderGeometry(LAMP.ledRadius, LAMP.ledRadius, HT, 96, 1, true), material(`
+            uniform bool uBare;
+            in vec3 vWorld;
+            void main() {
+                float phi = atan(vWorld.x, vWorld.z);
+                vec3 v = uBare ? squareAt(phi, vWorld.y)
+                               : coreAlong(vWorld, normalize(vWorld - cameraPosition)) * uNorm * 3.0;
+                fragColor = vec4(display(v), 1.0);
+            }`));
+        matrix.position.y = HT / 2;
+        scene.add(shade, lid, matrix);
 
         // A table for the light to fall on.
-        const table = new THREE.Mesh(new THREE.PlaneGeometry(1200, 1200),
+        const table = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600),
             new THREE.MeshStandardMaterial({color: 0x4a4650, roughness: 1}));
         table.rotation.x = -Math.PI / 2;
         table.position.y = -0.5;
@@ -942,29 +1159,31 @@
         // Light from the lamp itself: a point light in the tube's centre, in the
         // frame's mean colour, so the table glows with the effect.
         const glow = new THREE.PointLight(0xffffff, 0, 0, 2);
-        glow.position.y = height / 2;
+        glow.position.y = HT / 2;
         scene.add(glow, new THREE.AmbientLight(0xffffff, 0.15));
 
         onFrame = () => {
-            face.needsUpdate = true;
-            if (settings.shade) {
-                renderShade();
-                frost.needsUpdate = true;
-            }
+            ledTex.needsUpdate = true;
+            renderer.setRenderTarget(haloMap);
+            renderer.render(haloScene, haloCamera);
+            renderer.setRenderTarget(null);
             // Hue in the colour, amount in the intensity (candela over
             // millimetres, hence the scale); a full white frame lights the
-            // table brightly without washing the tube out. The shade keeps
-            // most of it in.
+            // table brightly without washing the tube out.
             const [r, g, b] = spill();
             const peak = Math.max(r, g, b);
             if (peak > 0) glow.color.setRGB(r / peak, g / peak, b / peak, THREE.LinearSRGBColorSpace);
-            glow.intensity = (settings.shade ? 12000 : 30000) * peak;
-            lidMaterial.color.setRGB(0.11 + 0.5 * r, 0.11 + 0.5 * g, 0.12 + 0.5 * b, THREE.LinearSRGBColorSpace);
+            glow.intensity = 40000 * peak;
         };
 
         const frame = () => {
-            cover.visible = lid.visible = plug.visible = settings.shade;
-            controls.update();
+            const bareMatrix = !settings.shade || !settings.diffuser;
+            shade.visible = lid.visible = !bareMatrix;
+            matrix.visible = bareMatrix;
+            uniforms.uExposure.value = settings.exposure;
+            uniforms.uSrgb.value = settings.srgb;
+            uniforms.uBare.value = !settings.diffuser;
+            if (!fixedView) controls.update();
             renderer.render(scene, camera);
             requestAnimationFrame(frame);
         };

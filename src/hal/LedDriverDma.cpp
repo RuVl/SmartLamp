@@ -10,6 +10,8 @@
 
 #include "hal/LedDriver.h"
 
+#include "core/PostFX.h"
+
 #include <NeoPixelBus.h>
 
 namespace hal
@@ -47,44 +49,61 @@ namespace hal
                 bus.Show();
             }
 
-            void show(uint8_t brightness) override
+            void show(uint8_t brightness, Output output) override
             {
-                if (pixels_ == nullptr) return;
+#ifdef LAMP_MEMLOG
+                if (pending_) ++skipped_;
+#endif
+                brightness_ = brightness;
+                output_ = output;
+                pending_ = true;
+                pump(millis());
+            }
+
+            void pump(uint32_t nowMs) override
+            {
+                if (pixels_ == nullptr || !bus.CanShow()) return;
+                // A repeat is due a frame's transfer after the last send: the
+                // DMA is done with it by then, and the next new frame, 16 ms
+                // after the last, finds the strip free again.
+                if (!pending_ && nowMs - sentMs_ < kRepeatMs) return;
 #ifdef LAMP_MEMLOG
                 // Bench only: a picture that stands still while loop() runs
                 // means the DMA never reported the previous frame as sent.
-                if (!bus.CanShow())
-                {
-                    ++skipped_;
-                    return;
-                }
-                const uint32_t now = millis();
-                if (lastShowMs_ != 0 && now - lastShowMs_ >= 100)
-                    Serial.printf("dma: gap %u ms, %u frames skipped\n", unsigned(now - lastShowMs_), unsigned(skipped_));
-                lastShowMs_ = now;
+                if (sentMs_ != 0 && nowMs - sentMs_ >= 100)
+                    Serial.printf("dma: gap %u ms, %u frames skipped\n", unsigned(nowMs - sentMs_), unsigned(skipped_));
                 skipped_ = 0;
-#else
-                if (!bus.CanShow()) return;
 #endif
+                pending_ = false;
+                sentMs_ = nowMs;
                 // Brightness is applied while copying, so the frame the effect drew
                 // stays untouched and the next frame starts from full-range colour.
                 for (uint16_t i = 0; i < count_; ++i)
                 {
                     const CRGB& c = pixels_[i];
-                    bus.SetPixelColor(kLeadPixels + i, RgbColor(scale8(c.r, brightness),
-                                                                scale8(c.g, brightness),
-                                                                scale8(c.b, brightness)));
+                    const CRGB o = output_ == Output::Light
+                        ? core::toStrip(c, brightness_, i, phase_)
+                        : CRGB(scale8(c.r, brightness_), scale8(c.g, brightness_), scale8(c.b, brightness_));
+                    bus.SetPixelColor(kLeadPixels + i, RgbColor(o.r, o.g, o.b));
                 }
                 bus.Show();
+                ++phase_;
             }
 
             bool busy() const override { return !bus.CanShow(); }
 
         private:
+            // (lead + 256) pixels x 24 bits x 1.25 us is ~7.7 ms on the wire.
+            static constexpr uint32_t kRepeatMs = 8;
+
             CRGB* pixels_ = nullptr;
             uint16_t count_ = 0;
+            uint8_t brightness_ = 0;
+            Output output_ = Output::Light;
+            bool pending_ = false;
+            uint32_t sentMs_ = 0;
+            uint8_t phase_ = 0; // frames sent, for the dither pattern
 #ifdef LAMP_MEMLOG
-            uint32_t lastShowMs_ = 0;
             uint32_t skipped_ = 0;
 #endif
         };
