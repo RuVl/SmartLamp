@@ -5,8 +5,17 @@
 #include <Arduino.h>
 #include <StringUtils.h>
 
+#include "core/Flash.h"
+
 namespace net
 {
+    // A core::Flash string as Arduino's flash-string type: String, ArduinoJson
+    // and Settings read that one with aligned loads, as flash requires.
+    inline const __FlashStringHelper* fs(core::Flash s)
+    {
+        return reinterpret_cast<const __FlashStringHelper*>(s.ptr());
+    }
+
     // Keys the web panel binds widgets to. The panel reads and writes these in
     // the database directly; the code reads them back when it needs a value.
     constexpr size_t kWifiSsid = "wifi_ssid"_h;
@@ -22,7 +31,11 @@ namespace net
     // Ids of panel widgets that are not bound to the database.
     constexpr size_t kIdPower = "ui_power"_h;
     constexpr size_t kIdBrightness = "ui_brightness"_h;
+    constexpr size_t kIdCategory = "ui_category"_h;
     constexpr size_t kIdEffect = "ui_effect"_h;
+    constexpr size_t kIdInCarousel = "ui_in_carousel"_h;
+    constexpr size_t kIdZone = "ui_zone"_h;
+    constexpr size_t kIdSearch = "ui_search"_h;
     constexpr size_t kIdWifiLed = "ui_wifi_led"_h;
     constexpr size_t kIdWifiState = "ui_wifi_state"_h;
     constexpr size_t kIdMqttLed = "ui_mqtt_led"_h;
@@ -32,6 +45,11 @@ namespace net
     constexpr size_t kIdLog = "ui_log"_h;
     constexpr size_t kIdWifiLog = "ui_wifi_log"_h;
     constexpr size_t kIdMqttLog = "ui_mqtt_log"_h;
+    // Buttons get fixed ids rather than Settings' automatic ones: those count
+    // the widgets built before them, and an effect's joystick takes one.
+    constexpr size_t kIdWifiReconnect = "ui_wifi_reconnect"_h;
+    constexpr size_t kIdMqttReconnect = "ui_mqtt_reconnect"_h;
+    constexpr size_t kIdRestart = "ui_restart"_h;
 
     // "lamp-a4f2" from the MAC until the owner names it in the panel.
     const String& lampName();

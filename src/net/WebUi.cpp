@@ -26,7 +26,9 @@
 #include "Wifi.h"
 #include "app/Keys.h"
 #include "app/Lamp.h"
+#include "core/Env.h"
 #include "core/Registry.h"
+#include "core/Search.h"
 #include "hal/Database.h"
 #include "hal/Storage.h"
 
@@ -42,7 +44,42 @@ namespace net::web
         constexpr uint32_t kPushGapMs = 250;
 
         SettingsAsyncWS settings("SmartLamp", &hal::database());
-        String g_effectOptions; // "Огонь;Радуга;…", built once from the registry
+
+        // The category and effect Selects are bound to these, not to the
+        // database: their value is a position in a list built for one page.
+        uint8_t g_uiCategory = 0;
+        uint8_t g_uiEffect = 0;
+        uint8_t g_uiZone = 0;
+
+        // The last search, shown back in the field: tapping it again and
+        // confirming moves on to the next match. Ten Cyrillic letters: a part
+        // of a name is enough, and the page carries it (tools/memory_budget.py).
+        char g_query[21] = {};
+        // Set by the search callback, reported from tick() through the push
+        // throttle - a notice is an unsolicited WebSocket send.
+        bool g_searchMissed = false;
+
+        // The UTC offsets in use somewhere, in quarter hours, west to east.
+        // The panel offers these; the lamp stores minutes, so the list can grow
+        // without touching saved settings. In flash: indexed at run time.
+        const int8_t kZoneQuarters[] PROGMEM = {
+            -48, -44, -40, -38, -36, -32, -28, -24, -20, -16, -14, -12, -8, -4, 0,
+            4, 8, 12, 14, 16, 18, 20, 22, 23, 24, 26, 28, 32, 35, 36, 38, 40, 42, 44, 48, 51, 52, 56
+        };
+        constexpr uint8_t kZoneCount = sizeof(kZoneQuarters);
+
+        int16_t zoneMinutes(uint8_t i) { return int16_t(int8_t(pgm_read_byte(&kZoneQuarters[i])) * 15); }
+
+        // "+5:30", "-3", "0" - the label says it is UTC.
+        void appendZone(String& s, int16_t minutes)
+        {
+            if (minutes != 0) s += minutes < 0 ? '-' : '+';
+            const uint16_t m = uint16_t(minutes < 0 ? -minutes : minutes);
+            s += m / 60;
+            if (m % 60 == 0) return;
+            s += ':';
+            s += m % 60;
+        }
 
         // The build callbacks run inside the WebSocket receive callback, i.e. in
         // the SDK's sys context. A flash write, a WiFi mode change or a reset
@@ -78,9 +115,24 @@ namespace net::web
             return hal::database().GyverDB::update(key, hal::dbString(key));
         }
 
-        // One widget per Param::Kind. Returns true when the panel changed the value.
-        bool paramWidget(sets::Builder& b, size_t id, const core::Param& p)
+        // The panel's -255..255 joystick as the Param's -100..100.
+        int8_t stickAxis(int16_t v) { return int8_t(constrain(int32_t(v) * 100 / 255, -100, 100)); }
+
+        // One widget per Param::Kind; a change goes straight to the lamp. Runs
+        // in the sys context: everything here is a store into RAM - a press is a
+        // counter step, the text only raises a flag for tick().
+        //
+        // The scalar kinds bind to the parameter's database key, so a change
+        // from MQTT reaches an open panel through Settings' own update channel.
+        // The composite kinds cannot: the database holds the packed word, and
+        // Settings would hand that to a colour picker or a handle as it is. They
+        // get ids next to the key instead (key + 1, + 2: a collision with another
+        // hash is a 1 in 2^32 chance) and their values by pointer, so the panel
+        // shows them as of the last page build.
+        void paramWidget(sets::Builder& b, size_t id, core::Param& p)
         {
+            app::Lamp& lamp = app::lamp();
+            const auto stored = [&] { return int16_t(hal::database().get(id).toInt()); };
             switch (p.kind())
             {
             case core::Param::Kind::Hue:
@@ -90,13 +142,151 @@ namespace net::web
                     // live, so the tint follows only on the next panel build.
                     const CRGB c = CHSV(uint8_t(p.get()), 255, 255);
                     const uint32_t rgb = (uint32_t(c.r) << 16) | (uint32_t(c.g) << 8) | c.b;
-                    return b.Slider(id, p.label(), 0, 255, 1, "", nullptr, rgb);
+                    if (b.Slider(id, fs(p.label()), 0, 255, 1, "", nullptr, rgb)) lamp.setParam(p, stored());
+                    return;
                 }
-            case core::Param::Kind::Switch: return b.Switch(id, p.label());
-            case core::Param::Kind::Select: return b.Select(id, p.label(), p.options());
+            // A Switch lands in the database as a bool; toInt() reads it as 0/1.
+            case core::Param::Kind::Switch:
+                if (b.Switch(id, fs(p.label()))) lamp.setParam(p, stored());
+                return;
+            case core::Param::Kind::Select:
+                if (b.Select(id, fs(p.label()), fs(p.options()))) lamp.setParam(p, stored());
+                return;
+            case core::Param::Kind::Color:
+                {
+                    uint32_t rgb = core::fromRgb565(uint16_t(p.get()));
+                    if (b.Color(id + 1, fs(p.label()), &rgb)) lamp.setParam(p, int16_t(core::toRgb565(rgb)));
+                    return;
+                }
+            case core::Param::Kind::Range:
+                {
+                    // Each handle reports on its own id; the other keeps its value.
+                    uint8_t lo = p.lo();
+                    uint8_t hi = p.hi();
+                    if (b.Slider2(id + 1, id + 2, fs(p.label()), p.min(), p.max(), 1, "", &lo, &hi))
+                        lamp.setParam(p, core::packRange(lo, hi));
+                    return;
+                }
+            case core::Param::Kind::Button:
+                if (b.Button(id, fs(p.label()))) lamp.setParam(p, 1);
+                return;
+            case core::Param::Kind::Joystick:
+                {
+                    // Settings' joystick has no label and no id of its own (it
+                    // takes the next automatic one, stable as long as the
+                    // widgets before it are), and always draws centred: a held
+                    // position is not shown after a reload.
+                    b.Label(fs(p.label()));
+                    sets::Pos pos{};
+                    if (b.Joystick(pos, p.spring()))
+                        lamp.setParam(p, core::packStick(stickAxis(pos.x), stickAxis(pos.y)));
+                    return;
+                }
+            case core::Param::Kind::Text:
+                // The lamp's one text slot, not a per-effect value: whichever
+                // text effect is active edits the same string.
+                if (b.Input(app::keys::kText, fs(p.label()))) lamp.textEdited();
+                return;
             case core::Param::Kind::Slider: break;
             }
-            return b.Slider(id, p.label(), p.min(), p.max(), 1);
+            if (b.Slider(id, fs(p.label()), p.min(), p.max(), 1)) lamp.setParam(p, stored());
+        }
+
+        // Categories that have effects; an empty one is never offered.
+        template <typename F>
+        void forEachCategory(F&& f)
+        {
+            uint8_t pos = 0;
+            for (uint8_t i = 0; i < core::kCategoryCount; ++i)
+            {
+                const core::Category c = core::Category(i);
+                if (core::Registry::count(c) != 0) f(c, pos++);
+            }
+        }
+
+        // The page carries the names of one category only, so its size does
+        // not grow with the catalogue. The option strings are built for a page
+        // build and dropped with it; a "set" needs only the positions.
+        void buildEffectSelects(sets::Builder& b)
+        {
+            app::Lamp& lamp = app::lamp();
+            // The owner's choice, not what is on the matrix yet: a category
+            // change followed by an effect pick within the 300 ms fade must
+            // index into the new category.
+            const core::EffectInfo* current = lamp.selectedEffect();
+            if (current == nullptr) return;
+
+            const core::Category category = current->category();
+            const bool building = b.build.isBuild();
+
+            String options;
+            forEachCategory([&](core::Category c, uint8_t pos)
+            {
+                if (c == category) g_uiCategory = pos;
+                if (!building) return;
+                if (pos != 0) options += ';';
+                options += fs(core::categoryName(c));
+            });
+            if (b.Select(kIdCategory, F("Категория"), options, &g_uiCategory))
+            {
+                forEachCategory([&](core::Category c, uint8_t pos)
+                {
+                    if (pos == g_uiCategory) lamp.selectCategory(c);
+                });
+            }
+
+            options = String();
+            if (building)
+            {
+                // The registry is sorted by category: one run from its first entry.
+                const core::EffectInfo* first = core::Registry::first(category);
+                size_t length = 0;
+                for (const core::EffectInfo* e = first; e != nullptr && e->category() == category; e = e->next())
+                    length += e->name().length() + 1;
+                options.reserve(length); // one allocation, not one per name
+                for (const core::EffectInfo* e = first; e != nullptr && e->category() == category; e = e->next())
+                {
+                    if (e != first) options += ';';
+                    options += fs(e->name());
+                }
+            }
+            g_uiEffect = uint8_t(core::Registry::indexInCategory(current));
+            // No b.reload() here: the new effect is built only after the 300 ms
+            // fade-out, and a rebuild now would still list the old parameters.
+            // tick() reloads the panel once Lamp reports the activation.
+            if (b.Select(kIdEffect, F("Эффект"), options, &g_uiEffect))
+                lamp.selectEffect(core::Registry::at(category, g_uiEffect));
+        }
+
+        // At the bottom of the lamp's page, under the effect's parameters: the
+        // owner reaches for them less often than for the effect itself.
+        void buildSearchAndCarousel(sets::Builder& b)
+        {
+            app::Lamp& lamp = app::lamp();
+            const core::EffectInfo* current = lamp.selectedEffect();
+            if (current == nullptr) return;
+            // A block of its own, untitled: a title is ~30 B of every page
+            // build, and d1_mini_mem has none to spare (tools/memory_budget.py).
+            sets::Group group(b);
+
+            // Part of a name, any case; the next match after the current
+            // effect, so the same query again walks through all of them.
+            if (b.Input(kIdSearch, F("Поиск"), g_query))
+            {
+                const core::EffectInfo* found = core::findEffect(g_query, current);
+                // The page is rebuilt once the found effect is up.
+                if (found != nullptr) lamp.selectEffect(found);
+                else g_searchMissed = true;
+            }
+
+            // The interval is the lamp's; the mark below is the shown effect's,
+            // as of the page build (Settings has no database entry to bind it to:
+            // an effect never marked has none). The options follow
+            // core::carouselPeriodMs().
+            if (b.Select(app::keys::kCarousel, F("Карусель, мин"), F("Выкл;0,5;1;3;5;10;30;60")))
+                lamp.setCarousel(uint8_t(hal::database().get(app::keys::kCarousel).toInt()));
+            bool marked = lamp.inCarousel(current);
+            if (b.Switch(kIdInCarousel, F("В карусели"), &marked)) lamp.setInCarousel(current, marked);
         }
 
         void buildLampMenu(sets::Builder& b)
@@ -111,26 +301,19 @@ namespace net::web
             if (b.Slider(app::keys::kBrightness, "Яркость", 0, 100, 1, "%"))
                 lamp.setBrightness(uint8_t(db.get(app::keys::kBrightness).toInt()));
 
-            // No b.reload() here: the new effect is built only after the 300 ms
-            // fade-out, and a rebuild now would still list the old parameters.
-            // tick() reloads the panel once Lamp reports the activation.
-            if (b.Select(app::keys::kEffect, "Эффект", g_effectOptions))
-                lamp.selectEffect(uint16_t(db.get(app::keys::kEffect).toInt()));
+            buildEffectSelects(b);
 
             // Everything below comes from the effect's Param declarations. The keys
             // are the same ones Lamp reads the parameters back from at boot.
             if (lamp.hasParams())
             {
                 sets::Group group(b, "Параметры");
-                const char* effect = lamp.effectName();
-                lamp.forEachParam([&](core::Param& p)
-                {
-                    const size_t id = hal::paramKey(effect, p.key());
-                    // A Switch lands in the database as a bool; toInt() reads it as 0/1.
-                    if (paramWidget(b, id, p)) lamp.setParam(p.key(), int16_t(db.get(id).toInt()));
-                });
+                const uint32_t effect = lamp.effect()->id();
+                lamp.forEachParam([&](core::Param& p) { paramWidget(b, hal::paramKey(effect, p.key()), p); });
                 memlog::sampleStack();
             }
+
+            buildSearchAndCarousel(b);
         }
 
         void buildWifiMenu(sets::Builder& b)
@@ -143,7 +326,7 @@ namespace net::web
             // status with an IP, RSSI and a reason does not fit it.
             b.Paragraph(kIdWifiState, "Состояние", wifi::status());
             b.Log(kIdWifiLog, wifiLog());
-            if (b.Button("Переподключить")) g_pending = Pending::WifiReconnect;
+            if (b.Button(kIdWifiReconnect, "Переподключить")) g_pending = Pending::WifiReconnect;
         }
 
         void buildMqttMenu(sets::Builder& b)
@@ -156,7 +339,45 @@ namespace net::web
             b.LED(kIdMqttLed, "Подключено", mqtt::connected());
             b.Paragraph(kIdMqttState, "Состояние", mqtt::status());
             b.Log(kIdMqttLog, mqttLog());
-            if (b.Button("Переподключить")) g_pending = Pending::MqttReconnect;
+            if (b.Button(kIdMqttReconnect, "Переподключить")) g_pending = Pending::MqttReconnect;
+        }
+
+        // The "Состояние" line of "Система", as of the page build: reopening the
+        // menu refreshes it. Not pushed - riding on pushLog() would cost ~330 B
+        // of the worst-case heap (tools/memory_budget.py) for a live number.
+        String statusLine()
+        {
+            String info;
+            info += F("IP ");
+            info += WiFi.localIP().toString();
+            info += F(" · RSSI ");
+            info += WiFi.RSSI();
+            info += F(" · ");
+            info += app::lamp().fps();
+            info += F(" к/с · ");
+            const core::Clock& clock = core::env().clock;
+            if (clock.valid)
+            {
+                char hhmm[8];
+                snprintf_P(hhmm, sizeof(hhmm), PSTR("%02u:%02u"), clock.hour, clock.minute);
+                info += hhmm;
+            }
+            else
+            {
+                info += F("время не синхронизировано");
+            }
+            // What the effect's render() takes of the 16.7 ms frame, average
+            // and worst of the last seconds (app::Lamp::RenderCost).
+            const app::RenderCost cost = app::lamp().renderCost();
+            if (cost.frames != 0)
+            {
+                info += F(" · кадр эффекта ");
+                info += msText(cost.avgUs);
+                info += F(" мс (макс ");
+                info += msText(cost.maxUs);
+                info += ')';
+            }
+            return info;
         }
 
         void buildSystemMenu(sets::Builder& b)
@@ -166,15 +387,27 @@ namespace net::web
             if (b.Input(kPairName, "Парная лампа")) trimVal(kPairName);
             if (b.Pass(kPanelPass, "Пароль панели")) trimVal(kPanelPass);
 
-            String info;
-            info += F("IP ");
-            info += WiFi.localIP().toString();
-            info += F(" · RSSI ");
-            info += WiFi.RSSI();
-            info += F(" · ");
-            info += app::lamp().fps();
-            info += F(" к/с");
-            b.Paragraph(kIdInfo, "Состояние", info);
+            b.Paragraph(kIdInfo, "Состояние", statusLine());
+
+            // A fixed offset from UTC, no daylight saving (hal/Clock.h). The
+            // Select holds a position in kZoneQuarters; an offset stored that
+            // is not in the list shows as the first entry until changed.
+            {
+                const int16_t current = app::lamp().utcOffset();
+                String zones;
+                g_uiZone = 0;
+                for (uint8_t i = 0; i < kZoneCount; ++i)
+                {
+                    if (zoneMinutes(i) == current) g_uiZone = i;
+                    if (!b.build.isBuild()) continue;
+                    if (i != 0) zones += ';';
+                    appendZone(zones, zoneMinutes(i));
+                }
+                // Applied right here: storing an int and two words of the clock
+                // is all it takes, nothing a sys-context callback must avoid.
+                if (b.Select(kIdZone, F("Часовой пояс, UTC"), zones, &g_uiZone) && g_uiZone < kZoneCount)
+                    app::lamp().setUtcOffset(zoneMinutes(g_uiZone));
+            }
 
             String mem;
             mem += F("свободно ");
@@ -191,7 +424,7 @@ namespace net::web
 #endif
             b.Paragraph(kIdMem, "Память, байт", mem);
 
-            if (b.Button("Применить имя и перезагрузить")) g_pending = Pending::Restart;
+            if (b.Button(kIdRestart, "Применить имя и перезагрузить")) g_pending = Pending::Restart;
             // The full journal lives here only; the WiFi and MQTT pages get
             // their own short ones - every Log widget is its buffer's size in
             // the page and in each pushLog() packet, see docs/memory.md.
@@ -210,12 +443,6 @@ namespace net::web
 
     void begin()
     {
-        for (core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next)
-        {
-            if (!g_effectOptions.isEmpty()) g_effectOptions += ';';
-            g_effectOptions += e->name;
-        }
-
         // init() writes only into a fresh database; afterwards the panel's own field wins.
         GyverDBFile& db = hal::database();
         db.init(kPanelPass, LAMP_PANEL_PASS);
@@ -237,6 +464,11 @@ namespace net::web
         settings.tick();
 
         if (app::lamp().consumeActivated()) g_reloadPending = true;
+        if (g_searchMissed && pushSlot())
+        {
+            g_searchMissed = false;
+            settings.updater().notice(F("Эффект не найден"));
+        }
         if (g_reloadPending && pushSlot())
         {
             g_reloadPending = false;

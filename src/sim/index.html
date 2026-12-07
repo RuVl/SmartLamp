@@ -127,6 +127,53 @@
             color: #777;
             margin-top: 16px
         }
+
+        /* Range: two sliders, lo above hi. */
+        input.half {
+            display: block;
+            margin: 2px 0
+        }
+
+        button.press, input.text {
+            font: inherit;
+            margin: 10px 0 2px;
+            padding: 5px 12px;
+            background: #26242c;
+            color: #ddd;
+            border: 1px solid #444;
+            border-radius: 4px
+        }
+
+        button.press {
+            cursor: pointer
+        }
+
+        input.text {
+            width: 236px;
+            margin-top: 0
+        }
+
+        /* Joystick: a square pad, the dot at x, y in -100..100. */
+        .pad {
+            width: 120px;
+            height: 120px;
+            position: relative;
+            background: radial-gradient(circle, #2a2830 0 2px, #1c1b21 3px);
+            border: 1px solid #444;
+            border-radius: 6px;
+            touch-action: none;
+            cursor: crosshair
+        }
+
+        .pad div {
+            position: absolute;
+            width: 14px;
+            height: 14px;
+            margin: -7px 0 0 -7px;
+            border-radius: 50%;
+            background: #c9c4d6;
+            pointer-events: none
+        }
     </style>
 </head>
 <body>
@@ -139,11 +186,15 @@
     <button id="reset" hidden>Сбросить вид</button>
 </div>
 <div id="controls">
+    <label for="cat">Категория</label>
+    <select id="cat"></select>
     <label for="fx">Эффект</label>
     <select id="fx"></select>
     <label for="br">Яркость <span id="bv"></span>%</label>
     <input id="br" type="range" min="0" max="100">
     <div id="params"></div>
+    <label>Часы лампы <span id="clock"></span>
+        <small>в симуляторе — время компьютера</small></label>
 
     <h3>Как на ленте</h3>
     <label class="toggle"><input type="checkbox" id="tSrgb" checked> sRGB для монитора
@@ -265,14 +316,24 @@
     async function load() {
         const state = await (await fetch('/api/state')).json();
 
+        // Same model as the lamp's panel: pick a category, then an effect in
+        // it. Choosing a category switches the lamp to an effect in it, and
+        // the 'state' event after the fade rebuilds both lists.
+        const options = (select, names, current) => {
+            select.innerHTML = '';
+            for (const name of names) {
+                const o = document.createElement('option');
+                o.textContent = name;
+                o.selected = name === current;
+                select.append(o)
+            }
+        };
+        const cat = document.getElementById('cat');
         const fx = document.getElementById('fx');
-        fx.innerHTML = '';
-        for (const effect of state.effects) {
-            const o = document.createElement('option');
-            o.textContent = effect;
-            o.selected = effect === state.effect;
-            fx.append(o)
-        }
+        options(cat, state.categories.map(c => c.name), state.category);
+        const shown = state.categories.find(c => c.name === state.category);
+        options(fx, shown ? shown.effects : [], state.effect);
+        cat.onchange = () => query('/api/category', cat.value);
         // The parameters are reloaded on the 'state' event, once the effect is built.
         fx.onchange = () => query('/api/effect', fx.value);
 
@@ -297,11 +358,63 @@
             l.htmlFor = param.id;
             l.append(s);
 
-            // Same four kinds as the lamp's panel (core::Param::Kind).
+            // Same kinds as the lamp's panel (core::Param::Kind). Values go
+            // out as the text MQTT would send: "#ff8000", "20..80", "30,-50".
             let i;
             const post = throttled('/api/param');
             const send = (v) => post(param.key + '=' + v);
-            if (param.kind === 'select') {
+            if (param.kind === 'color') {
+                i = document.createElement('input');
+                i.type = 'color';
+                i.value = rgb565ToHex(param.value);
+                s.textContent = i.value;
+                i.oninput = () => {
+                    s.textContent = i.value;
+                    send(i.value);
+                };
+            } else if (param.kind === 'range') {
+                // Two plain sliders: lo and hi, kept in order.
+                i = document.createElement('div');
+                const lo = document.createElement('input'), hi = document.createElement('input');
+                for (const r of [lo, hi]) {
+                    r.type = 'range';
+                    r.min = param.min;
+                    r.max = param.max;
+                    r.className = 'half';
+                }
+                lo.value = param.value & 255;
+                hi.value = param.value >> 8;
+                const show = () => s.textContent = lo.value + '..' + hi.value;
+                lo.oninput = () => {
+                    if (+lo.value > +hi.value) hi.value = lo.value;
+                    show();
+                    send(lo.value + '..' + hi.value);
+                };
+                hi.oninput = () => {
+                    if (+hi.value < +lo.value) lo.value = hi.value;
+                    show();
+                    send(lo.value + '..' + hi.value);
+                };
+                show();
+                i.append(lo, hi);
+            } else if (param.kind === 'button') {
+                // Every click is a press: not throttled, not merged.
+                i = document.createElement('button');
+                i.textContent = param.label;
+                i.className = 'press';
+                i.onclick = () => query('/api/param', param.key + '=1');
+            } else if (param.kind === 'joystick') {
+                i = joystick(param, send, s);
+            } else if (param.kind === 'text') {
+                // The lamp's one text slot, not this effect's: any text effect
+                // shows the same string.
+                i = document.createElement('input');
+                i.type = 'text';
+                i.className = 'text';
+                i.value = state.text;
+                s.textContent = '(до 64 байт)';
+                i.onchange = () => query('/api/text', i.value);
+            } else if (param.kind === 'select') {
                 i = document.createElement('select');
                 param.options.split(';').forEach((name, idx) => {
                     const o = document.createElement('option');
@@ -331,9 +444,62 @@
             }
             i.id = param.id;
 
-            params.append(l, i);
+            // A button carries its own label.
+            if (param.kind === 'button') params.append(i);
+            else params.append(l, i);
         }
+        document.getElementById('clock').textContent = state.clock || 'не задано';
     }
+
+    // RGB565 as the lamp holds a Color (core::fromRgb565): high bits repeated.
+    function rgb565ToHex(v) {
+        const r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+        return '#' + [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
+            .map(c => c.toString(16).padStart(2, '0')).join('');
+    }
+
+    // A small 2D pad: x right, y up, -100..100 each, as core::Param::x()/y().
+    // A spring stick snaps back to the centre on release, a held one stays.
+    function joystick(param, send, out) {
+        const pad = document.createElement('div');
+        pad.className = 'pad';
+        const dot = document.createElement('div');
+        pad.append(dot);
+        const toInt8 = (b) => b > 127 ? b - 256 : b;
+        const place = (x, y) => {
+            dot.style.left = (50 + x / 2) + '%';
+            dot.style.top = (50 - y / 2) + '%';
+            out.textContent = x + ', ' + y;
+        };
+        place(toInt8(param.value >> 8), toInt8(param.value & 255));
+        const at = (e) => {
+            const r = pad.getBoundingClientRect();
+            const clamp = (v) => Math.max(-100, Math.min(100, Math.round(v)));
+            const x = clamp(((e.clientX - r.left) / r.width * 2 - 1) * 100);
+            const y = clamp((1 - (e.clientY - r.top) / r.height * 2) * 100);
+            place(x, y);
+            send(x + ',' + y);
+        };
+        pad.onpointerdown = (e) => {
+            pad.setPointerCapture(e.pointerId);
+            at(e);
+        };
+        pad.onpointermove = (e) => {
+            if (pad.hasPointerCapture(e.pointerId)) at(e);
+        };
+        pad.onpointerup = () => {
+            if (!param.spring) return;
+            place(0, 0);
+            send('0,0');
+        };
+        return pad;
+    }
+
+    // The lamp's clock, refreshed once a second: the host time in the simulator.
+    setInterval(async () => {
+        const state = await (await fetch('/api/state')).json();
+        document.getElementById('clock').textContent = state.clock || 'не задано';
+    }, 1000);
 
     document.getElementById('tSrgb').onchange = e => settings.srgb = e.target.checked;
     {

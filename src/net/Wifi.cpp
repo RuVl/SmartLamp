@@ -10,6 +10,7 @@ extern "C" {
 #include "Log.h"
 #include "Mqtt.h"
 #include "Ota.h"
+#include "hal/Clock.h"
 #include "hal/Database.h"
 #include "hal/Mailbox.h"
 
@@ -26,6 +27,10 @@ namespace net::wifi
         constexpr uint32_t kReopenApAfterMs = 30000;
 
         uint32_t g_lostSince = 0;
+        // The station's state on the previous tick, to catch it coming up
+        // however it does: through WiFiConnector's callback or, after the
+        // library has given up, by the SDK reconnecting on its own.
+        bool g_stationWasUp = false;
 
         hal::Mailbox<uint8_t> g_reason;
         uint8_t g_lastLoggedReason = 0;
@@ -162,6 +167,10 @@ namespace net::wifi
         }
 
         WiFiConnector.tick();
+
+        const bool stationUp = WiFi.isConnected();
+        if (stationUp && !g_stationWasUp) hal::wallClock().resync();
+        g_stationWasUp = stationUp;
 
         if (connected())
         {

@@ -7,6 +7,8 @@
 
 #include <stdint.h>
 
+#include "core/Flash.h"
+
 namespace hal
 {
     class Storage
@@ -40,21 +42,15 @@ namespace hal
     // Stable key for a parameter of an effect: hash("<effect>.<param>").
     // Keys of different effects never collide, so a parameter named "speed" can
     // exist in every effect without a prefix.
-    inline uint32_t paramKey(const char* effectName, const char* paramKey)
+    //
+    // Streamed from the effect's id, which is hash("<effect>") (core/Flash.h):
+    // the result is bit-for-bit the hash of the joined string, so settings
+    // saved before effects had ids are still found.
+    inline uint32_t paramKey(uint32_t effectId, core::Flash param)
     {
-        uint32_t h = 2166136261u;
-        auto mix = [&h](const char* s)
-        {
-            while (*s)
-            {
-                h ^= uint8_t(*s++);
-                h *= 16777619u;
-            }
-        };
-        mix(effectName);
+        uint32_t h = effectId;
         h ^= uint8_t('.');
-        h *= 16777619u;
-        mix(paramKey);
-        return h;
+        h *= core::kFnvPrime;
+        return core::fnv1a(param, h);
     }
 }

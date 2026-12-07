@@ -25,4 +25,8 @@ namespace net
     void logWarn(const String& s);
 
     void logError(const String& s);
+
+    // Microseconds as milliseconds with one decimal and a comma, "1,8": how
+    // the log and the panel print the render cost.
+    String msText(uint32_t us);
 }

@@ -11,5 +11,18 @@ namespace app::keys
 {
     constexpr uint32_t kPower = 0x6C616D70; // 'lamp'
     constexpr uint32_t kBrightness = 0x62726774; // 'brgt'
+    // The effect's id (core::EffectInfo::id), not a panel widget: the panel
+    // shows the effect as a position within a category, built per page.
     constexpr uint32_t kEffect = 0x65666378; // 'efcx'
+    // The lamp's text slot (core/Env.h), a string; the panel's Input binds to
+    // it while a text effect is active. One per lamp, not per effect.
+    constexpr uint32_t kText = 0x74657874; // 'text'
+    // Time zone: the offset from UTC in minutes (hal/Clock.h).
+    constexpr uint32_t kUtcOffset = 0x747a6f66; // 'tzof'
+    // What firmware before the UTC offsets stored: an index, offset from Moscow
+    // + 1 (МСК-1..МСК+9). Read once, to carry the owner's zone over.
+    constexpr uint32_t kTimeZoneLegacy = 0x747a6f6e; // 'tzon'
+    // The carousel's interval as an index into core::carouselPeriodMs() (0 = off).
+    // Which effects take part is stored per effect, see Lamp::inCarousel().
+    constexpr uint32_t kCarousel = 0x6372736c; // 'crsl'
 }

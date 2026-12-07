@@ -14,6 +14,7 @@
 #include <ArduinoJson.h>
 
 #include "app/Lamp.h"
+#include "core/Env.h"
 #include "core/Registry.h"
 
 // Generated from src/sim/index.html by src/sim/page.py (pre-build script).
@@ -77,30 +78,62 @@ void HttpServer::reply(int fd, const char* status, const char* type, const std::
 
 std::string HttpServer::stateJson() const
 {
+    // On the host a core::Flash is a plain pointer, so ptr() is readable here
+    // as it is; the lamp's own code goes through net::fs() instead.
     JsonDocument doc;
-    JsonArray effects = doc["effects"].to<JsonArray>();
-    for (core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next)
-        effects.add(e->name);
+    JsonArray categories = doc["categories"].to<JsonArray>();
+    for (uint8_t i = 0; i < core::kCategoryCount; ++i)
+    {
+        const core::Category c = core::Category(i);
+        if (core::Registry::count(c) == 0) continue; // the panel never offers an empty one
+        JsonObject o = categories.add<JsonObject>();
+        o["name"] = core::categoryName(c).ptr();
+        JsonArray effects = o["effects"].to<JsonArray>();
+        for (const core::EffectInfo* e = core::Registry::first(c); e != nullptr && e->category() == c; e = e->next())
+            effects.add(e->name().ptr());
+    }
 
     app::Lamp& lamp = app::lamp();
-    doc["effect"] = lamp.effectName();
+    if (const core::EffectInfo* fx = lamp.effect())
+    {
+        doc["effect"] = fx->name().ptr();
+        doc["category"] = core::categoryName(fx->category()).ptr();
+    }
     doc["on"] = lamp.isOn();
     doc["brightness"] = lamp.brightness();
     doc["limit"] = lamp.currentLimit();
+    // The lamp's render() timing (app::Lamp::RenderCost), here in host
+    // microseconds: an order of magnitude below the board's. For a device
+    // estimate, tools/preview.py perf.
+    const app::RenderCost cost = lamp.renderCost();
+    doc["renderUs"] = cost.avgUs;
+    doc["renderMaxUs"] = cost.maxUs;
+    // The lamp-level text slot and the clock the effects see (core/Env.h).
+    doc["text"] = lamp.text();
+    const core::Clock& clock = core::env().clock;
+    if (clock.valid)
+    {
+        char hms[16];
+        snprintf(hms, sizeof(hms), "%02u:%02u:%02u", clock.hour, clock.minute, clock.second);
+        doc["clock"] = hms;
+    }
 
     JsonArray params = doc["params"].to<JsonArray>();
     lamp.forEachParam([&](core::Param& p)
     {
         JsonObject o = params.add<JsonObject>();
-        o["key"] = p.key();
-        o["id"] = p.key(); // the page addresses inputs by id
-        o["label"] = p.label();
+        o["key"] = p.key().ptr();
+        o["id"] = p.key().ptr(); // the page addresses inputs by id
+        o["label"] = p.label().ptr();
         o["min"] = p.min();
         o["max"] = p.max();
-        o["value"] = p.get();
-        static const char* const kinds[] = {"slider", "hue", "switch", "select"};
+        // As MQTT reports it: RGB565, hi:lo, x:y unsigned for the packed kinds.
+        o["value"] = p.wire();
+        static const char* const kinds[] = {"slider", "hue", "switch", "select", "color",
+                                            "range", "button", "joystick", "text"};
         o["kind"] = kinds[uint8_t(p.kind())];
-        if (p.options() != nullptr) o["options"] = p.options();
+        if (!p.options().empty()) o["options"] = p.options().ptr();
+        if (p.kind() == core::Param::Kind::Joystick) o["spring"] = p.spring();
     });
 
     std::string out;
@@ -146,6 +179,12 @@ void HttpServer::handleRequest(int fd, const std::string& request)
         if (!body.empty()) lamp.selectEffect(body.c_str());
         noContent(fd);
     }
+    else if (post && path == "/api/category")
+    {
+        // By name, like the effect; the lamp picks the effect within it.
+        if (!body.empty()) lamp.selectCategory(body.c_str());
+        noContent(fd);
+    }
     else if (post && path == "/api/power")
     {
         lamp.setPower(atoi(body.c_str()) != 0);
@@ -166,9 +205,17 @@ void HttpServer::handleRequest(int fd, const std::string& request)
     }
     else if (post && path == "/api/param")
     {
+        // "speed=70", "color=#ff8000", "glow=20..80", "wind=30,-50", "splash=1":
+        // the same text MQTT sends, parsed by the Param itself.
         const size_t eq = body.find('=');
         if (eq != std::string::npos)
-            lamp.setParam(body.substr(0, eq).c_str(), int16_t(atoi(body.c_str() + eq + 1)));
+            lamp.setParam(body.substr(0, eq).c_str(), body.c_str() + eq + 1);
+        noContent(fd);
+    }
+    else if (post && path == "/api/text")
+    {
+        // The raw UTF-8 body; the lamp cuts it to the slot on a character boundary.
+        lamp.setText(body.c_str());
         noContent(fd);
     }
     else

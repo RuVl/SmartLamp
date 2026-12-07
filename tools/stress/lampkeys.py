@@ -2,8 +2,15 @@
 lamp's own keys and the effect catalogue with parameter ranges.
 
 Hashes mirror the firmware - su() is su::hash from StringUtils (Settings
-widget ids, actions), fnv() is hal::paramKey from src/hal/Storage.h - and
-the effect list is the registry order the panel's Select uses."""
+widget ids, actions), fnv() is hal::paramKey from src/hal/Storage.h. The
+catalogue is read from src/effects the way the firmware orders it
+(core/Registry.h: by category, then by name), so it never goes stale."""
+
+import glob
+import os
+import re
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 
 def su(s: str) -> int:
@@ -20,11 +27,11 @@ def fnv(effect: str, key: str) -> int:
     return h
 
 
-APP = {"lamp": 0x6C616D70, "brgt": 0x62726774, "efcx": 0x65666378}  # src/app/Keys.h
+APP = {"lamp": 0x6C616D70, "brgt": 0x62726774}  # src/app/Keys.h; 'efcx' is no longer a widget
 
 
 def key_id(k: str) -> int:
-    """'lamp' | 'brgt' | 'efcx' -> app key; 'Effect.param' -> paramKey; else a db key by name."""
+    """'lamp' | 'brgt' -> app key; 'Effect.param' -> paramKey; else a widget id or db key by name."""
     if k in APP:
         return APP[k]
     if "." in k:
@@ -32,23 +39,52 @@ def key_id(k: str) -> int:
     return su(k)
 
 
-EFF = ["Тест", "Конфетти", "Снегопад", "Радуга", "Пейнтбол", "Шум 3D", "Матрица", "Светлячки",
-       "Огонь", "Блуждающий кубик", "Смена цвета", "Метель"]
+def _catalogue():
+    header = open(os.path.join(ROOT, "src", "core", "Registry.h"), encoding="utf-8").read()
+    body = re.search(r"enum class Category\s*:\s*\w+\s*\{(.*?)\};", header, re.S).group(1)
+    order = re.findall(r"^\s*(\w+)\s*,", re.sub(r"//[^\n]*", "", body), re.M)
+    effects, params = [], {}
+    for path in sorted(glob.glob(os.path.join(ROOT, "src", "effects", "*.cpp"))):
+        src = re.sub(r"//[^\n]*", "", open(path, encoding="utf-8").read())
+        reg = re.search(r'REGISTER_EFFECT\(\w+,\s*"([^"]+)",\s*(\w+)\s*\)', src)
+        if not reg:
+            continue
+        name, cat = reg.group(1), reg.group(2)
+        effects.append((order.index(cat), name.encode("utf-8"), name, cat))
+        ranges = {}
+        for m in re.finditer(r'PARAM\(\s*(\w+)\s*,\s*"[^"]*"\s*,(.*?)\);\s*$', src, re.S | re.M):
+            key, rest = m.group(1), m.group(2)
+            if "Select" in rest:
+                ranges[key] = (0, re.search(r'"([^"]*)"', rest).group(1).count(";"))
+            elif "Switch" in rest:
+                ranges[key] = (0, 1)
+            elif "Hue" in rest:
+                ranges[key] = (0, 255)
+            else:
+                lo, hi = [int(x) for x in rest.split(",")[:2]]
+                ranges[key] = (lo, hi)
+        params[name] = ranges
+    effects.sort()  # category, then UTF-8 bytes: the firmware's order
+    return [(name, cat) for _, _, name, cat in effects], params
 
-PARAMS = {  # key -> (min, max); Switch/Select spammed as 0..n
-    "Смена цвета": {"speed": (1, 100), "saturation": (0, 100)},
-    "Огонь": {"speed": (1, 100), "cooling": (10, 100), "spark": (10, 200), "hue": (0, 60)},
-    "Светлячки": {"speed": (1, 100), "count": (1, 12), "trace": (0, 1)},
-    "Матрица": {"speed": (1, 100), "density": (1, 100)},
-    "Тест": {"pattern": (0, 3)},
-    "Пейнтбол": {"speed": (1, 100), "blur": (1, 100)},
-    "Метель": {"speed": (1, 100), "density": (1, 100), "tail": (0, 100)},
-    "Шум 3D": {"speed": (1, 100), "scale": (1, 100), "palette": (0, 3)},
-    "Снегопад": {"speed": (1, 100), "density": (1, 100)},
-    "Конфетти": {"speed": (1, 100), "density": (1, 30), "fade": (5, 100)},
-    "Радуга": {"speed": (1, 100), "scale": (1, 100), "dir": (0, 1)},
-    "Блуждающий кубик": {"speed": (1, 100), "size": (1, 5)},
-}
+
+_CAT, PARAMS = _catalogue()  # PARAMS: effect -> {key: (min, max)}; Switch/Select as 0..n
+# The bright test patterns blind the bench camera; the first four are enough.
+PARAMS.get("Тест", {}).update({"pattern": (0, 3)})
+
+EFF = [name for name, _ in _CAT]          # catalogue order, as "next effect" walks it
+CATEGORIES = list(dict.fromkeys(cat for _, cat in _CAT))  # non-empty, as the panel offers them
+
+
+def effect_sets(index: int):
+    """The panel's two Selects for EFF[index]: [(widget, position), ...].
+
+    The panel indexes the effect within the category of the owner's last choice,
+    so the category goes first; picking it switches the lamp to an effect in it."""
+    name, cat = _CAT[index % len(_CAT)]
+    in_cat = [n for n, c in _CAT if c == cat]
+    return [("ui_category", CATEGORIES.index(cat)), ("ui_effect", in_cat.index(name))]
+
 
 # What a browser fetches when the panel is opened; all served from PROGMEM.
 STATIC = ["/", "/script.js", "/style.css", "/favicon.svg"]

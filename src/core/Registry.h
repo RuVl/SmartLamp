@@ -9,60 +9,184 @@
 // Construction uses placement new into a static arena, so switching effects
 // never touches the heap. An effect too large for the arena fails to compile
 // instead of failing in the field.
+//
+// What an effect costs in RAM is one 4-byte table slot. Its name, category,
+// size and constructor are a descriptor in flash (CORE_PROGMEM), and its
+// parameters exist only while it is the active effect - so the catalogue can
+// grow by dozens of effects without taking heap from the network stack.
+//
+// The list is kept sorted by category, then by name: that is the order of the
+// panel, of the simulator and of "next effect". Registration order (link
+// order) means nothing, which is why the lamp persists an effect by id(), never
+// by position.
 
 #include <stdint.h>
 
+#include <new>
+
 #include "Effect.h"
+#include "Flash.h"
 
 namespace core
 {
-    enum class Tag : uint8_t
+    // What the owner picks from first. Declaration order is display order.
+    //
+    // Narrow on purpose: the panel page and the Home Assistant light config
+    // carry the effect names of one category, so a category of ~8 effects
+    // keeps both small (docs/memory.md). Split a category before it grows
+    // past ~12.
+    enum class Category : uint8_t
     {
-        Ambient, // slow, meant to be lived with
-        Dynamic, // fast, meant to be watched
-        System, // notifications, diagnostics
+        Light,      // Свет: solid colour, white, rainbow, night lights
+        Flame,      // Пламя: fire, bonfire, candle, incense
+        Water,      // Вода: ocean, ripples, rain, aquarium, liquids
+        Sky,        // Небо: snow, storm, aurora, landscapes, sunrise
+        Space,      // Космос: stars, galaxies, planets, comets
+        Patterns,   // Узоры: repeating figures - kaleidoscopes, glass, tiles, formulas
+        Blends,     // Переливы: colour flowing and smearing - noise, soap, ribbons
+        Geometry,   // Геометрия: polar shapes, tunnels, spirals, figures
+        Particles,  // Частицы: fireworks, confetti, flocks, sparks
+        Simulation, // Симуляции: cellular automata, sand, mazes, physics
+        Text,       // Текст и время: running text, clocks, timers
+        System,     // Система: diagnostics, test patterns
     };
 
-    struct EffectInfo
-    {
-        const char* name;
-        Tag tag;
-        uint16_t size;
+    constexpr uint8_t kCategoryCount = uint8_t(Category::System) + 1;
 
+    // Russian display name, in flash.
+    Flash categoryName(Category c);
+
+    // The constant half of a registry entry, emitted by REGISTER_EFFECT into
+    // flash. Every field is 32 bits wide on the board, because flash only
+    // takes aligned 32-bit loads; read them through flashRead().
+    struct EffectDesc
+    {
+        const char* name;                   // flash
+        uint32_t id;                        // fnv1a(name), stable across builds
         Effect* (*construct)(void* storage);
-
-        EffectInfo* next;
+        uint32_t category;                  // a Category
+        uint32_t size;                      // sizeof the effect, for the arena
     };
+
+    // A volatile 32-bit load: GCC must not narrow it to a byte or half-word
+    // load (it may for a plain one), which would fault on flash.
+    template <typename T>
+    T flashRead(const T& field)
+    {
+        // A pointer is 8 bytes on the host; on the board both are 4.
+        static_assert(sizeof(T) == sizeof(uint32_t) || sizeof(T) == sizeof(void*),
+                      "flash is read in aligned 32-bit words");
+        return *static_cast<const volatile T*>(&field);
+    }
+
+    // A registry entry: one slot of the registry's sorted table, pointing at
+    // the flash descriptor. The table is filled by REGISTER_EFFECT before
+    // main() and never changes after, so a pointer to an entry stays valid.
+    class EffectInfo
+    {
+    public:
+        EffectInfo(const EffectInfo&) = delete;
+        EffectInfo& operator=(const EffectInfo&) = delete;
+
+        [[nodiscard]] Flash name() const { return Flash(flashRead(desc_->name)); }
+        [[nodiscard]] uint32_t id() const { return flashRead(desc_->id); }
+        [[nodiscard]] Category category() const { return Category(flashRead(desc_->category)); }
+        [[nodiscard]] uint16_t size() const { return uint16_t(flashRead(desc_->size)); }
+        Effect* construct(void* storage) const { return flashRead(desc_->construct)(storage); }
+
+        // The following entry in catalogue order; nullptr after the last.
+        [[nodiscard]] const EffectInfo* next() const;
+
+    private:
+        constexpr EffectInfo() = default;
+
+        const EffectDesc* desc_ = nullptr;
+
+        friend class Registry;
+    };
+
+    // How many effects the table holds. A fixed table of 4-byte slots instead
+    // of an 8-byte list node in every effect: with ~75 effects that is ~250 B
+    // more heap. tools/memory_budget.py fails the build when the catalogue
+    // outgrows it - raise it then.
+#ifndef EFFECT_CAPACITY
+#define EFFECT_CAPACITY 96
+#endif
+    constexpr uint16_t kEffectCapacity = EFFECT_CAPACITY;
 
     class Registry
     {
     public:
-        static void add(EffectInfo& info) noexcept;
+        // Sorted insert of one descriptor. Only REGISTER_EFFECT calls it.
+        static void add(const EffectDesc& desc) noexcept;
 
-        static EffectInfo* head();
+        // True if an effect did not fit into kEffectCapacity (it is then
+        // missing from the catalogue; the host tests check this).
+        static bool overflowed();
 
-        static EffectInfo* find(const char* name);
-
-        static EffectInfo* at(uint16_t index);
-
-        // Position of a registered effect; 0 for one that is not.
-        static uint16_t indexOf(const EffectInfo* info);
+        // In catalogue order: by category, then by name.
+        static const EffectInfo* head();
 
         static uint16_t count();
-    };
 
-    struct Registrar
-    {
-        explicit Registrar(EffectInfo& info) noexcept { Registry::add(info); }
+        // By display name, as MQTT and the simulator send it. nullptr if none.
+        static const EffectInfo* find(const char* name);
+
+        // By stable id - what the lamp persists. nullptr if none.
+        static const EffectInfo* byId(uint32_t id);
+
+        // Position in the whole catalogue; nullptr past the end.
+        static const EffectInfo* at(uint16_t index);
+
+        // What to show when nothing (valid) was chosen: the first effect that
+        // is not a diagnostic.
+        static const EffectInfo* fallback();
+
+        // Neighbours in catalogue order, wrapping at both ends.
+        static const EffectInfo* next(const EffectInfo* info);
+        static const EffectInfo* prev(const EffectInfo* info);
+
+        // --- by category; an empty category is skipped by every UI ---
+        static uint16_t count(Category c);
+
+        static const EffectInfo* first(Category c);
+
+        // The n-th effect of a category; nullptr past its end.
+        static const EffectInfo* at(Category c, uint16_t n);
+
+        // Position of an effect within its own category.
+        static uint16_t indexInCategory(const EffectInfo* info);
+
+        // Category by its display name. False if there is no such category.
+        static bool categoryByName(const char* name, Category& out);
+
+    private:
+        static EffectInfo table_[kEffectCapacity];
+        static uint16_t count_;
+        static bool overflow_;
+
+        friend class EffectInfo;
     };
 }
 
-#define REGISTER_EFFECT(Type, DisplayName, TagValue)                        \
-    static_assert(sizeof(Type) <= EFFECT_ARENA_SIZE,                        \
-                  #Type " does not fit into EFFECT_ARENA_SIZE");            \
-    static ::core::Effect* construct_##Type(void* storage) {                \
-        return new (storage) Type();                                        \
-    }                                                                       \
-    static ::core::EffectInfo info_##Type{                                  \
-        DisplayName, TagValue, sizeof(Type), &construct_##Type, nullptr};   \
-    static const ::core::Registrar registrar_##Type{info_##Type};
+// Registers an effect: type, display name (Russian, shown in the panel and
+// used as the MQTT name) and a core::Category enumerator, unqualified:
+//
+//     REGISTER_EFFECT(Fire, "Огонь", Nature)
+//
+// The name and the descriptor go to flash; RAM holds one 4-byte table slot.
+// The descriptor is constexpr, so it is laid down by the compiler and nothing
+// ever writes to it at run time (a write to flash would fault).
+#define REGISTER_EFFECT(Type, DisplayName, CategoryName)                         \
+    static_assert(sizeof(Type) <= EFFECT_ARENA_SIZE,                             \
+                  #Type " does not fit into EFFECT_ARENA_SIZE");                 \
+    static ::core::Effect* construct_##Type(void* storage) {                     \
+        return new (storage) Type();                                             \
+    }                                                                            \
+    static const char name_##Type[] CORE_PROGMEM = DisplayName;                  \
+    static constexpr ::core::EffectDesc desc_##Type CORE_PROGMEM = {             \
+        name_##Type, ::core::fnv1a(DisplayName), &construct_##Type,              \
+        uint32_t(::core::Category::CategoryName), uint32_t(sizeof(Type))};       \
+    __attribute__((constructor)) static void register_##Type() {                 \
+        ::core::Registry::add(desc_##Type);                                      \
+    }

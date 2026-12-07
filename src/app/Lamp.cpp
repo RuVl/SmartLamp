@@ -1,11 +1,11 @@
 #include "Lamp.h"
 
-#include <string.h>
-
 #include <algorithm>
 
 #include "Keys.h"
+#include "core/Carousel.h"
 #include "core/PostFX.h"
+#include "hal/Clock.h"
 #include "hal/LedDriver.h"
 #include "hal/Storage.h"
 
@@ -30,15 +30,39 @@ namespace app
 
         hal::storage().initInt(app::keys::kPower, 1);
         hal::storage().initInt(app::keys::kBrightness, 50);
-        hal::storage().initInt(app::keys::kEffect, 0);
         wantOn_ = hal::storage().getInt(app::keys::kPower, 1) != 0;
         // Not through setBrightness(): it skips a value equal to the current
         // one, and the scaled value must be computed regardless.
         brightnessPercent_ = uint8_t(hal::storage().getInt(app::keys::kBrightness, 50));
         brightnessScaled_.store(core::gammaCorrect(brightnessPercent_), std::memory_order_relaxed);
 
+        // The key holds the effect's id. An effect removed from the firmware
+        // (or the catalogue position older firmware stored) matches nothing,
+        // and the lamp comes up on the fallback instead of a random neighbour.
+        // The text slot and the clock come before the first effect, which may
+        // read either in its begin().
+        if (hal::storage().getString(app::keys::kText, nullptr) == nullptr)
+        {
+            // Through text_: the default lives in flash, and the database
+            // reads its argument byte by byte.
+            FSTR("Привет!").copyTo(text_, sizeof(text_));
+            hal::storage().setString(app::keys::kText, text_);
+        }
+        loadText();
+        // Moscow was index 1 and is UTC+3: UTC hours = index + 2. Only on the
+        // first boot of this firmware; afterwards the new key exists.
+        const int32_t legacyZone = hal::storage().getInt(app::keys::kTimeZoneLegacy, -1);
+        hal::storage().initInt(app::keys::kUtcOffset, legacyZone >= 0 && legacyZone <= 10
+                                                          ? (legacyZone + 2) * 60
+                                                          : hal::kUtcDefaultMinutes);
+        hal::wallClock().begin(utcOffset());
+        hal::wallClock().now(core::envWritable().clock);
+        hal::storage().initInt(app::keys::kCarousel, 0);
+        carousel_.store(uint8_t(hal::storage().getInt(app::keys::kCarousel, 0)), std::memory_order_relaxed);
+
         const int32_t saved = hal::storage().getInt(app::keys::kEffect, 0);
-        selectEffect(uint16_t(saved < 0 ? 0 : saved));
+        const core::EffectInfo* info = core::Registry::byId(uint32_t(saved));
+        selectEffect(info != nullptr ? info : core::Registry::fallback());
 
         // No render task exists yet, so the render side is set up directly: the
         // lamp comes back exactly as it was left and fades in without waiting
@@ -52,7 +76,44 @@ namespace app
     void Lamp::tick(uint32_t nowMs)
     {
         handle(hal::button().poll(), nowMs);
+        tickCarousel(nowMs);
+        if (textDirty_.load(std::memory_order_relaxed))
+        {
+            textDirty_.store(false, std::memory_order_relaxed);
+            loadText();
+        }
         hal::storage().tick();
+    }
+
+    void Lamp::loadText()
+    {
+        const char* stored = hal::storage().getString(app::keys::kText, "");
+        const size_t n = core::copyUtf8(text_, sizeof(text_), stored);
+        // Longer than the slot: what the effects show is what the panel shows
+        // after a reload, not a tail that silently goes nowhere.
+        if (stored[n] != 0) hal::storage().setString(app::keys::kText, text_);
+        core::Env& env = core::envWritable();
+        env.text = text_;
+        ++env.textVersion;
+    }
+
+    void Lamp::setText(const char* utf8)
+    {
+        hal::storage().setString(app::keys::kText, utf8 != nullptr ? utf8 : "");
+        textDirty_.store(true, std::memory_order_relaxed);
+    }
+
+    int16_t Lamp::utcOffset() const
+    {
+        const int32_t minutes = hal::storage().getInt(app::keys::kUtcOffset, hal::kUtcDefaultMinutes);
+        return int16_t(hal::validUtcOffset(minutes) ? minutes : hal::kUtcDefaultMinutes);
+    }
+
+    void Lamp::setUtcOffset(int16_t minutes)
+    {
+        if (!hal::validUtcOffset(minutes)) return;
+        hal::storage().setInt(app::keys::kUtcOffset, minutes);
+        hal::wallClock().setUtcOffset(minutes);
     }
 
     void Lamp::render(uint32_t nowMs)
@@ -61,15 +122,29 @@ namespace app
         if (elapsed < kFrameIntervalMs) return;
         lastRenderMs_ = nowMs;
 
-        const uint16_t dtMs = uint16_t(elapsed > 1000 ? 1000 : elapsed);
+        // A stall (flash write, WiFi association) can hold the loop for
+        // hundreds of ms. Handing that to an effect as one step makes physics
+        // jump and particles tunnel; past 100 ms the animation simply pauses.
+        // Effects still survive 1000 ms steps - the smoke test feeds them -
+        // but they never get one here.
+        const uint16_t dtMs = uint16_t(elapsed > kMaxStepMs ? kMaxStepMs : elapsed);
         core::Frame frame = frameOf();
 
         syncRequests();
+        hal::wallClock().now(core::envWritable().clock);
 
         // Keep drawing while fading out, so switching off is a fade, not a cut.
         const bool drawing = litOn_ || transition_ == Transition::FadingOut;
-        if (drawing && effect_ != nullptr) effect_->render(frame, dtMs);
-        else frame.clear();
+        if (drawing && effect_ != nullptr)
+        {
+            const uint32_t startUs = hal::micros();
+            effect_->render(frame, dtMs);
+            noteRenderCost(hal::micros() - startUs);
+        }
+        else
+        {
+            frame.clear();
+        }
 
         uint8_t brightness = litOn_ ? brightnessScaled_.load(std::memory_order_relaxed) : 0;
         applyTransition(dtMs, brightness);
@@ -101,7 +176,33 @@ namespace app
             fps_ = fpsCounter_;
             fpsCounter_ = 0;
             fpsWindowMs_ = nowMs;
+            costMaxPrev_ = costMaxNow_;
+            costMaxNow_ = 0;
         }
+    }
+
+    void Lamp::noteRenderCost(uint32_t us)
+    {
+        const uint16_t sample = uint16_t(us > 0xFFFF ? 0xFFFF : us);
+        // avg += (sample - avg) / 16, in 1/16 us so no precision is lost. A
+        // fresh effect starts from its first frame rather than from zero.
+        const uint8_t frames = costFrames_.load(std::memory_order_relaxed);
+        costAvgQ4_ = frames == 0 ? uint32_t(sample) << 4 : costAvgQ4_ - (costAvgQ4_ >> 4) + sample;
+        if (frames < 255) costFrames_.store(uint8_t(frames + 1), std::memory_order_relaxed);
+        if (sample > costMaxNow_) costMaxNow_ = sample;
+
+        const uint32_t avg = (costAvgQ4_ + 8) >> 4;
+        const uint32_t max = std::max(costMaxNow_, costMaxPrev_);
+        renderCost_.store(avg | (max << 16), std::memory_order_relaxed);
+    }
+
+    void Lamp::resetRenderCost()
+    {
+        costAvgQ4_ = 0;
+        costMaxNow_ = 0;
+        costMaxPrev_ = 0;
+        costFrames_.store(0, std::memory_order_relaxed);
+        renderCost_.store(0, std::memory_order_relaxed);
     }
 
     core::Frame Lamp::frameOf()
@@ -167,7 +268,7 @@ namespace app
             }
         }
 
-        core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
+        const core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
         if (wantEffect == nullptr) return;
         if (wantEffect == info_)
         {
@@ -221,7 +322,7 @@ namespace app
         }
     }
 
-    void Lamp::activate(core::EffectInfo* info)
+    void Lamp::activate(const core::EffectInfo* info)
     {
         if (info == nullptr) return;
 
@@ -229,10 +330,15 @@ namespace app
         effect_ = nullptr;
 
         info_ = info;
+        resetRenderCost();
         core::Effect* fresh = info->construct(arena_);
+        const uint32_t id = info->id();
         for (core::Param* p = fresh->params(); p != nullptr; p = p->next())
         {
-            const uint32_t key = hal::paramKey(info->name, p->key());
+            // A momentary kind starts from its declaration every time; it
+            // never gets a database key, so the panel binds nothing to one.
+            if (!p->persisted()) continue;
+            const uint32_t key = hal::paramKey(id, p->key());
             hal::storage().initInt(key, p->def());
             p->set(int16_t(hal::storage().getInt(key, p->def())));
         }
@@ -242,50 +348,124 @@ namespace app
         fresh->begin(f);
         effect_ = fresh;
         activated_ = true;
+        // The state published at selectEffect() still named the old effect and
+        // its parameters - the swap happens only now, at the bottom of the fade.
+        markChanged();
     }
 
-    bool Lamp::setParam(const char* key, int16_t value)
+    bool Lamp::setParam(const char* key, const char* text)
     {
         if (effect_ == nullptr || info_ == nullptr) return false;
         for (core::Param* p = effect_->params(); p != nullptr; p = p->next())
         {
-            if (strcmp(p->key(), key) != 0) continue;
-            if (p->set(value))
-            {
-                hal::storage().setInt(hal::paramKey(info_->name, key), p->get());
-                markChanged();
-            }
+            if (!p->key().equals(key)) continue;
+            int16_t value = 0;
+            if (!p->parse(text, value)) return false;
+            setParam(*p, value);
             return true;
         }
         return false;
     }
 
-    void Lamp::selectEffect(uint16_t index)
+    void Lamp::setParam(core::Param& p, int16_t value)
     {
-        const uint16_t total = core::Registry::count();
-        if (total == 0) return;
-
-        effectIndex_ = uint16_t(index % total);
-        hal::storage().setInt(app::keys::kEffect, effectIndex_);
+        if (info_ == nullptr || !p.set(value)) return;
+        // A press or a spring stick is an event: nothing to restore after a
+        // reboot, and a state publish per joystick move would flood MQTT.
+        if (!p.persisted()) return;
+        hal::storage().setInt(hal::paramKey(info_->id(), p.key()), p.get());
         markChanged();
-        wantEffect_.store(core::Registry::at(effectIndex_), std::memory_order_relaxed);
+    }
+
+    void Lamp::selectEffect(const core::EffectInfo* info)
+    {
+        if (info == nullptr) return;
+
+        // The id is a hash and may not fit a positive int32; the database
+        // keeps the bits, and the cast back in begin() restores them.
+        hal::storage().setInt(app::keys::kEffect, int32_t(info->id()));
+        request(info);
+    }
+
+    void Lamp::request(const core::EffectInfo* info)
+    {
+        lastInCategory_[uint8_t(info->category())].store(info, std::memory_order_relaxed);
+        markChanged();
+        wantEffect_.store(info, std::memory_order_relaxed);
     }
 
     bool Lamp::selectEffect(const char* name)
     {
-        core::EffectInfo* info = core::Registry::find(name);
+        const core::EffectInfo* info = core::Registry::find(name);
         if (info == nullptr) return false;
-        selectEffect(core::Registry::indexOf(info));
+        selectEffect(info);
         return true;
     }
 
-    void Lamp::nextEffect() { selectEffect(uint16_t(effectIndex_ + 1)); }
-
-    void Lamp::prevEffect()
+    void Lamp::selectCategory(core::Category c)
     {
-        const uint16_t total = core::Registry::count();
-        if (total == 0) return;
-        selectEffect(uint16_t(effectIndex_ + total - 1));
+        const core::EffectInfo* info = lastInCategory_[uint8_t(c)].load(std::memory_order_relaxed);
+        selectEffect(info != nullptr ? info : core::Registry::first(c));
+    }
+
+    bool Lamp::selectCategory(const char* name)
+    {
+        core::Category c{};
+        if (!core::Registry::categoryByName(name, c) || core::Registry::count(c) == 0) return false;
+        selectCategory(c);
+        return true;
+    }
+
+    void Lamp::nextEffect() { selectEffect(core::Registry::next(selectedEffect())); }
+
+    void Lamp::prevEffect() { selectEffect(core::Registry::prev(selectedEffect())); }
+
+    namespace
+    {
+        // Next to the effect's parameter keys; '@' is never part of a Param key.
+        uint32_t carouselKey(const core::EffectInfo* info) { return hal::paramKey(info->id(), FSTR("@carousel")); }
+    }
+
+    void Lamp::setCarousel(uint8_t index)
+    {
+        if (index >= core::kCarouselSteps) index = 0;
+        carousel_.store(index, std::memory_order_relaxed);
+        hal::storage().setInt(app::keys::kCarousel, index);
+    }
+
+    bool Lamp::inCarousel(const core::EffectInfo* info) const
+    {
+        return info != nullptr && hal::storage().getInt(carouselKey(info), 0) != 0;
+    }
+
+    void Lamp::setInCarousel(const core::EffectInfo* info, bool on)
+    {
+        if (info == nullptr || inCarousel(info) == on) return;
+        hal::storage().setInt(carouselKey(info), on ? 1 : 0);
+    }
+
+    void Lamp::tickCarousel(uint32_t nowMs)
+    {
+        const core::EffectInfo* selected = selectedEffect();
+        const uint32_t period = core::carouselPeriodMs(carousel());
+        // Off, dark or just picked by hand: the full interval starts over, so
+        // the lamp never changes effect right after being switched on or after
+        // the owner chose one.
+        if (period == 0 || !isOn() || selected != carouselFrom_)
+        {
+            carouselFrom_ = selected;
+            carouselSinceMs_ = nowMs;
+            return;
+        }
+        if (nowMs - carouselSinceMs_ < period) return;
+        carouselSinceMs_ = nowMs;
+        const core::EffectInfo* next = core::carouselNext(selected, [this](const core::EffectInfo* e)
+        {
+            return inCarousel(e);
+        });
+        if (next == nullptr) return;
+        carouselFrom_ = next;
+        request(next);
     }
 
     void Lamp::setPower(bool on)
