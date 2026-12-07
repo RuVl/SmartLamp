@@ -153,6 +153,39 @@
             margin-top: 0
         }
 
+        /* Search: the matches under the field, the highlighted one on the lamp. */
+        #hits {
+            width: 260px;
+            max-height: 240px;
+            overflow-y: auto;
+            margin: 4px 0 6px
+        }
+
+        #hits div {
+            padding: 3px 8px;
+            border-radius: 4px;
+            cursor: pointer
+        }
+
+        #hits div:hover {
+            background: #26242c
+        }
+
+        #hits div.on {
+            background: #3a3546;
+            color: #fff
+        }
+
+        #hits small {
+            color: #777;
+            margin-left: 6px
+        }
+
+        #hits .empty {
+            color: #777;
+            cursor: default
+        }
+
         /* Joystick: a square pad, the dot at x, y in -100..100. */
         .pad {
             width: 120px;
@@ -186,6 +219,9 @@
     <button id="reset" hidden>Сбросить вид</button>
 </div>
 <div id="controls">
+    <label for="search">Поиск <small>↑↓ — сразу на лампе, Esc — вернуть как было</small></label>
+    <input id="search" class="text" type="search" placeholder="часть названия" autocomplete="off">
+    <div id="hits"></div>
     <label for="cat">Категория</label>
     <select id="cat"></select>
     <label for="fx">Эффект</label>
@@ -313,6 +349,88 @@
     };
     const setBrightness = throttled('/api/brightness');
 
+    // ---------------------------------------------------------------- search --
+    // Live, as you type: every effect whose name holds the text, any case,
+    // ё = е, across all categories. A click or an arrow key puts the effect on
+    // the lamp at once, so walking the list is the preview; Esc goes back to
+    // the effect that was on before the search, Enter keeps the one shown.
+    let catalog = [];      // state.categories of the last load()
+    let shownEffect = '';  // state.effect of the last load()
+    let found = [], pick = -1, before = null;
+    const search = document.getElementById('search');
+    const hits = document.getElementById('hits');
+    const fold = s => s.toLowerCase().replaceAll('ё', 'е').trim();
+
+    function markHits() {
+        [...hits.children].forEach((d, i) => d.classList.toggle('on', found[i]?.name === shownEffect));
+    }
+
+    function showHits() {
+        const q = fold(search.value);
+        found = q ? catalog.flatMap(c => c.effects.filter(e => fold(e).includes(q)).map(e => ({name: e, cat: c.name})))
+                  : [];
+        pick = found.findIndex(h => h.name === shownEffect);
+        hits.innerHTML = '';
+        if (q && !found.length) {
+            const d = document.createElement('div');
+            d.className = 'empty';
+            d.textContent = 'ничего не нашлось';
+            hits.append(d);
+            return;
+        }
+        found.forEach((h, i) => {
+            const d = document.createElement('div');
+            d.textContent = h.name;
+            const c = document.createElement('small');
+            c.textContent = h.cat;
+            d.append(c);
+            // mousedown, not click: the field keeps the focus and the arrows.
+            d.onmousedown = e => {
+                e.preventDefault();
+                choose(i);
+            };
+            hits.append(d);
+        });
+        markHits();
+    }
+
+    function choose(i) {
+        if (i < 0 || i >= found.length) return;
+        if (before === null) before = shownEffect;
+        pick = i;
+        shownEffect = found[i].name; // highlighted now, the 'state' event confirms it
+        markHits();
+        hits.children[i].scrollIntoView({block: 'nearest'});
+        query('/api/effect', found[i].name);
+    }
+
+    function closeSearch() {
+        search.value = '';
+        before = null;
+        showHits();
+    }
+
+    search.oninput = () => {
+        if (!search.value) before = null;
+        showHits();
+    };
+    search.onkeydown = e => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (!found.length) return;
+            const step = e.key === 'ArrowDown' ? 1 : -1;
+            choose(pick < 0 ? (step > 0 ? 0 : found.length - 1) : (pick + step + found.length) % found.length);
+        } else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (pick < 0 && found.length) choose(0);
+            closeSearch();
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            if (before !== null && before !== shownEffect) query('/api/effect', before);
+            closeSearch();
+        }
+    };
+
     async function load() {
         const state = await (await fetch('/api/state')).json();
 
@@ -328,6 +446,9 @@
                 select.append(o)
             }
         };
+        catalog = state.categories;
+        shownEffect = state.effect;
+        markHits();
         const cat = document.getElementById('cat');
         const fx = document.getElementById('fx');
         options(cat, state.categories.map(c => c.name), state.category);

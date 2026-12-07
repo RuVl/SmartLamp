@@ -16,7 +16,7 @@ namespace net
     namespace
     {
         constexpr size_t kLogBytes = 1024;
-        constexpr size_t kTopicLogBytes = 288; // four lines
+        constexpr size_t kTopicLogBytes = 320; // four lines
         sets::Logger g_log(kLogBytes);
         sets::Logger g_wifiLog(kTopicLogBytes);
         sets::Logger g_mqttLog(kTopicLogBytes);

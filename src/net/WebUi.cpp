@@ -28,7 +28,6 @@
 #include "app/Lamp.h"
 #include "core/Env.h"
 #include "core/Registry.h"
-#include "core/Search.h"
 #include "hal/Database.h"
 #include "hal/Storage.h"
 
@@ -50,14 +49,6 @@ namespace net::web
         uint8_t g_uiCategory = 0;
         uint8_t g_uiEffect = 0;
         uint8_t g_uiZone = 0;
-
-        // The last search, shown back in the field: tapping it again and
-        // confirming moves on to the next match. Ten Cyrillic letters: a part
-        // of a name is enough, and the page carries it (tools/memory_budget.py).
-        char g_query[21] = {};
-        // Set by the search callback, reported from tick() through the push
-        // throttle - a notice is an unsolicited WebSocket send.
-        bool g_searchMissed = false;
 
         // The UTC offsets in use somewhere, in quarter hours, west to east.
         // The panel offers these; the lamp stores minutes, so the list can grow
@@ -258,28 +249,6 @@ namespace net::web
                 lamp.selectEffect(core::Registry::at(category, g_uiEffect));
         }
 
-        // At the bottom of the lamp's page, under the effect's parameters: the
-        // owner reaches for it less often than for the effect itself.
-        void buildSearch(sets::Builder& b)
-        {
-            app::Lamp& lamp = app::lamp();
-            const core::EffectInfo* current = lamp.selectedEffect();
-            if (current == nullptr) return;
-            // A block of its own, untitled: a title is ~30 B of every page
-            // build, and d1_mini_mem has none to spare (tools/memory_budget.py).
-            sets::Group group(b);
-
-            // Part of a name, any case; the next match after the current
-            // effect, so the same query again walks through all of them.
-            if (b.Input(kIdSearch, F("Поиск"), g_query))
-            {
-                const core::EffectInfo* found = core::findEffect(g_query, current);
-                // The page is rebuilt once the found effect is up.
-                if (found != nullptr) lamp.selectEffect(found);
-                else g_searchMissed = true;
-            }
-        }
-
         void buildLampMenu(sets::Builder& b)
         {
             app::Lamp& lamp = app::lamp();
@@ -303,8 +272,6 @@ namespace net::web
                 lamp.forEachParam([&](core::Param& p) { paramWidget(b, hal::paramKey(effect, p.key()), p); });
                 memlog::sampleStack();
             }
-
-            buildSearch(b);
         }
 
         void buildWifiMenu(sets::Builder& b)
@@ -455,11 +422,6 @@ namespace net::web
         settings.tick();
 
         if (app::lamp().consumeActivated()) g_reloadPending = true;
-        if (g_searchMissed && pushSlot())
-        {
-            g_searchMissed = false;
-            settings.updater().notice(F("Эффект не найден"));
-        }
         if (g_reloadPending && pushSlot())
         {
             g_reloadPending = false;
