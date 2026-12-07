@@ -4,20 +4,20 @@
 // parameters, WiFi and MQTT alike. Settings then keeps open panels in sync
 // through its own rate-limited update channel, and the code only reacts when
 // a widget reports a change. The few unsolicited pushes that do originate here
-// (the log, a rebuild after an effect change) share one throttle: on the
-// ESP8266 a burst of WebSocket sends from the loop races the TCP ack path and
-// crashes in AsyncWebSocketClient::_onAck (seen on hardware - use-after-free,
-// Exception 28 in sys context).
+// (the log, a rebuild after an effect change) share one throttle. Settings
+// sends updater() and reload() at once, and the server only caps each client's
+// queue: unthrottled, the log alone (ten lines a second on the bench) left
+// 4-7 KB of heap with three panels open, and the server dropped connections.
+// (The throttle came in against crashes in AsyncWebSocketClient::_onAck on the
+// esphome fork, most likely the frame-header heap corruption that SettingsWs.h
+// describes; the current server ran 10 minutes unthrottled without one.)
 //
 // The parameter sliders are generated from the active effect's Param list, so
 // a new effect appears in the panel with no UI code at all.
 
 #include "WebUi.h"
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-#include <SettingsAsyncWS.h>
-#pragma GCC diagnostic pop
+#include "SettingsWs.h"
 
 #include "Config.h"
 #include "Log.h"
@@ -41,7 +41,7 @@ namespace net::web
         // Minimum gap between any two pushes we start from loop().
         constexpr uint32_t kPushGapMs = 250;
 
-        SettingsAsyncWS settings("SmartLamp", &hal::database());
+        SettingsWs settings("SmartLamp", &hal::database());
         String g_effectOptions; // "Огонь;Радуга;…", built once from the registry
 
         // The build callbacks run inside the WebSocket receive callback, i.e. in
