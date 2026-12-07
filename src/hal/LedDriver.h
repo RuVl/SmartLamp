@@ -12,6 +12,13 @@
 
 namespace hal
 {
+    // What the bytes in the buffer stand for.
+    enum class Output : uint8_t
+    {
+        Light, // colour an effect drew: through core::toStrip(), corrected for the strip
+        Bytes, // bytes for the strip as they are, only scaled - calibration frames
+    };
+
     class LedDriver
     {
     public:
@@ -21,7 +28,7 @@ namespace hal
 
         // Hands the buffer to the hardware. Returns without waiting for the last
         // bit to leave the pin.
-        virtual void show(uint8_t brightness) = 0;
+        virtual void show(uint8_t brightness, Output output) = 0;
 
         // True while the previous frame is still being clocked out.
         [[nodiscard]] virtual bool busy() const = 0;

@@ -162,6 +162,19 @@ namespace app
         // for whoever needs to read the pixel buffer back in matrix order.
         [[nodiscard]] const uint16_t* indexMap() const { return indexMap_; }
 
+        // A frame drawn from outside, for photographing the matrix against the
+        // simulator (net/RawFrame.cpp, tools/camcal.py). While such frames keep
+        // coming the matrix shows them: no effect, no fade, no status pixel,
+        // and the supply limit still on, which protects the hardware. The bytes
+        // reach the strip as they are, unless overrideBrightness() says to
+        // treat the frame as an effect's, at that brightness, through the same
+        // output stage. The effect is not rendered meanwhile and resumes where
+        // it stopped. loop() context only: the frame is the render buffer.
+        [[nodiscard]] core::Frame overrideFrame(uint32_t nowMs);
+        void overrideBrightness(uint8_t percent);
+        void endOverride() { overriding_ = false; }
+        [[nodiscard]] bool overriding() const { return overriding_; }
+
     private:
         enum class Transition : uint8_t { None, FadingOut, FadingIn };
 
@@ -187,6 +200,7 @@ namespace app
         void markChanged() { changed_ = true; }
 
         void noteRenderCost(uint32_t us);
+        void countFrame(uint32_t nowMs);
 
         void resetRenderCost();
 
@@ -201,6 +215,9 @@ namespace app
         static constexpr uint8_t kStatusMinBrightness = 24;
         // Holding the pad sweeps 0→100 in about three seconds.
         static constexpr uint16_t kHoldStepMs = 30;
+        // An override that stops arriving gives the lamp back on its own: a
+        // calibration script that dies must not leave a test pattern lit.
+        static constexpr uint16_t kOverrideHoldMs = 15000;
 
         CRGB pixels_[kPixelCount] = {};
         uint16_t indexMap_[kPixelCount] = {};
@@ -240,6 +257,10 @@ namespace app
         // never sees half an edit. Static, not a String: 65 bytes, no heap.
         char text_[core::kTextMax + 1] = {};
         std::atomic<bool> textDirty_{false};
+
+        bool overriding_ = false;
+        uint32_t overrideAtMs_ = 0;
+        uint8_t overrideBrightness_ = 0; // 0: bytes as sent
 
         uint32_t lastRenderMs_ = 0;
         uint32_t fpsWindowMs_ = 0;

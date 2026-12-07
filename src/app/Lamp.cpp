@@ -118,6 +118,16 @@ namespace app
         if (elapsed < kFrameIntervalMs) return;
         lastRenderMs_ = nowMs;
 
+        if (overriding_ && nowMs - overrideAtMs_ < kOverrideHoldMs)
+        {
+            const bool bytes = overrideBrightness_ == 0;
+            hal::ledDriver().show(core::limitBrightness(pixels_, kPixelCount, bytes ? 255 : overrideBrightness_, currentLimitMa_),
+                                  bytes ? hal::Output::Bytes : hal::Output::Light);
+            countFrame(nowMs);
+            return;
+        }
+        overriding_ = false;
+
         // A stall (flash write, WiFi association) can hold the loop for
         // hundreds of ms. Handing that to an effect as one step makes physics
         // jump and particles tunnel; past 100 ms the animation simply pauses.
@@ -164,8 +174,12 @@ namespace app
 
         // Effects draw at full range; the supply limit is applied here, once, to the finished frame.
         brightness = core::limitBrightness(pixels_, kPixelCount, brightness, currentLimitMa_);
-        hal::ledDriver().show(brightness);
+        hal::ledDriver().show(brightness, hal::Output::Light);
+        countFrame(nowMs);
+    }
 
+    void Lamp::countFrame(uint32_t nowMs)
+    {
         ++fpsCounter_;
         if (nowMs - fpsWindowMs_ >= 1000)
         {
@@ -175,6 +189,19 @@ namespace app
             costMaxPrev_ = costMaxNow_;
             costMaxNow_ = 0;
         }
+    }
+
+    void Lamp::overrideBrightness(uint8_t percent)
+    {
+        overrideBrightness_ = percent == 0 ? 0 : core::gammaCorrect(percent);
+    }
+
+    core::Frame Lamp::overrideFrame(uint32_t nowMs)
+    {
+        overriding_ = true;
+        overrideAtMs_ = nowMs;
+        overrideBrightness_ = 0;
+        return frameOf();
     }
 
     void Lamp::noteRenderCost(uint32_t us)
