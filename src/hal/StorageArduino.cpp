@@ -1,7 +1,12 @@
 // Settings: GyverDB on LittleFS.
 //
-// Writes are deferred by the database itself; tick() performs them when due.
-// Dragging a brightness slider therefore costs one flash erase, not fifty.
+// Writes wait for the values to settle: a change reaches flash once nothing
+// has changed for kWriteDelayMs. A LittleFS write holds loop() for ~190 ms,
+// a visible freeze of the matrix. GyverDBFile's own timer starts at the first
+// change and is not restarted by later ones, so a slider dragged for a minute
+// froze the lamp every ten seconds. Its timer is switched off (Settings ticks
+// the database itself, so it cannot simply go uncalled) and the timing is kept
+// here.
 
 #include "hal/Storage.h"
 #include "hal/Database.h"
@@ -14,7 +19,35 @@ namespace hal
 {
     namespace
     {
-        GyverDBFile db(&LittleFS, "/lamp.db");
+        // GyverDBFile with its "unsaved changes" flag in view: the change
+        // callback misses new keys (an effect's parameters on its first
+        // activation), the flag does not.
+        class LampDb final : public GyverDBFile
+        {
+        public:
+            using GyverDBFile::GyverDBFile;
+            [[nodiscard]] bool dirty() const { return _update; }
+        };
+
+        LampDb db(&LittleFS, "/lamp.db");
+
+        // Set from the database's change callback, which the panel triggers
+        // from the SDK's sys context. That context never preempts loop() on
+        // the ESP8266, so tick() reads these without a race.
+        bool g_pending = false;
+        uint32_t g_firstChangeMs = 0;
+        uint32_t g_lastChangeMs = 0;
+
+        void noteChange(size_t)
+        {
+            const uint32_t now = millis();
+            if (!g_pending)
+            {
+                g_pending = true;
+                g_firstChangeMs = now;
+            }
+            g_lastChangeMs = now;
+        }
 
         class DbStorage final : public Storage
         {
@@ -34,7 +67,9 @@ namespace hal
                 Serial.printf("storage: LittleFS %u/%u KB used\n",
                               unsigned(fi.usedBytes / 1024), unsigned(fi.totalBytes / 1024));
                 db.begin();
-                db.setTimeout(kWriteDelayMs);
+                // After begin(): reading the file reports every key as changed.
+                db.onChange(noteChange);
+                db.setTimeout(UINT32_MAX); // never by itself; see the top of the file
             }
 
             int32_t getInt(uint32_t key, int32_t fallback) override
@@ -57,12 +92,32 @@ namespace hal
 
             // With no filesystem the database still works in RAM — the lamp
             // runs on defaults — but nothing is written, so nothing spams.
-            void tick() override { if (mounted_) db.tick(); }
-            void flush() override { if (mounted_) db.update(); }
+            void tick() override
+            {
+                if (!mounted_) return;
+                if (!g_pending)
+                {
+                    if (!db.dirty()) return;
+                    noteChange(0); // a new key: counts from when it is first seen
+                }
+                const uint32_t now = millis();
+                if (now - g_lastChangeMs < kWriteDelayMs && now - g_firstChangeMs < kMaxDelayMs) return;
+                flush();
+            }
+
+            void flush() override
+            {
+                if (!mounted_) return;
+                g_pending = false;
+                db.update();
+            }
 
         private:
             // Ten seconds of quiet before anything reaches flash.
             static constexpr uint16_t kWriteDelayMs = 10000;
+            // A value that never settles (a slider held in motion) still
+            // reaches flash once a minute, so a power cut loses at most that.
+            static constexpr uint32_t kMaxDelayMs = 60000;
 
             bool mounted_ = false;
             String scratch_;
