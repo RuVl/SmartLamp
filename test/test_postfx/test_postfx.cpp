@@ -1,3 +1,4 @@
+#include <stdio.h>
 // Host tests for the brightness curve and the strip's output stage.
 //
 // The percent -> 0..255 mapping is what the slider, the button sweep and the
@@ -58,96 +59,131 @@ namespace {
     // by the step each channel loses: green and blue exactly one, red one or
     // two (it loses 1.2). Black and full stay put.
     void test_full_brightness_is_the_frame() {
-        for (int v = 0; v < 256; ++v)
-            for (uint8_t phase = 0; phase < 16; ++phase)
-                for (uint16_t i = 0; i < 32; ++i) {
-                    const CRGB o = toStrip(grey(uint8_t(v)), 255, i, phase);
-                    if (v == 0 || v == 255) {
-                        TEST_ASSERT_EQUAL_UINT8(v, o.r);
-                        TEST_ASSERT_EQUAL_UINT8(v, o.g);
-                        TEST_ASSERT_EQUAL_UINT8(v, o.b);
-                    } else if (v >= 3) {
-                        TEST_ASSERT_EQUAL_UINT8(v + 1, o.g);
-                        TEST_ASSERT_EQUAL_UINT8(v + 1, o.b);
-                        TEST_ASSERT_TRUE(o.r == v + 1 || o.r == v + 2);
-                    }
-                }
+        for (int v = 0; v < 256; ++v) {
+            const CRGB o = toStrip(grey(uint8_t(v)), 255);
+            if (v == 0 || v == 255) {
+                TEST_ASSERT_EQUAL_UINT8(v, o.r);
+                TEST_ASSERT_EQUAL_UINT8(v, o.g);
+                TEST_ASSERT_EQUAL_UINT8(v, o.b);
+            } else if (v >= 3) {
+                TEST_ASSERT_EQUAL_UINT8(v + 1, o.g);
+                TEST_ASSERT_EQUAL_UINT8(v + 1, o.b);
+                TEST_ASSERT_TRUE(o.r == v + 1 || o.r == v + 2);
+            }
+        }
     }
 
     void test_black_stays_black() {
-        for (int b = 0; b < 256; ++b)
-            for (uint8_t phase = 0; phase < 16; ++phase) {
-                const CRGB o = toStrip(CRGB::Black, uint8_t(b), uint16_t(phase * 17), phase);
-                TEST_ASSERT_EQUAL_UINT8(0, o.r | o.g | o.b);
-            }
+        for (int b = 0; b < 256; ++b) {
+            const CRGB o = toStrip(CRGB::Black, uint8_t(b));
+            TEST_ASSERT_EQUAL_UINT8(0, o.r | o.g | o.b);
+        }
     }
 
-    // Over its four-frame cycle every 2x2 cell gives the light asked for:
-    // v * brightness / 255 steps, on every channel alike - which is what
-    // keeps a dim colour its colour. The error is one dither step of the
-    // byte, or the 15 % a steady byte may be off by.
-    void test_mean_light_is_proportional() {
-        const uint8_t brightness[] = {1, 2, 3, 5, 8, 20, 64, 128, 255};
-        const uint8_t values[] = {1, 20, 60, 100, 127, 128, 180, 255};
+    // A bright colour gets, on each channel, the byte whose light is closest
+    // to v * brightness / 255 steps: half a step off at most.
+    void test_bright_light_is_proportional() {
+        const uint8_t brightness[] = {64, 128, 200, 255};
+        const uint8_t values[] = {64, 100, 127, 128, 180, 255};
         for (uint8_t b : brightness)
             for (uint8_t v : values)
-                for (int ch = 0; ch < 3; ++ch)
-                    for (uint16_t cell : {uint16_t(0), uint16_t(34), uint16_t(238)}) {
-                        float sum = 0;
-                        for (uint8_t phase = 0; phase < 4; ++phase)
-                            for (uint16_t i : {cell, uint16_t(cell + 1), uint16_t(cell + 16), uint16_t(cell + 17)})
-                                sum += lightOf(channelOf(toStrip(grey(v), b, i, phase), ch), ch);
-                        // the strip tops out a step or so short of 255
-                        const float want = fminf(v * b / 255.0f, lightOf(255, ch));
-                        TEST_ASSERT_FLOAT_WITHIN(0.08f + 0.15f * want, want, sum / 16);
+                for (int ch = 0; ch < 3; ++ch) {
+                    const float want = fminf(v * b / 255.0f, lightOf(255, ch));
+                    const float got = lightOf(channelOf(toStrip(grey(v), b), ch), ch);
+                    TEST_ASSERT_FLOAT_WITHIN(0.51f, want, got);
+                }
+    }
+
+    // How far a pixel's hue is from the colour asked for: the sum over the
+    // channels of the difference in their share of the light, 0..2.
+    float hueError(const CRGB& asked, uint8_t b, const CRGB& shown) {
+        float want[3], got[3], sumWant = 0, sumGot = 0;
+        for (int ch = 0; ch < 3; ++ch) {
+            want[ch] = channelOf(asked, ch) * b / 255.0f;
+            got[ch] = lightOf(channelOf(shown, ch), ch);
+            sumWant += want[ch];
+            sumGot += got[ch];
+        }
+        if (sumGot == 0) return 2;
+        float e = 0;
+        for (int ch = 0; ch < 3; ++ch) e += fabsf(got[ch] / sumGot - want[ch] / sumWant);
+        return e;
+    }
+
+    CRGB roundEach(const CRGB& c, uint8_t b) {
+        uint8_t out[3];
+        for (int ch = 0; ch < 3; ++ch) {
+            const float want = channelOf(c, ch) * b / 255.0f;
+            int best = 0;
+            for (int v = 1; v < 256; ++v)
+                if (fabsf(lightOf(uint8_t(v), ch) - want) < fabsf(lightOf(uint8_t(best), ch) - want)) best = v;
+            out[ch] = uint8_t(best);
+        }
+        return CRGB(out[0], out[1], out[2]);
+    }
+
+    // The case that started it: warm white at 1-3 % (brightness 1) rounded
+    // channel by channel is (2, 1, 1) and shows pink. Matched by hue it is
+    // (3, 2, 1) - the same colour, a little brighter.
+    void test_dim_warm_white_keeps_its_hue() {
+        const CRGB warm(255, 144, 32);
+        TEST_ASSERT_TRUE(roundEach(warm, 1) == CRGB(2, 1, 1));
+        TEST_ASSERT_TRUE(hueError(warm, 1, CRGB(2, 1, 1)) > 0.2f);
+        const CRGB o = toStrip(warm, 1);
+        TEST_ASSERT_TRUE(o == CRGB(3, 2, 1));
+        TEST_ASSERT_TRUE(hueError(warm, 1, o) < 0.05f);
+    }
+
+    // What toStrip() trades off for a dim colour: hue error plus 0.4 of how
+    // far the brightness moved, |ln(got / want)|.
+    float matchError(const CRGB& asked, uint8_t b, const CRGB& shown) {
+        float want = 0, got = 0;
+        for (int ch = 0; ch < 3; ++ch) {
+            want += channelOf(asked, ch) * b / 255.0f;
+            got += lightOf(channelOf(shown, ch), ch);
+        }
+        return got == 0 ? 10 : hueError(asked, b, shown) + 0.4f * fabsf(logf(got / want));
+    }
+
+    // Over the colour wheel and at every dim brightness the match is never
+    // worse than rounding each channel would give, and the light stays
+    // within the scales tried (0.875..2) and a rounding step.
+    void test_dim_colours_keep_their_hue() {
+        for (int h = 0; h < 256; h += 8)
+            for (uint8_t sat : {uint8_t(255), uint8_t(170), uint8_t(100)})
+                for (uint8_t b : {uint8_t(1), uint8_t(2), uint8_t(3), uint8_t(5), uint8_t(8), uint8_t(12)}) {
+                    CRGB c;
+                    hsv2rgb_rainbow(CHSV(uint8_t(h), sat, 255), c);
+                    const CRGB o = toStrip(c, b);
+                    const CRGB r = roundEach(c, b);
+                    if (r == CRGB::Black) continue;
+                    char msg[160];
+                    snprintf(msg, sizeof msg, "c=(%d,%d,%d) b=%d out=(%d,%d,%d) round=(%d,%d,%d) error %.3f vs %.3f",
+                             c.r, c.g, c.b, b, o.r, o.g, o.b, r.r, r.g, r.b, matchError(c, b, o), matchError(c, b, r));
+                    // 0.06: toStrip() takes ln from a 16-entry log2 table and
+                    // matches the light rounded to 1/16 of a step
+                    TEST_ASSERT_TRUE_MESSAGE(matchError(c, b, o) <= matchError(c, b, r) + 0.06f, msg);
+                    float want = 0, got = 0;
+                    for (int ch = 0; ch < 3; ++ch) {
+                        want += channelOf(c, ch) * b / 255.0f;
+                        got += lightOf(channelOf(o, ch), ch);
                     }
-    }
-
-    // A pixel repeats every four frames: the slowest it can flicker is a
-    // quarter of the frame rate, 30 times a second on the board.
-    void test_cycle_is_four_frames() {
-        for (uint16_t i = 0; i < 256; i += 5)
-            for (uint8_t phase = 0; phase < 16; ++phase) {
-                const CRGB c(200, 150, 40);
-                TEST_ASSERT_TRUE(toStrip(c, 1, i, phase) == toStrip(c, 1, i, uint8_t(phase + 4)));
-                TEST_ASSERT_TRUE(toStrip(c, 3, i, phase) == toStrip(c, 3, i, uint8_t(phase + 4)));
-            }
-    }
-
-    // In every frame each 4x4 block holds all 16 thresholds, so a flat
-    // colour lights the same share of every block: the tube blends that into
-    // an even field instead of a moving blotch. Green at 0.59 of a step sits
-    // between 0.27 and 1.03, far from both, so it is dithered.
-    void test_each_frame_spreads_evenly() {
-        const uint8_t v = 150, b = 1;
-        int expected = -1;
-        for (uint8_t phase = 0; phase < 16; ++phase)
-            for (int by = 0; by < 16; by += 4)
-                for (int bx = 0; bx < 16; bx += 4) {
-                    int up = 0;
-                    for (int y = by; y < by + 4; ++y)
-                        for (int x = bx; x < bx + 4; ++x) {
-                            const uint8_t g = toStrip(grey(v), b, uint16_t(y * 16 + x), phase).g;
-                            TEST_ASSERT_TRUE(g == 1 || g == 2);
-                            up += g == 2;
-                        }
-                    if (expected < 0) expected = up;
-                    TEST_ASSERT_EQUAL_INT(expected, up);
+                    snprintf(msg, sizeof msg, "c=(%d,%d,%d) b=%d out=(%d,%d,%d) light %.2f want %.2f", c.r, c.g, c.b, b, o.r, o.g, o.b, got, want);
+                    TEST_ASSERT_TRUE_MESSAGE(got >= 0.35f * want && got <= 2.0f * want + 1.1f, msg);
                 }
-        TEST_ASSERT_TRUE(expected > 0 && expected < 16);
     }
 
-    // White never flickers: at every brightness each channel has a byte
-    // within 15 % of its light, so no pixel changes from frame to frame.
-    void test_white_holds_still() {
-        for (int b = 1; b < 256; ++b)
-            for (uint16_t i = 0; i < 256; i += 7) {
-                const CRGB first = toStrip(CRGB::White, uint8_t(b), i, 0);
-                for (uint8_t phase = 1; phase < 16; ++phase) {
-                    const CRGB o = toStrip(CRGB::White, uint8_t(b), i, phase);
-                    TEST_ASSERT_TRUE(o == first);
+    // The driver's cache must never show a colour toStrip() would not: run
+    // a mix of colours and brightnesses through one cache, out of order - a
+    // key is light, not colour, so it holds across brightnesses.
+    void test_cache_gives_what_toStrip_gives() {
+        StripCache cache;
+        for (int round = 0; round < 3; ++round)
+            for (uint8_t b : {uint8_t(1), uint8_t(3), uint8_t(8), uint8_t(40), uint8_t(255), uint8_t(2)})
+                for (int i = 0; i < 400; ++i) {
+                    const CRGB c(uint8_t(i * 37 + round), uint8_t(i * 101), uint8_t(i * 13 + 7));
+                    TEST_ASSERT_TRUE(cache(c, b) == toStrip(c, b));
                 }
-            }
     }
 }
 
@@ -159,9 +195,9 @@ int main() {
     RUN_TEST(test_perceptual_midpoint);
     RUN_TEST(test_full_brightness_is_the_frame);
     RUN_TEST(test_black_stays_black);
-    RUN_TEST(test_mean_light_is_proportional);
-    RUN_TEST(test_cycle_is_four_frames);
-    RUN_TEST(test_each_frame_spreads_evenly);
-    RUN_TEST(test_white_holds_still);
+    RUN_TEST(test_bright_light_is_proportional);
+    RUN_TEST(test_dim_warm_white_keeps_its_hue);
+    RUN_TEST(test_dim_colours_keep_their_hue);
+    RUN_TEST(test_cache_gives_what_toStrip_gives);
     return UNITY_END();
 }

@@ -34,18 +34,37 @@ namespace core
     // a quarter of a step's light, unevenly across the channels, so a dim
     // colour drifts as well as fades.
     //
-    // So the wanted light goes through the inverse of that response, and the
-    // fraction the strip cannot take is dithered - unless it is under a
-    // quarter or over three quarters and a byte within 15 % of the light is
-    // at hand, then that byte holds steady. The dither is a 4x4 ordered pattern in which each
-    // pixel cycles through four thresholds in four frames: a cycle of 16
-    // frames at 60 fps flickered red-green at 3 %. Within a frame neighbours
-    // differ, and the tube's halo, several LEDs wide, blends them into the
-    // mean. The board's driver sends every frame twice, so the cycle runs 30
-    // times a second.
-    //
-    // `index` is the pixel's place on the strip, in rows of 16; `phase` counts
-    // frames shown. At full brightness a byte comes out one step higher (red
-    // one or two): the step it loses.
-    CRGB toStrip(const CRGB& c, uint8_t brightness, uint16_t index, uint8_t phase);
+    // So each channel's light goes through the inverse of that response and is
+    // rounded to the byte that gives the closest light. A dim colour - under
+    // 3 steps on every channel - is matched by hue instead, at a slightly
+    // different brightness if that keeps the hue (see matchHue() in the .cpp).
+    // The output is steady: nothing is dithered over time, because at the
+    // bottom any switching between bytes shows as flicker. At full brightness
+    // a byte comes out one step higher, the step it loses.
+    CRGB toStrip(const CRGB& c, uint8_t brightness);
+
+    // toStrip() with a memory, for a driver that runs it on every pixel of a
+    // frame. A dim colour costs it up to six trial matches - too much for 256
+    // pixels next to a heavy effect - while a frame holds far fewer dim
+    // colours than pixels. Lives for one frame, on the stack: 384 bytes of
+    // static RAM is heap the network needs (docs/memory.md), and dim shades
+    // of a moving effect change every frame anyway. Gives exactly what
+    // toStrip() gives.
+    class StripCache
+    {
+    public:
+        StripCache();
+        CRGB operator()(const CRGB& c, uint8_t brightness);
+
+    private:
+        static constexpr uint8_t kSizeBits = 6;
+        static constexpr uint8_t kSize = 1 << kSizeBits;
+        struct Entry
+        {
+            uint8_t key[3]; // key[0] == kEmpty: unused; a key is at most 48
+            CRGB out;
+        };
+        static constexpr uint8_t kEmpty = 0xFF;
+        Entry entries_[kSize];
+    };
 }

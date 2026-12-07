@@ -114,7 +114,6 @@ namespace app
 
     void Lamp::render(uint32_t nowMs)
     {
-        hal::ledDriver().pump(nowMs);
         const uint32_t elapsed = nowMs - lastRenderMs_;
         if (elapsed < kFrameIntervalMs) return;
         lastRenderMs_ = nowMs;
