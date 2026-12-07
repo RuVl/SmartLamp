@@ -38,7 +38,7 @@ namespace core
     enum class Category : uint8_t
     {
         Light,      // Свет: solid colour, white, rainbow, night lights
-        Flame,      // Пламя: fire, bonfire, candle, incense
+        Flame,      // Пламя: fire, bonfire, candle
         Water,      // Вода: ocean, ripples, rain, aquarium, liquids
         Sky,        // Небо: snow, storm, aurora, landscapes, sunrise
         Space,      // Космос: stars, galaxies, planets, comets
