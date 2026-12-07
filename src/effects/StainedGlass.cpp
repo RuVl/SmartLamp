@@ -1,5 +1,6 @@
 // Stained glass: a Voronoi mosaic of coloured cells with dark leading. The
-// seeds drift and bounce, so borders slide and cells swallow each other.
+// seeds drift and bounce off the top, the bottom and each other, so borders
+// slide and cells squeeze their neighbours without ever vanishing.
 // "Неон" keeps only the borders, glowing; "Мягкий" melts the cells into soft
 // pools of light around their seeds.
 //
@@ -26,6 +27,31 @@ namespace
     // i.e. up to 5.7 px from the seed.
     constexpr uint8_t kCurve = 8;
     constexpr uint8_t kCurveShift = 10;
+    // Closer than this two seeds bounce off each other, Q8 px. The border
+    // between two nearly coincident seeds turns with every 1/16 px they
+    // move, which on the lamp is a line spinning in place.
+    constexpr int32_t kMinGap = 3 * 256;
+    // A seed this far round the lamp from a pixel, Q4 px, may border it
+    // the long way too.
+    constexpr int32_t kOtherWay = 5 * 16;
+    // How far past the border the neon glow reaches, Q8 px.
+    constexpr int32_t kNeonFade = 256;
+
+    // The same x offset (Q4) the other way round the lamp.
+    int32_t otherWay(int32_t d) { return d > 0 ? d - int32_t(kN) * 16 : d + int32_t(kN) * 16; }
+
+    // Distance from a pixel to the border between its own seed and another,
+    // Q8 px: (d2^2 - d1^2) / (2 |s2 - s1|), diff = d2^2 - d1^2 in Q8. gx is
+    // the own seed's x offset minus the other's, both seen from the pixel
+    // (Q4). Further apart than half the lamp the two meet at their far
+    // border; further than the whole lamp it is a third copy of the other
+    // seed, never the nearer border.
+    uint32_t border(int32_t gx, uint32_t diff, uint16_t inv, uint16_t invLong)
+    {
+        if (gx > int32_t(kN) * 16 || gx < -int32_t(kN) * 16) return UINT32_MAX;
+        const bool far = core::kWrapX && (gx > int32_t(kN) * 8 || gx < -int32_t(kN) * 8);
+        return (diff * (far ? invLong : inv)) >> 13;
+    }
 
     // A Q4 x offset the short way round the lamp: -128..128.
     int16_t dxWrapQ4(int32_t d) { return int16_t(core::dxWrapQ8(d * 16) / 16); }
@@ -99,17 +125,31 @@ namespace
                 sx[i] = int16_t(seeds_[i].x >> 12);
                 sy[i] = int16_t(seeds_[i].y >> 12);
             }
+            // A cell is one colour: looked up once a seed, not once a pixel.
+            CRGB col[kMax];
+            for (uint8_t i = 0; i < n; ++i) col[i] = p(uint8_t(seeds_[i].hue + drift));
             // x offsets from each seed, the short way round the lamp, and
             // their squares. The offset only picks the border below: int8,
             // with +8 px folded to -8 (the same distance).
+            //
+            // Round the lamp a seed is also there the long way. Near the
+            // point opposite a pixel the two ways are equally far and the
+            // short one flips from side to side, so both have to count or
+            // the border jumps as a seed passes it. The long way's square,
+            // where it can matter: within kOtherWay of the short way it
+            // never gives the nearer border (gaps <= 22 px, borders that
+            // matter <= 2.2 px), and 0xFFFF there keeps it out of reach.
             int8_t dx[kMax][kN];
             uint16_t dx2[kMax][kN];
+            uint16_t dxOther2[kMax][kN];
             for (uint8_t i = 0; i < n; ++i)
                 for (uint8_t x = 0; x < kN; ++x)
                 {
                     const int16_t d = dxWrapQ4(int32_t(x) * 16 - sx[i]);
                     dx[i][x] = int8_t(d > 127 ? -128 : d);
                     dx2[i][x] = uint16_t(d * d);
+                    const int32_t o = otherWay(d);
+                    dxOther2[i][x] = core::kWrapX && (d > kOtherWay || d < -kOtherWay) ? uint16_t(o * o) : 0xFFFF;
                 }
             // The distance from a pixel to the border of two cells is
             // (d2^2 - d1^2) / (2 |s2 - s1|): exact, so the leading is equally
@@ -128,6 +168,20 @@ namespace
                     const uint32_t gapLong = core::isqrt32(uint32_t(gl * gl + gy * gy));
                     inv[i][j] = inv[j][i] = uint16_t(gap == 0 ? 0 : 65535u / gap);
                     invLong[i][j] = invLong[j][i] = uint16_t(65535u / gapLong);
+                }
+            // A border further than reach is drawn as no border at all in
+            // every mode. Per pair, the squared-distance difference under
+            // which one of its two borders can be within reach: most seeds
+            // are ruled out per pixel with one compare, no multiply.
+            const uint32_t reach = uint32_t(m == 1 ? half + kNeonFade : m == 2 ? 384 : half + 256);
+            // Under 24 700 (reach <= 564, gap <= 351 Q4); two coincident
+            // seeds have no border and get the ceiling.
+            uint16_t within[kMax][kMax];
+            for (uint8_t i = 0; i < n; ++i)
+                for (uint8_t j = uint8_t(i + 1); j < n; ++j)
+                {
+                    const uint32_t lo = inv[i][j] < invLong[i][j] ? inv[i][j] : invLong[i][j];
+                    within[i][j] = within[j][i] = uint16_t(lo == 0 ? 0xFFFF : ((reach << 13) + lo - 1) / lo);
                 }
             // Brightness against squared distance to the own seed, as a few
             // points of a curve in r: linear in r is what looked right, and
@@ -149,53 +203,70 @@ namespace
                 }
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    // The nearest two seeds.
-                    uint32_t d1 = UINT32_MAX, d2 = UINT32_MAX;
-                    uint8_t o1 = 0, o2 = 0;
+                    // The nearest seed: this pixel's cell.
+                    uint32_t dist[kMax];
+                    uint32_t d1 = UINT32_MAX;
+                    uint8_t o1 = 0;
                     for (uint8_t i = 0; i < n; ++i)
                     {
                         const uint32_t d = uint32_t(dx2[i][x]) + dy2[i];
+                        dist[i] = d;
                         if (d < d1)
                         {
-                            d2 = d1;
-                            o2 = o1;
                             d1 = d;
                             o1 = i;
                         }
-                        else if (d < d2)
+                    }
+                    // The nearest border, against every other seed. The
+                    // second-nearest seed is not always the one: when the
+                    // second and the third swap, its border would jump by
+                    // pixels in one frame, and the leading flickers.
+                    uint32_t e = reach;
+                    uint8_t o2 = o1;
+                    const uint16_t* const near = within[o1];
+                    for (uint8_t j = 0; j < n; ++j)
+                    {
+                        if (j == o1) continue;
+                        const int32_t a = dx[j][x];
+                        const uint32_t diff = dist[j] - d1;
+                        // The long way: a 0xFFFF square is >= 59 000 here
+                        // (d1 <= dist[j] <= 6400 + dy2), never under near[j].
+                        const uint32_t diffOther = uint32_t(dxOther2[j][x]) + dy2[j] - d1;
+                        uint32_t ej = e;
+                        if (diff < near[j]) ej = border(dx[o1][x] - a, diff, inv[o1][j], invLong[o1][j]);
+                        if (diffOther < near[j])
                         {
-                            d2 = d;
-                            o2 = i;
+                            const uint32_t eo = border(dx[o1][x] - otherWay(a), diffOther, inv[o1][j], invLong[o1][j]);
+                            if (eo < ej) ej = eo;
+                        }
+                        if (ej < e)
+                        {
+                            e = ej;
+                            o2 = j;
                         }
                     }
-                    // Q8 px. Past 2^16 the border is several pixels away
-                    // (gap <= 340), which every mode treats as "far".
-                    const uint32_t diff = d2 - d1;
-                    // The two seeds seen from this pixel lie further apart
-                    // than half the lamp: they meet at the far border.
-                    const int32_t gx = int32_t(dx[o1][x]) - dx[o2][x];
-                    const bool far = core::kWrapX && (gx > int32_t(kN) * 8 || gx < -int32_t(kN) * 8);
-                    const uint32_t e = diff >= 65536 ? 2047 : (diff * (far ? invLong : inv)[o1][o2]) >> 13;
-                    const auto edge = core::Q8(e > 2047 ? 2047 : e);
+                    const auto edge = core::Q8(e);
 
                     if (m == 1)
                     {
-                        // Neon: light only along the borders, fading within
-                        // about a pixel, each side in its own cell's colour.
+                        // Neon: light only along the borders, each side in
+                        // its own cell's colour. The glow eases out over a
+                        // pixel: any narrower than the pixel pitch and a
+                        // sliding border hops from LED to LED.
                         // Most of the panel is dark and skips the colours.
                         const core::Q8 t = edge - half;
-                        if (t >= 160)
+                        if (t >= kNeonFade)
                         {
                             f.at(x, y) = CRGB::Black;
                             continue;
                         }
-                        const auto glow = uint8_t(t <= 0 ? 255 : 255 - (t * t) / 101); // 160^2 / 255
-                        CRGB c = blend(p(uint8_t(seeds_[o1].hue + drift)), p(uint8_t(seeds_[o2].hue + drift)), 60);
+                        const auto glow = uint8_t(t <= 0 ? 255 : (kNeonFade - t) * (kNeonFade - t) / (kNeonFade * kNeonFade / 255));
+                        CRGB c = blend(col[o1], col[o2], 60);
                         c.nscale8(glow);
                         f.at(x, y) = c;
                         continue;
                     }
-                    const CRGB own = p(uint8_t(seeds_[o1].hue + drift));
+                    const CRGB own = col[o1];
                     CRGB c;
                     if (m == 2)
                     {
@@ -204,7 +275,7 @@ namespace
                         // the border instead of meeting at a line.
                         const uint8_t b = shade(curve, d1);
                         const auto mix = uint8_t(edge >= 384 ? 0 : 128 - edge / 3); // half at the border, none 1.5 px in
-                        c = blend(own, p(uint8_t(seeds_[o2].hue + drift)), mix);
+                        c = blend(own, col[o2], mix);
                         c.nscale8(b);
                     }
                     else
@@ -248,6 +319,36 @@ namespace
                     s.y = s.y < kLo ? kLo : kHi;
                 }
             }
+            for (uint8_t i = 0; i < n; ++i)
+                for (uint8_t j = uint8_t(i + 1); j < n; ++j) bounce(seeds_[i], seeds_[j]);
+        }
+
+        // Two seeds closer than kMinGap: each one moving towards the other
+        // turns away as off a wall, mirrored in the line between them.
+        static void bounce(Seed& a, Seed& b)
+        {
+            const int32_t gx = core::dxWrapQ8((b.x - a.x) >> 8); // Q8 px, the short way round
+            const int32_t gy = (b.y - a.y) >> 8;
+            if (gx >= kMinGap || gx <= -kMinGap || gy >= kMinGap || gy <= -kMinGap) return;
+            const uint32_t g = core::isqrt32(uint32_t(gx * gx + gy * gy));
+            if (g == 0 || g >= uint32_t(kMinGap)) return;
+            const int32_t nx = gx * 256 / int32_t(g); // unit a -> b, Q8
+            const int32_t ny = gy * 256 / int32_t(g);
+            mirror(a, nx, ny);
+            mirror(b, -nx, -ny);
+        }
+
+        static void mirror(Seed& s, int32_t nx, int32_t ny)
+        {
+            const int32_t dot = int32_t(s.vx) * nx + s.vy * ny; // Q16
+            if (dot <= 0) return; // already moving away
+            int32_t vx = s.vx - ((2 * dot * nx) >> 16);
+            int32_t vy = s.vy - ((2 * dot * ny) >> 16);
+            // Back to unit length, so rounding never slows a seed down.
+            const uint32_t len = core::isqrt32(uint32_t(vx * vx + vy * vy));
+            if (len == 0) return;
+            s.vx = int16_t(vx * 256 / int32_t(len));
+            s.vy = int16_t(vy * 256 / int32_t(len));
         }
 
         Seed seeds_[kMax] = {};
