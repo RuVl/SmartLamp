@@ -22,7 +22,4 @@ namespace app::keys
     // What firmware before the UTC offsets stored: an index, offset from Moscow
     // + 1 (МСК-1..МСК+9). Read once, to carry the owner's zone over.
     constexpr uint32_t kTimeZoneLegacy = 0x747a6f6e; // 'tzon'
-    // The carousel's interval as an index into core::carouselPeriodMs() (0 = off).
-    // Which effects take part is stored per effect, see Lamp::inCarousel().
-    constexpr uint32_t kCarousel = 0x6372736c; // 'crsl'
 }

@@ -259,8 +259,8 @@ namespace net::web
         }
 
         // At the bottom of the lamp's page, under the effect's parameters: the
-        // owner reaches for them less often than for the effect itself.
-        void buildSearchAndCarousel(sets::Builder& b)
+        // owner reaches for it less often than for the effect itself.
+        void buildSearch(sets::Builder& b)
         {
             app::Lamp& lamp = app::lamp();
             const core::EffectInfo* current = lamp.selectedEffect();
@@ -278,15 +278,6 @@ namespace net::web
                 if (found != nullptr) lamp.selectEffect(found);
                 else g_searchMissed = true;
             }
-
-            // The interval is the lamp's; the mark below is the shown effect's,
-            // as of the page build (Settings has no database entry to bind it to:
-            // an effect never marked has none). The options follow
-            // core::carouselPeriodMs().
-            if (b.Select(app::keys::kCarousel, F("Карусель, мин"), F("Выкл;0,5;1;3;5;10;30;60")))
-                lamp.setCarousel(uint8_t(hal::database().get(app::keys::kCarousel).toInt()));
-            bool marked = lamp.inCarousel(current);
-            if (b.Switch(kIdInCarousel, F("В карусели"), &marked)) lamp.setInCarousel(current, marked);
         }
 
         void buildLampMenu(sets::Builder& b)
@@ -313,7 +304,7 @@ namespace net::web
                 memlog::sampleStack();
             }
 
-            buildSearchAndCarousel(b);
+            buildSearch(b);
         }
 
         void buildWifiMenu(sets::Builder& b)

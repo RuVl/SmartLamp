@@ -276,27 +276,22 @@ def page_model(root):
     zone_options = ";".join(zone_text(q * 15) for q in quarters)
     system = PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
         " · кадр эффекта 12,3 мс (макс 45,6)")
-    # The carousel on every effect page: the interval Select and the effect's
-    # own "in the carousel" Switch.
-    carousel = re.search(r'b\.Select\(app::keys::kCarousel,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui)
-    mark = re.search(r'b\.Switch\(kIdInCarousel,\s*F\("([^"]+)"\)', webui)
-    carousel_bytes = (PAGE_SELECT + B(carousel.group(1)) + B(carousel.group(2)) if carousel else 0) + (
-        48 + B(mark.group(1)) if mark else 0)
+    bottom = 0
     # The effect search field: its label and, after a search, the query (up to
     # the size of its buffer).
     search = re.search(r'b\.Input\(kIdSearch,\s*F\("([^"]+)"\),\s*(\w+)\)', webui)
     if search:
         cap = int(re.search(r"char\s+%s\[(\d+)\]" % search.group(2), webui).group(1)) - 1
-        carousel_bytes += 48 + B(search.group(1)) + cap
-    # Their group at the bottom of the page: { type:group content:[ ] } is 7 B of
+        bottom += 48 + B(search.group(1)) + cap
+    # Its group at the bottom of the page: { type:group content:[ ] } is 7 B of
     # BSON (one byte per bracket, key and code), a title adds a string.
     block = re.search(r'sets::Group group\(b(?:, "([^"]+)")?\);\s*if \(b\.Input\(kIdSearch', webui)
     if block:
-        carousel_bytes += 7 + (2 + B(block.group(1)) if block.group(1) else 0)
+        bottom += 7 + (2 + B(block.group(1)) if block.group(1) else 0)
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
-        per_effect[name] = (PAGE_FIXED + system + cat_options + fx_options[cat] + 120 + widgets + carousel_bytes
+        per_effect[name] = (PAGE_FIXED + system + cat_options + fx_options[cat] + 120 + widgets + bottom
                             + log_total + log_widgets * 16)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # pushLog: journal + 2 status strings + 2 LEDs, then a copy in the WS queue
