@@ -3,7 +3,8 @@
 //
 // Backed by GyverDB over LittleFS. Writes are deferred: the
 // value changes in memory immediately and reaches flash once nothing has
-// moved for a while, so dragging a slider costs one erase cycle, not fifty.
+// moved for a while (or a minute after the first unsaved change), so dragging
+// a slider costs one erase cycle and one ~200 ms pause of loop(), not fifty.
 
 #include <stdint.h>
 
