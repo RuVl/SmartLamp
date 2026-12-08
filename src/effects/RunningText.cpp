@@ -299,14 +299,21 @@ namespace
         {
             const core::Font& fnt = *face_.font;
             const Q8 amp = Q8(face_.lift) * 64;   // px x 4 -> Q8
-            Q8 hop = 0;
+            Q8 lift = 0;  // the letter's rise: a hop or the wave under it
             if (motion_ == 2)
             {
                 // Letters hop one after another: each is in the air for a
                 // third of the cycle, the next one an eighth of a cycle later.
                 const auto u = uint16_t(wave_.get() - uint16_t(index * 8192u));
-                if (u < 21845) hop = core::q8Sin(uint16_t(u + (u >> 1)), amp + amp / 2);
+                if (u < 21845) lift = core::q8Sin(uint16_t(u + (u >> 1)), amp + amp / 2);
             }
+            // A sine scroller. The whole letter rides the wave at its centre:
+            // lifted column by column, the strokes of one letter land a row
+            // apart and it falls to pieces. One wave per two screen widths:
+            // at one per screen, neighbours ~7 px apart sit in near opposite
+            // phase, and the text reads as a zigzag.
+            if (motion_ == 1)
+                lift = core::q8Sin(uint16_t(wave_.get() + uint32_t(x + core::q8(w) / 2) * 8), amp);
             for (uint8_t col = 0; col < w; ++col)
             {
                 uint16_t bits = core::glyphColumn(fnt, g, col);
@@ -316,14 +323,10 @@ namespace
                 // undoes the doubling: the thin 7x13 back.
                 if (face_.thin) bits &= col + 1 < w ? core::glyphColumn(fnt, g, uint8_t(col + 1)) : 0;
                 if (bits == 0) continue;
-                const Q8 cx = x + core::q8(col);
                 // core::plot wraps x round the lamp: a column past either
                 // edge would land on the text at the other one.
-                const int32_t px = core::q8Round(cx);
+                const int32_t px = core::q8Round(x + core::q8(col));
                 if (px < kMargin || px >= f.width() - kMargin) continue;
-                Q8 lift = hop;
-                // A demoscene sine scroller: one wave per screen width.
-                if (motion_ == 1) lift = core::q8Sin(uint16_t(wave_.get() + uint32_t(cx) * 16), amp);
                 for (uint8_t row = 0; row < fnt.height; ++row)
                 {
                     if ((bits >> row & 1) == 0) continue;
