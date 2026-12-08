@@ -13,7 +13,9 @@
 //
 // The lamp is a cylinder: the text enters and leaves at the joint at the back,
 // and everything behind the letters - the rainbow, the wash, the fire -
-// closes round the lamp.
+// closes round the lamp. The letters keep off the two columns at the joint:
+// seen across it, the text leaving on the left would run straight into the
+// text entering on the right.
 
 #include <stddef.h>
 
@@ -32,6 +34,7 @@ namespace
     using core::Q8;
 
     constexpr uint8_t kGap = 12;          // blank columns between repeats
+    constexpr uint8_t kMargin = 1;        // columns kept clear of text at each edge
     constexpr size_t kExpanded = 160;     // 64 bytes of text, tokens grown into words
 
     // ---- tokens ----
@@ -250,7 +253,7 @@ namespace
             // Wrap once the first copy has left on the left; the ribbon repeats
             // every width + gap.
             const uint32_t period = core::q8(int(width) + kGap);
-            const uint32_t enter = core::q8(f.width());
+            const uint32_t enter = core::q8(f.width() - kMargin);
             if (pos_ >= enter + period) pos_ -= period;
 
             hue_.advance(dtMs, 120);
@@ -317,7 +320,7 @@ namespace
                 // core::plot wraps x round the lamp: a column past either
                 // edge would land on the text at the other one.
                 const int32_t px = core::q8Round(cx);
-                if (px < 0 || px >= f.width()) continue;
+                if (px < kMargin || px >= f.width() - kMargin) continue;
                 Q8 lift = hop;
                 // A demoscene sine scroller: one wave per screen width.
                 if (motion_ == 1) lift = core::q8Sin(uint16_t(wave_.get() + uint32_t(cx) * 16), amp);
