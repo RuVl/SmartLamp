@@ -1,18 +1,19 @@
-// Running text: the lamp's text slot, scrolling smoothly across the matrix.
+// Running text: the lamp's text slot, scrolling across the matrix.
 //
-// Every glyph column is drawn at a subpixel x and shared between the two LEDs
-// it straddles (core/Font.h), so the text glides at any speed instead of
-// hopping a whole LED at a time - on a 16-pixel screen that hop is what makes
-// most tickers hard to read. The text repeats as a ribbon with a gap, and a
-// fresh edit starts entering from the right edge of an empty screen.
+// The text steps a whole LED at a time, as on every LED ticker. Letters here
+// are strokes one LED wide with one-LED gaps; drawn between two LEDs, a
+// stroke smears over both at half light and fills the gap next to it, so
+// half the time the text was a blur. Only the timing is finer than a pixel:
+// the position is kept in Q8, so every speed steps evenly. The text repeats
+// as a ribbon with a gap, and a fresh edit starts entering from the right
+// edge of an empty screen.
 //
 // {время}, {дата} and {день} in the text are replaced with the time, the date
 // and the day of the week from the lamp's clock as the text scrolls.
 //
-// The lamp is a cylinder: the text enters and leaves at the joint at the back
-// (a column straddling it is shared between columns 15 and 0, its real
-// neighbours), and everything behind the letters - the rainbow, the wash,
-// the fire - closes round the lamp.
+// The lamp is a cylinder: the text enters and leaves at the joint at the back,
+// and everything behind the letters - the rainbow, the wash, the fire -
+// closes round the lamp.
 
 #include <stddef.h>
 
@@ -314,9 +315,9 @@ namespace
                 if (bits == 0) continue;
                 const Q8 cx = x + core::q8(col);
                 // core::plot wraps x round the lamp: a column past either
-                // edge would land on the text at the other one. Only the
-                // column straddling the joint is drawn, shared by 15 and 0.
-                if (cx <= -core::q8(1) || cx >= core::q8(f.width())) continue;
+                // edge would land on the text at the other one.
+                const int32_t px = core::q8Round(cx);
+                if (px < 0 || px >= f.width()) continue;
                 Q8 lift = hop;
                 // A demoscene sine scroller: one wave per screen width.
                 if (motion_ == 1) lift = core::q8Sin(uint16_t(wave_.get() + uint32_t(cx) * 16), amp);
@@ -326,32 +327,16 @@ namespace
                     for (uint8_t k = 0; k < face_.scaleY; ++k)
                     {
                         const Q8 y = core::q8(face_.top - row * face_.scaleY - k) + lift;
-                        dot(f, cx, y, index);
+                        dot(f, px, core::q8Round(y), index);
                     }
                 }
             }
         }
 
-        // One inked pixel of a glyph at a subpixel position, its light shared
-        // between the LEDs it covers. Add: neighbouring columns' shares sum
-        // back to the full colour.
-        void dot(const core::Frame& f, Q8 x, Q8 y, uint8_t index)
+        // One inked pixel of a glyph, on a whole LED.
+        void dot(const core::Frame& f, int32_t x, int32_t y, uint8_t index)
         {
-            const int32_t ix = core::q8Floor(x);
-            const int32_t iy = core::q8Floor(y);
-            const uint16_t fx = core::q8Frac(x);
-            const uint16_t fy = core::q8Frac(y);
-            const CRGB c = paint(int16_t(core::q8Round(x)), int16_t(core::q8Round(y)), index);
-            if (fy == 0)
-            {
-                core::plot(f, ix, iy, c, core::Blend::Add, uint16_t(256 - fx));
-                core::plot(f, ix + 1, iy, c, core::Blend::Add, fx);
-                return;
-            }
-            core::plot(f, ix, iy, c, core::Blend::Add, uint16_t(((256 - fx) * (256 - fy)) >> 8));
-            core::plot(f, ix + 1, iy, c, core::Blend::Add, uint16_t((fx * (256 - fy)) >> 8));
-            core::plot(f, ix, iy + 1, c, core::Blend::Add, uint16_t(((256 - fx) * fy) >> 8));
-            core::plot(f, ix + 1, iy + 1, c, core::Blend::Add, uint16_t((fx * fy) >> 8));
+            core::plot(f, x, y, paint(int16_t(x), int16_t(y), index), core::Blend::Over);
         }
 
         CRGB paint(int16_t x, int16_t y, uint8_t index) const
