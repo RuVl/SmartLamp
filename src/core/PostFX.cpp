@@ -1,5 +1,7 @@
 #include "PostFX.h"
 
+#include "Flash.h"
+
 #include <math.h>
 
 namespace core
@@ -14,12 +16,17 @@ namespace core
         // and from 3 up the byte less `loss`. Whole-matrix ladders of each
         // channel alone (tools/camcal.py tone): red 0.14, 0.86, 1.8 and 1.2;
         // green 0.27, 1.03, 2 and 1; blue 0.2, 1, 2 and 1.
+        //
+        // This table and the two below live in flash: in DRAM they would be
+        // heap the network needs (docs/memory.md). Flash takes aligned 32-bit
+        // loads only, hence uint32_t for small numbers: an entry is then read
+        // as a plain array element, with no pgm_read on the way.
         struct Response
         {
-            uint16_t low[4];
-            uint16_t loss;
+            uint32_t low[4];
+            uint32_t loss;
         };
-        constexpr Response kResponse[3] = {
+        const Response kResponse[3] CORE_PROGMEM = {
             {{0, 36, 220, 461}, 307},
             {{0, 69, 264, 512}, 256},
             {{0, 51, 256, 512}, 256},
@@ -39,7 +46,7 @@ namespace core
                 return uint8_t(byte > 255 ? 255 : byte);
             }
             for (uint8_t b = 0; b < 3; ++b)
-                if (2 * light <= uint32_t(r.low[b]) + r.low[b + 1]) return b;
+                if (2 * light <= r.low[b] + r.low[b + 1]) return b;
             return 3;
         }
 
@@ -53,14 +60,14 @@ namespace core
         // The scales a dim colour is tried at, k * 64, from 1 outwards:
         // 0.875..2. Ten scales from 0.6 to 2.6 chose the same in all but 1 %
         // of colours, at nearly twice the cost.
-        constexpr uint8_t kScales[] = {64, 56, 74, 86, 104, 128};
+        const uint32_t kScales[] CORE_PROGMEM = {64, 56, 74, 86, 104, 128};
 
         // log2(x) * 256 for x >= 1, to 1/64 or so: the top bit's place and a
         // 16-entry table for the next four bits. Cheap where a division is
         // not - the board has no divide instruction.
         uint32_t log2x256(uint32_t x)
         {
-            static constexpr uint8_t kFraction[16] = {0, 22, 44, 63, 82, 100, 118, 134, 150, 165, 179, 193, 207, 220, 232, 244};
+            static const uint32_t kFraction[16] CORE_PROGMEM = {0, 22, 44, 63, 82, 100, 118, 134, 150, 165, 179, 193, 207, 220, 232, 244};
             const uint32_t top = 31u - uint32_t(__builtin_clz(x));
             const uint32_t next = top >= 4 ? (x >> (top - 4)) & 15u : (x << (4 - top)) & 15u;
             return top * 256u + kFraction[next];
@@ -93,7 +100,7 @@ namespace core
             const uint32_t logWant = log2x256(sumWant);
             CRGB best = CRGB::Black, tried = CRGB::Black;
             uint32_t bestCost = UINT32_MAX;
-            for (const uint8_t k : kScales)
+            for (const uint32_t k : kScales)
             {
                 CRGB bytes;
                 uint32_t got[3];
