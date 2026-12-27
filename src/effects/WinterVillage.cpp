@@ -28,11 +28,13 @@ namespace
     using core::Q8;
 
     constexpr uint8_t kGround = 2;      // rows of snow at the bottom
-    constexpr uint8_t kStars = 11;
-    constexpr uint8_t kFlakes = 14;
-    constexpr uint8_t kPuffs = 3;
+    constexpr uint8_t kFlakes = 11;
+    constexpr uint8_t kPuffs = 4;
     constexpr uint8_t kChimneyX = 9;    // beside the ridge, not on it, and on the front
     constexpr uint8_t kChimneyY = 10;
+    // Few and faint, and none where the smoke goes: one or two on the front.
+    constexpr uint8_t kStars = 5;
+    const uint8_t kStarAt[kStars][2] CORE_PROGMEM = {{6, 14}, {4, 12}, {14, 12}, {0, 14}, {12, 14}};
     constexpr uint32_t kDayS = 86400UL;
 
     constexpr uint32_t at(uint8_t h, uint8_t m) { return (uint32_t(h) * 60 + m) * 60; }
@@ -41,16 +43,16 @@ namespace
     // the sky over the roofs, and the snow. Late December: a short pale day.
     constexpr uint8_t kKeys = 10;
     const uint8_t kSkyKeys[kKeys][10] CORE_PROGMEM = {
-        {0, 0, 1, 9, 2, 4, 17, 46, 54, 74},             // night
-        {74, 0, 1, 9, 2, 4, 17, 46, 54, 74},
+        {0, 0, 0, 5, 1, 2, 9, 28, 33, 48},             // night
+        {74, 0, 0, 5, 1, 2, 9, 28, 33, 48},
         {85, 14, 14, 52, 120, 42, 34, 84, 66, 84},       // dawn: pink behind the roofs
         {95, 34, 48, 88, 110, 84, 66, 124, 116, 120},
         {120, 34, 58, 104, 74, 90, 112, 130, 138, 150},  // noon
         {150, 34, 52, 96, 100, 82, 74, 124, 122, 130},
         {161, 22, 16, 56, 140, 44, 20, 96, 66, 78},      // sunset
-        {172, 4, 5, 28, 34, 14, 40, 54, 54, 82},         // the blue hour
-        {186, 0, 1, 9, 2, 4, 17, 46, 54, 74},
-        {240, 0, 1, 9, 2, 4, 17, 46, 54, 74},
+        {172, 3, 4, 22, 28, 11, 32, 34, 34, 54},         // the blue hour
+        {186, 0, 0, 5, 1, 2, 9, 28, 33, 48},
+        {240, 0, 0, 5, 1, 2, 9, 28, 33, 48},
     };
 
     CRGB key(uint8_t i, uint8_t part)
@@ -106,6 +108,7 @@ namespace
             smoke(f, moved);
             fir(f);
             house(f, 5, 6, 4);
+            eaves(f);
             for (uint8_t y : {uint8_t(kChimneyY - 1), kChimneyY}) f.at(kChimneyX, y) = CRGB(40, 12, 4);
             house(f, 13, 4, 3);
             snow(f, moved);
@@ -152,7 +155,7 @@ namespace
             low_ = blend(key(i, 1), key(uint8_t(i + 1), 1), t);
             snow_ = blend(key(i, 2), key(uint8_t(i + 1), 2), t);
             // Stars and the moon need a dark sky; its blue tells how dark.
-            night_ = top_.b >= 41 ? 0 : uint8_t((41 - top_.b) * 8 - 1);
+            night_ = top_.b >= 41 ? 0 : (top_.b <= 9 ? 255 : uint8_t((41 - top_.b) * 8 - 1));
         }
 
         // Which lights are on. Bedtimes move by up to twenty minutes either
@@ -220,16 +223,15 @@ namespace
             for (uint8_t i = 0; i < kStars; ++i)
             {
                 const uint8_t h = hash8(uint16_t(i * 53 + 5));
-                const auto x = uint8_t((i * 7 + (h & 1)) % f.width());
-                const auto y = uint8_t(f.height() - 1 - (h >> 1) % 5);
-                // Clear of the smoke, and fading where the moon outshines them.
-                if (x >= kChimneyX - 1 && x <= kChimneyX + 2) continue;
+                const uint8_t x = CORE_READ_BYTE(&kStarAt[i][0]);
+                const uint8_t y = CORE_READ_BYTE(&kStarAt[i][1]);
+                // Fading where the moon outshines them.
                 const int32_t off = core::dxWrapQ8(core::q8(x) - moonX_);
                 const int32_t away = (off < 0 ? -off : off) - core::q8(2);
                 if (away <= 0) continue;
                 // Each on its own slow breath, 6..14 s.
                 const uint8_t tw = core::wave8(uint16_t((clock_ >> 8) * (5 + (h & 7)) + h * 256));
-                const uint8_t b = scale8(scale8(clear, away > 255 ? 255 : uint8_t(away)), uint8_t(40 + scale8(tw, 90)));
+                const uint8_t b = scale8(scale8(clear, away > 255 ? 255 : uint8_t(away)), uint8_t(24 + scale8(tw, 40)));
                 f.at(x, y) += CRGB(b, b, scale8(b, 220));
             }
         }
@@ -243,9 +245,11 @@ namespace
             const uint32_t since = (now + kDayS - at(16, 0)) % kDayS;
             if (since > at(17, 0)) return;
             const auto p = uint16_t(since / 120 * 32768UL / (at(17, 0) / 120));   // half a sine
-            // It climbs over the fir and stays left of the smoke: through
-            // it, the two are one shapeless cloud.
-            moonX_ = core::q8(3.6) + Q8(p) * 3 / 128;
+            // It comes up at the back, over the small house, crosses above
+            // the fir and only reaches the front in the small hours, when the
+            // windows are out. The smoke leans the other way: next to each
+            // other the two are one shapeless cloud.
+            moonX_ = core::q8(-3) + Q8(p) * 8 / 128;
             const Q8 y = core::q8(10.5) + core::q8Sin(p, core::q8(2.4));
             core::discWu(f, moonX_, y, core::q8(2.6), CRGB(7, 9, 16).nscale8_video(clear), core::Blend::Add);
             core::discWu(f, moonX_, y, core::q8(1.3), CRGB(170, 175, 170).nscale8_video(clear), core::Blend::Max);
@@ -256,7 +260,7 @@ namespace
         {
             const int32_t wind = wind_.advance(uint16_t(moved >> 8), 50);   // always away from the moon
             // Greyer than the snow, or it is lost in the blue.
-            const CRGB grey = CRGB(uint8_t(60 + snow_.r), uint8_t(48 + snow_.r), uint8_t(46 + snow_.r));
+            const CRGB grey = CRGB(uint8_t(44 + snow_.r), uint8_t(34 + snow_.r), uint8_t(33 + snow_.r));
             for (uint8_t i = 0; i < kPuffs; ++i)
             {
                 const auto age = uint8_t(uint16_t((clock_ >> 8) * 6 + i * (65536u / kPuffs)) >> 8);   // 11 s
@@ -264,9 +268,9 @@ namespace
                 const Q8 x = core::q8(kChimneyX) + (wind * (int32_t(age) * age >> 8) >> 12) +
                              core::q8Sin(uint16_t(age * 200u + i * 21000u), age / 2);
                 const Q8 y = core::q8(kChimneyY + 0.8) + Q8(age) * 9;
-                const uint8_t in = age < 32 ? uint8_t(age * 8) : 255;
-                const uint8_t out = uint8_t(255 - scale8(age, age));
-                puff(f, x, y, 700 + age * 3, CRGB(grey).nscale8_video(scale8(out, in)));
+                const uint8_t in = age < 16 ? uint8_t(age * 16) : 255;
+                const uint8_t out = age > 150 ? 0 : uint8_t(255 - age * 17 / 10);   // thinned to nothing by the top
+                puff(f, x, y, 420 + age * 2, CRGB(grey).nscale8_video(scale8(out, in)));
             }
         }
 
@@ -300,6 +304,14 @@ namespace
             for (uint8_t r = 0; r < rows; ++r)
                 for (uint8_t i = r; i < w + 2 - r; ++i)
                     f.at(uint8_t(core::wrapX(x - 1 + i)), uint8_t(kGround + h + r)) = snow_;
+        }
+
+        // The window lights the snow that hangs over it.
+        void eaves(const core::Frame& f) const
+        {
+            const uint8_t on = ease8InOutCubic(uint8_t(lit_[Big] >> 8));
+            for (uint8_t x = 5; x < 11; ++x)
+                core::plot(f, x, kGround + 4, CRGB(100, 42, 8), core::Blend::Over, uint16_t(x > 5 && x < 10 ? on * 5 / 8 : on / 6));
         }
 
         void fir(const core::Frame& f) const
@@ -373,9 +385,12 @@ namespace
                 const int32_t share = int32_t(storm_) * kFlakes - int32_t(i) * 65536;
                 if (share <= 0) continue;
                 const uint8_t a = share > 65535 ? 255 : uint8_t(share >> 8);
+                // Lit by the sky, like the snow they come to: dim at night, and
+                // still paler than the sky at noon.
+                CRGB flake(uint8_t(102 + snow_.r / 2 + snow_.r / 8), uint8_t(106 + snow_.g / 2), uint8_t(116 + snow_.b / 2));
                 const Q8 x = k.x + core::q8Sin(uint16_t((clock_ >> 8) * 11 + k.phase * 256), 110);
                 const uint8_t b = scale8(a, uint8_t(120 + k.depth / 2));
-                core::pointWu(f, x, k.y, CRGB(170, 180, 200).nscale8_video(b), core::Blend::Max);
+                core::pointWu(f, x, k.y, flake.nscale8_video(b), core::Blend::Max);
             }
         }
 
