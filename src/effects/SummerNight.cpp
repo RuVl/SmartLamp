@@ -108,6 +108,9 @@ namespace
             const CRGB mid = tone(m, 1);
             const CRGB low = tone(m, 2);
             const uint16_t side = side_.advance(dtMs, 5);
+            // The sun went down on one side of the lamp.
+            uint8_t there[MATRIX_WIDTH];
+            for (uint8_t x = 0; x < MATRIX_WIDTH; ++x) there[x] = core::osc8(uint16_t(x * 4096 + side), 90, 255);
             for (uint8_t y = 0; y < f.height(); ++y)
             {
                 // A thin band among the tips: gone two rows higher, and dark
@@ -117,11 +120,7 @@ namespace
                 const uint8_t glow = away == 0 ? 255 : (away == 1 ? 170 : (away == 2 ? 60 : 0));
                 const CRGB cold = y < 7 ? tone(m, 3) : blend(mid, top, uint8_t((y - 7) * 31));
                 for (uint8_t x = 0; x < f.width(); ++x)
-                {
-                    // The sun went down on one side of the lamp.
-                    const uint8_t there = core::osc8(uint16_t(x * 4096 + side), 90, 255);
-                    f.at(x, y) = blend(cold, low, scale8(glow, there));
-                }
+                    f.at(x, y) = glow == 0 ? cold : blend(cold, low, scale8(glow, there[x]));
             }
             const uint16_t tw = twinkle_.advance(dtMs, 20);
             for (uint8_t i = 0; i < kStars; ++i)
@@ -176,7 +175,9 @@ namespace
         static CRGB grassAt(uint8_t y, uint8_t gust, CRGB foot, CRGB tip, CRGB lit)
         {
             const uint8_t up = y >= 7 ? 255 : uint8_t(y * 36);
-            return blend(blend(foot, tip, up), lit, scale8(scale8(up, up), gust));
+            const CRGB c = up == 255 ? tip : blend(foot, tip, up);
+            const uint8_t light = scale8(scale8(up, up), gust);
+            return light == 0 ? c : blend(c, lit, light);
         }
 
         void grass(const core::Frame& f, uint16_t dtMs)
