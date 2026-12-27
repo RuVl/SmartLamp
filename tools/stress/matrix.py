@@ -131,7 +131,7 @@ async def mqtt_soak(seconds, stop):
 
 async def c_both(p):
     stop = asyncio.Event(); t = asyncio.create_task(mqtt_soak(600, stop))
-    await c_sliders(p, effects=["Огонь", "Шум 3D", "Конфетти", "Метель"])
+    await c_sliders(p, effects=["Огонь", "Шум 3D", "Витраж", "Метель"])
     stop.set(); await t; await p.mem("both", "after")
 
 async def c_logspam(p):
@@ -164,13 +164,13 @@ async def c_spamlong(p):
     await c_sliders(p, steps=250, effects=["Огонь"])
 
 async def c_konf(p):
-    await c_sliders(p, effects=["Конфетти"])
+    await c_sliders(p, effects=["Витраж"])
 
 async def c_one(p):
     await c_sliders(p, effects=[os.environ["EFFECT"]])
 
 async def c_fastsliders(p):
-    await c_sliders(p, delay=0.05, steps=60, effects=["Огонь", "Шум 3D", "Радуга"])
+    await c_sliders(p, delay=0.05, steps=60, effects=["Огонь", "Шум 3D", "Смена цвета"])
 
 async def c_soak(p, minutes=30):
     stop = asyncio.Event(); t = asyncio.create_task(mqtt_soak(minutes * 60, stop))

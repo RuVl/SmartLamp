@@ -242,4 +242,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Lighters, "Светлячки", Particles)
+REGISTER_EFFECT(Lighters, "Светлячки", Scenes)

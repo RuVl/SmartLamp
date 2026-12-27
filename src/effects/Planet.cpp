@@ -299,4 +299,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(Planet, "Планета", Space)
+REGISTER_EFFECT(Planet, "Планета", Sky)

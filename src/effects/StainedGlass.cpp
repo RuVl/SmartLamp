@@ -358,4 +358,4 @@ namespace
     };
 }
 
-REGISTER_EFFECT(StainedGlass, "Витраж", Patterns)
+REGISTER_EFFECT(StainedGlass, "Витраж", Blends)
