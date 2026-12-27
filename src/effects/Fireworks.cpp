@@ -1,10 +1,11 @@
-// Fireworks: rockets climb from the bottom and burst into peonies, rings,
-// golden willows and crackling glitter; the sparks fall under gravity and
-// drag. "Город" puts a skyline with lit windows on the horizon and a river
-// below it that mirrors the sky with a wobble.
+// Fireworks over a town at night: now and then a rocket climbs and opens into
+// a peony, a ring, a golden willow or crackling glitter; the sparks fall under
+// gravity and drag. Between them there is a night to look at: a deep blue sky
+// with a few stars, houses with lit windows on the horizon and a river that
+// mirrors the sky. "Город" off leaves the sky alone.
 //
-// The lamp is a tube: rockets go up anywhere round it, sparks fly across the
-// joint, and the river's ripple borrows light from the other side of it.
+// The lamp is a tube: rockets go up all round it, though most of them where
+// they are seen, on the front; sparks fly across the joint, and the river's ripple borrows light from the other side of it.
 //
 // Ideas: jasoncoon's fireworks gist, WLED's particle-system fireworks. Own
 // implementation.
@@ -43,12 +44,13 @@ namespace
     };
 
     // Skyline for "Город": building height above the horizon per column, and
-    // which floors have a lit window (bit 0 = the lowest floor).
-    const uint8_t kSkyline[16] CORE_PROGMEM = {2, 3, 3, 1, 2, 4, 4, 2, 1, 3, 3, 3, 2, 1, 2, 3};
-    const uint8_t kWindows[16] CORE_PROGMEM = {0b00, 0b100, 0b000, 0b0, 0b10, 0b1000, 0b0010, 0b00,
-                                               0b0, 0b000, 0b010, 0b100, 0b00, 0b0, 0b01, 0b000};
+    // which floors have a lit window (bit 0 = the lowest floor). Houses are two
+    // or three columns wide: narrower ones run together behind the shade.
+    const uint8_t kSkyline[16] CORE_PROGMEM = {2, 2, 4, 4, 3, 3, 1, 1, 2, 2, 5, 5, 3, 3, 3, 2};
+    const uint8_t kWindows[16] CORE_PROGMEM = {0b00, 0b10, 0b0010, 0b0, 0b0, 0b100, 0b0, 0b0,
+                                               0b01, 0b00, 0b01000, 0b00010, 0b0, 0b010, 0b0, 0b01};
 
-    constexpr int8_t kHorizon = 4; // first sky row in "Город"; rows below are the river
+    constexpr int8_t kHorizon = 3; // first sky row in "Город"; rows below are the river
 
     struct Particle
     {
@@ -75,7 +77,7 @@ namespace
         PARAM(size, "Размер", 1, 100, 50);
         PARAM(type, "Тип", core::Select{FSTR("Микс;Пион;Кольцо;Ива;Треск"), 0});
         PARAM(gravity, "Гравитация", 1, 100, 35);
-        PARAM(city, "Город", core::Switch{false});
+        PARAM(city, "Город", core::Switch{true});
         PARAM(fire, "Запустить", core::Button{});
 
         void begin(core::Frame& f) override
@@ -84,6 +86,7 @@ namespace
             for (Particle& p : pool_) p.life = 0;
             nextMs_ = 300; // the first rocket goes up almost at once
             glow_ = 0;
+            flash_ = 0;
         }
 
         // One rocket now; the auto timer calls it. A rocket may take a dim
@@ -95,7 +98,8 @@ namespace
             const bool town = city.on();
             const int16_t floor = town ? kHorizon : 0;
             const uint8_t apex = town ? uint8_t(random8(11, 15)) : uint8_t(random8(9, 13));
-            r->x = int16_t(random16(uint16_t(cols_ * 256)));
+            // Three in four on the front of the lamp.
+            r->x = int16_t(random8() < 192 ? cols_ * 48 + random16(uint16_t(cols_ * 160)) : random16(uint16_t(cols_ * 256)));
             r->y = int16_t(floor * 256 - 128);
             r->vx = int16_t(random8(160)) - 80;
             // Climb to the apex: v0 = sqrt(2 g h), in Q8.8 px/s.
@@ -129,9 +133,10 @@ namespace
                 nextMs_ = uint16_t(nextMs_ - dtMs);
             }
 
-            f.fade(core::dtFade(dtMs, 34));
+            f.fade(core::dtFade(dtMs, 24));
             const bool town = city.on();
-            if (town) sky(f);
+            twinkle_ += dtMs;
+            sky(f, town ? kHorizon : 0);
 
             const uint16_t sim = dtMs > kMaxStepMs ? kMaxStepMs : dtMs;
             for (uint8_t i = 0; i < kPool; ++i)
@@ -141,7 +146,14 @@ namespace
                 step(f, p, i, sim);
             }
 
-            glow_ = scale8(glow_, core::dtFade(dtMs, 6) ^ 0xFF);
+            // The light of a burst on the town: up in a tenth of a second, down in
+            // a second or two.
+            if (flash_ > glow_)
+            {
+                glow_ = qadd8(glow_, uint8_t(dtMs > 100 ? 255 : dtMs * 5 / 2));
+                if (glow_ >= flash_) flash_ = 0;
+            }
+            else glow_ = scale8(glow_, core::dtFade(dtMs, 6) ^ 0xFF);
             if (town)
             {
                 skyline(f);
@@ -155,13 +167,14 @@ namespace
             if (rate != rateSeen_)
             {
                 rateSeen_ = rate;
-                periodMs_ = uint16_t(1000.0f / core::sliderMapF(rateSeen_, 0.25f, 2.0f));
+                // A rocket every 12 s at 1, 3.5 s at the default, 0.5 s at 100.
+                periodMs_ = core::sliderMap(rateSeen_, 12000, 500);
             }
             if (gravity != gravitySeen_)
             {
                 gravitySeen_ = gravity;
-                // ~8 px/s^2 at the middle: a rocket climbs for about 1.5 s.
-                g_ = uint16_t(core::sliderMapF(gravitySeen_, 4.0f, 18.0f) * 256.0f);
+                // ~7 px/s^2 at the middle: a rocket climbs for about 1.5 s.
+                g_ = uint16_t(core::sliderMapF(gravitySeen_, 3.0f, 16.0f) * 256.0f);
             }
             if (size != sizeSeen_)
             {
@@ -227,8 +240,8 @@ namespace
                 const int16_t vy = int16_t((int32_t(core::isin8(a)) - 128) * v / 128);
                 spark(r.x, r.y, int16_t(vx + r.vx), int16_t(vy + r.vy), 255, h, k);
             }
-            glow_ = 255;
-            glowHue_ = hue;
+            flash_ = 200;
+            glowHue_ = kind == kWillowBurst ? 28 : hue;
         }
 
         void step(core::Frame& f, Particle& p, uint8_t i, uint16_t dtMs)
@@ -260,8 +273,9 @@ namespace
                 // Exhaust: a few dim sparks left behind, only into free slots.
                 if (random8() < dtMs * 6)
                     spark(ox, oy, int16_t(int16_t(random8(128)) - 64), -128, 110, 24, kSpark, false);
-                core::lineWu(f, sx, oy, p.x, p.y, CRGB(255, 160, 60));
-                core::pointWu(f, p.x, p.y, CRGB(255, 220, 150));
+                // Max, not Add: a slow rocket adds itself up into a white pillar.
+                core::lineWu(f, sx, oy, p.x, p.y, CRGB(170, 84, 22), core::Blend::Max);
+                core::pointWu(f, p.x, p.y, CRGB(255, 180, 90), core::Blend::Max);
                 if (p.vy <= 0)
                 {
                     // Copy first: the burst may reuse this very slot.
@@ -287,13 +301,15 @@ namespace
 
             // White-hot first, then the colour; the last third fades out.
             const uint8_t l = p.life;
-            const uint8_t sat = l > 220 ? uint8_t((255 - l) * 7) : 255;
-            const uint8_t val = l > 170 ? 255 : uint8_t(l * 3 / 2);
+            const uint8_t sat = l > 220 ? uint8_t(80 + (255 - l) * 4) : 225;
+            // The first tenth of a second swells: all the sparks are still in
+            // one spot, and at full light they flash the whole lamp white.
+            const uint8_t val = l > 230 ? uint8_t(30 + (255 - l) * 9) : (l > 170 ? 255 : uint8_t(l * 3 / 2));
             if (kind == kCrackle && l < 120)
             {
-                // Crackle: the spark is gone; now and then a single-frame white
-                // pop where it was, and black in between.
-                if (random8() < 14) core::pointWu(f, p.x, p.y, CRGB::White, core::Blend::Max);
+                // Crackle: the spark is gone; now and then a warm glint where
+                // it was, and dark in between.
+                if (random8() < 7) core::pointWu(f, p.x, p.y, CRGB(255, 190, 110), core::Blend::Max);
                 return;
             }
             if (kind == kWillow)
@@ -304,9 +320,9 @@ namespace
                 // everything else too.
                 const CRGB head = CHSV(28, 200, scale8(val, 220));
                 CRGB near = head;
-                near.nscale8_video(110);
+                near.nscale8_video(150);
                 CRGB far = head;
-                far.nscale8_video(45);
+                far.nscale8_video(60);
                 const int32_t mx = p.x - p.vx / 2;
                 const int32_t my = p.y - p.vy / 2;
                 core::lineWu(f, p.x - p.vx * 3 / 2, p.y - p.vy * 3 / 2, mx, my, far, core::Blend::Max);
@@ -319,25 +335,29 @@ namespace
             core::pointWu(f, p.x, p.y, c);
         }
 
-        // A faint night sky, so the skyline has something to stand against.
-        static void sky(core::Frame& f)
+        // The night: what there is to look at between two rockets. A floor
+        // under the picture, so the sparks' trails fade into it.
+        void sky(core::Frame& f, uint8_t from) const
         {
-            for (uint8_t y = kHorizon; y < f.height(); ++y)
+            for (uint8_t y = from; y < f.height(); ++y)
             {
-                const CRGB c(0, 1, uint8_t(3 + (f.height() - y) / 3));
-                for (uint8_t x = 0; x < f.width(); ++x)
-                {
-                    CRGB& px = f.at(x, y);
-                    if (px.g < c.g) px.g = c.g;
-                    if (px.b < c.b) px.b = c.b;
-                }
+                const uint8_t low = uint8_t(f.height() - y); // lighter at the horizon
+                const CRGB c(uint8_t(1 + low / 5), uint8_t(2 + low / 5), uint8_t(8 + low));
+                for (uint8_t x = 0; x < f.width(); ++x) f.at(x, y) |= c;
+            }
+            for (uint8_t i = 0; i < 9; ++i)
+            {
+                // Scattered by two strides that share no factor with the
+                // width; each star breathes on its own period, 6..12 s.
+                const uint8_t v = core::osc8(uint16_t(twinkle_ * (5 + i % 5) + i * 9000u), 16, uint8_t(50 + i * 7));
+                f.at(uint8_t(i * 5 + 1) % f.width(), uint8_t(f.height() - 1 - (i * 3) % 7)) |= CRGB(v, v, v);
             }
         }
 
         void skyline(core::Frame& f) const
         {
             // Bursts light up the walls in their own colour.
-            const CRGB flash = CHSV(glowHue_, 180, scale8(glow_, 70));
+            const CRGB flash = CHSV(glowHue_, 200, scale8(glow_, 60));
             for (uint8_t x = 0; x < f.width(); ++x)
             {
                 // The 16-column skyline repeats on a wider matrix.
@@ -345,7 +365,7 @@ namespace
                 const uint8_t win = CORE_READ_BYTE(&kWindows[x & 15]);
                 for (uint8_t k = 0; k < h; ++k)
                 {
-                    CRGB c = (win >> k) & 1 ? CRGB(90, 60, 10) : CRGB(2, 2, 5);
+                    CRGB c = (win >> k) & 1 ? CRGB(150, 74, 10) : CRGB(1, 1, 3);
                     c += flash;
                     f.at(x, uint8_t(kHorizon + k)) = c;
                 }
@@ -397,7 +417,9 @@ namespace
         int16_t rateSeen_ = -1;
         int16_t gravitySeen_ = -1;
         int16_t sizeSeen_ = -1;
-        uint8_t glow_ = 0;
+        uint32_t twinkle_ = 0;
+        uint8_t glow_ = 0;  // light of the last burst on the town
+        uint8_t flash_ = 0; // what it is rising to, 0 = fading
         uint8_t glowHue_ = 0;
         uint8_t cols_ = 16;
     };
