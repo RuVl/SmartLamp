@@ -68,6 +68,7 @@ namespace
             for (uint8_t x = 0; x < kCols; ++x) heap_[x] = uint16_t(450 + random16(300));
             for (uint8_t i = 0; i < kLeaves; ++i) leaves_[i].wait = uint16_t(i * 1700 + random16(900));
             gustWait_ = 35000;
+            thin_.set(49152);   // full to begin with
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
@@ -86,6 +87,7 @@ namespace
             haze(f, dtMs);
             trunk(f);
             weather(dt);
+            sinceDrop_ = uint16_t(sinceDrop_ > 60000 ? sinceDrop_ : sinceDrop_ + dt);
             settle(dt);
             // Leaves first: they come out from under the crown and sink into
             // the heap instead of appearing and vanishing.
@@ -210,24 +212,38 @@ namespace
             const uint8_t m = uint8_t(mood);
             const auto a = uint8_t(coals_.advance(dtMs, 50) >> 8);
             const auto b = uint8_t(rustle_.advance(dtMs, 31 + gust_ / 2) >> 8);
+            // Over some four minutes the crown thins, sky showing between the
+            // leaves, and fills again.
+            const uint8_t bare = core::osc8(thin_.advance(dtMs, 4), 0, 72);
             for (uint8_t x = 0; x < f.width(); ++x)
             {
                 // The crown is deep round the trunk and a mere fringe on the
                 // far side. Multipliers of 16 close round the lamp.
                 Q8 off = core::dxWrapQ8(core::q8(x) - kTrunk);
                 if (off < 0) off = -off;
-                const Q8 fringe = 1330 - off * 5 / 9 + core::isin8(uint8_t(x * 48 + b)) + core::isin8(uint8_t(x * 80 - b)) * 3 / 4;
+                const Q8 fringe = 1420 - off * 5 / 9 + core::isin8(uint8_t(x * 48 + b)) + core::isin8(uint8_t(x * 80 - b)) * 3 / 4;
                 for (uint8_t y = 0; y < f.height(); ++y)
                 {
                     const bool low = y < f.height() / 2;
-                    const Q8 in = low ? Q8(heap_[x]) - core::q8(y) : fringe - core::q8(f.height() - 1 - y);
+                    Q8 in = low ? Q8(heap_[x]) - core::q8(y) : fringe - bare * 4 - core::q8(f.height() - 1 - y);
                     if (in <= 0) continue;
+                    if (in > 256) in = 256;
                     const uint8_t patch = uint8_t((core::isin8(uint8_t(x * 32 + y * 40)) + core::isin8(uint8_t(x * 48 - y * 50))) / 2);
                     CRGB c = leafColour(m, patch);
                     // Patches glow and dim, each at its own time.
                     const uint8_t glow = core::isin8(uint8_t(a + x * 48 + y * 37));
-                    c.nscale8(uint8_t((low ? 30 : 36) + scale8(glow, low ? 60 : 90)));
-                    core::plot(f, x, y, c, core::Blend::Over, uint16_t(in > 256 ? 256 : in));
+                    if (low)
+                        c.nscale8(uint8_t(30 + scale8(glow, 60)));
+                    else
+                    {
+                        // Two waves crossing in the crown: where they meet a
+                        // bough lights up, and the gust hurries one of them.
+                        const uint8_t stir = core::isin8(uint8_t(x * 32 - y * 29 - b * 2));
+                        c.nscale8(uint8_t(40 + scale8(scale8(glow, stir), 150)));
+                        const int32_t gap = (int32_t(core::isin8(uint8_t(x * 48 + y * 61 + b))) - bare) * 5 + 90;
+                        if (gap < in) in = gap < 0 ? 0 : gap;
+                    }
+                    core::plot(f, x, y, c, core::Blend::Over, uint16_t(in));
                 }
             }
         }
@@ -250,6 +266,32 @@ namespace
             }
         }
 
+        // Of a few random places along the crown, the one farthest from every
+        // leaf still in the upper half.
+        int16_t clearPlace() const
+        {
+            int16_t best = 0;
+            Q8 bestGap = -1;
+            for (uint8_t k = 0; k < 5; ++k)
+            {
+                const auto at = int16_t(random16(kCols * 256));
+                Q8 gap = core::q8(kCols);
+                for (const Leaf& l : leaves_)
+                {
+                    if (!l.up || l.y < int16_t(core::q8(7))) continue;
+                    Q8 d = core::dxWrapQ8(at - l.x);
+                    if (d < 0) d = -d;
+                    if (d < gap) gap = d;
+                }
+                if (gap > bestGap)
+                {
+                    bestGap = gap;
+                    best = at;
+                }
+            }
+            return best;
+        }
+
         void fly(const core::Frame& f, uint8_t i, uint16_t dt)
         {
             Leaf& l = leaves_[i];
@@ -261,8 +303,11 @@ namespace
                     l.wait = uint16_t(l.wait - dt);
                     return;
                 }
+                // One at a time, and not over one that has just let go.
+                if (sinceDrop_ < 1500) return;
+                sinceDrop_ = 0;
                 l = Leaf{};
-                l.x = int16_t(random16(kCols * 256));
+                l.x = clearPlace();
                 l.y = int16_t(core::q8(17));
                 dress(l);
             }
@@ -335,11 +380,13 @@ namespace
         core::Phase haze_;
         core::Phase coals_;
         core::Phase rustle_;
+        core::Phase thin_;
         uint32_t acc_ = 0;
         uint32_t gustWait_ = 0;
         uint16_t gustAt_ = 0;
         uint16_t tear_ = 0;
         uint16_t slump_ = 0;
+        uint16_t sinceDrop_ = 60000;
         uint16_t rate_ = 256;
         int16_t speedSeen_ = -1;
         uint8_t gust_ = 0;
