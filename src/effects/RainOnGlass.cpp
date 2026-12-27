@@ -42,7 +42,6 @@ namespace
     {
         int32_t x;     // Q16 px, so a crawl of a tenth of a pixel a second still moves
         int16_t y;     // Q8
-        int8_t vx;     // 1/64 px/s
         uint8_t hue, sat;
         uint8_t r;     // Q4 px
         uint16_t phase; // of its shimmer
@@ -217,7 +216,7 @@ namespace
             }
         }
 
-        // A streak dries in five seconds or so, the thick of it first.
+        // A streak dries in three seconds or so, the thick of it first.
         void dry(uint16_t dtMs)
         {
             dryAcc_ += uint32_t(dtMs) * 60;
@@ -233,9 +232,9 @@ namespace
 
         // ---- the city behind it -----------------------------------------
 
-        // Light k lives in its own sixth of the circumference, so the lights
-        // spread round the lamp instead of piling into one slab, and low
-        // down: a street, with dark sky over it for the rain to show on.
+        // Light k starts in its own sixth of the circumference and all move
+        // at one pace, so the lights stay spread round the lamp instead of
+        // piling into one slab; they are low down: a street, with dark sky over it for the rain to show on.
         void spawnLight(Light& l, uint8_t k) const
         {
             const uint8_t p = paletteSeen_ < 3 ? paletteSeen_ : 0;
@@ -244,8 +243,6 @@ namespace
                         : uint8_t(CORE_READ_BYTE(&kCity[p][0]) + random8(CORE_READ_BYTE(&kCity[p][1])));
             l.sat = uint8_t(CORE_READ_BYTE(&kCity[p][2]) - random8(40));
             l.r = uint8_t(random8(20, 32)); // 1.3..2 px, the soft rim reaches 1.4x that
-            // The whole street drifts one way, the lights barely apart.
-            l.vx = int8_t(random8(3, 9));
             l.x = int32_t((uint32_t(k) * 65536 + random16()) / kLights) * kW;
             l.y = int16_t((k & 1) ? random16(5 * 256, 9 * 256) : random16(1 * 256, 5 * 256));
             l.phase = random16();
@@ -263,11 +260,14 @@ namespace
             for (uint8_t k = 0; k < kLights; ++k)
             {
                 Light& l = lights_[k];
-                l.x += int32_t(l.vx) * dtMs * 1024 / 1000;
+                // The whole street drifts by, a lap in three and a half minutes,
+                // each light swaying a little ahead and back by its own.
+                l.x += int32_t(5) * dtMs * 1024 / 1000;
                 if (l.x >= int32_t(kW) << 16) l.x -= int32_t(kW) << 16;
                 l.phase = uint16_t(l.phase + uint32_t(dtMs) * (5 + k)); // 6..13 s
                 const uint8_t v = scale8(level, core::osc8(l.phase, 150, 255));
-                paint(f, l.x >> 8, l.y, l.r, CHSV(l.hue, l.sat, v));
+                const auto sway = uint16_t((l.x >> 4) * (2 + (k & 1)) + k * 11000);
+                paint(f, core::wrapQ8((l.x >> 8) + core::q8Sin(sway, 180)), l.y, l.r, CHSV(l.hue, l.sat, v));
             }
             // Once a minute or so a car goes by, down on the street.
             if (carMs_ > dtMs) carMs_ = uint16_t(carMs_ - dtMs);

@@ -383,7 +383,7 @@ namespace
             const CRGB flash = CHSV(glowHue_, 200, scale8(glow_, 40));
             for (int8_t y = kHorizon - 1; y >= 0; --y)
             {
-                // A squeezed mirror: the river is four rows and the sky twelve,
+                // A squeezed mirror: the river is three rows and the sky thirteen,
                 // so each river row reflects every third sky row, and the
                 // bursts high up do show in the water.
                 const int32_t up = kHorizon + (kHorizon - 1 - y) * 3;

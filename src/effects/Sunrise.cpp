@@ -72,12 +72,15 @@ namespace
             const core::Clock& clock = core::env().clock;
             const bool byClock = wake != 0 && clock.valid && !manual_;
             if (byClock) return fromClock(clock, d);
+            // Set to wake somebody, but the time is not known yet: a dawn now
+            // could be one at three in the morning, after a power cut.
+            if (wake != 0 && !clock.valid && !manual_) return 0;
 
             // From when the effect started (or the button was pressed).
             elapsed_ += dtMs;
             // The cycle never ends, so it must not run under a wake time: the
             // clock would not get the lamp back.
-            if (cycle.on() && !(wake != 0 && clock.valid))
+            if (cycle.on() && wake == 0)
             {
                 // Dawn, a day as long as the dawn, dusk, a night as long: round
                 // and round.

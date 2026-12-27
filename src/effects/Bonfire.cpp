@@ -70,7 +70,9 @@ namespace
             // Noise units x256 per ms; a row is 15 units, so 36 is ~9 px/s.
             rise_ += uint32_t(36) * dtMs;
             z_ += uint32_t(12) * dtMs;
-            clock_ += dtMs;
+            // Read whole and divided by 4, 12 and 40 as noise coordinates: where
+            // all of them come round.
+            clock_ = (clock_ + dtMs) % (120u << 16);
 
             flame(f, dtMs);
             coals(f);
@@ -116,7 +118,8 @@ namespace
             const auto flare = uint8_t((uint32_t(flareMs_) * 255) / kFlareMs);
             // The fire swells and sinks by itself, over ten seconds or so.
             const uint8_t draught = core::noise8(uint16_t(clock_ / 40), 3000);
-            const auto loss = uint8_t(loss_ + (int16_t(128 - draught) >> 4) - ((uint16_t(loss_) * flare) >> 9));
+            const int16_t lost = int16_t(loss_ + (int16_t(128 - draught) >> 4) - ((uint16_t(loss_) * flare) >> 9));
+            const auto loss = uint8_t(lost < 0 ? 0 : lost);
             const auto rise = uint16_t(rise_ >> 8);
             const auto z = uint16_t(z_ >> 8);
             // The noise is most of the cost of the frame: half the pixels, in

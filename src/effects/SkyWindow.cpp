@@ -96,7 +96,9 @@ namespace
                 dayMs_ = ((uint32_t(c.hour) * 60 + c.minute) * 60 + c.second) * 1000UL + c.ms;
             else
                 dayMs_ = (dayMs_ + uint32_t(dtMs) * 720UL) % kDayMs;   // 24 h in 2 min
-            cloud_ += uint32_t(dtMs) * (real ? 1 : 6);
+            // The clouds read it divided by 300 and 600 as noise coordinates
+            // and modulo 120000 as a turn: this is where all three come round.
+            cloud_ = (cloud_ + uint32_t(dtMs) * (real ? 1 : 6)) % 983040000u;
             twinkle_ += dtMs;
 
             // Sunrise and sunset, in ms of the day; kept apart by an hour.
@@ -125,10 +127,13 @@ namespace
                 if (nightP > 65535) nightP = 65535;
                 s = int16_t(-core::isin16(uint16_t(nightP >> 1)));
             }
-            const auto e100 = int8_t(int32_t(s) * 100 / 32767);
+            // Whole hundredths would do for a colour, but the sun takes
+            // minutes to climb one, and the whole sky would tick: Q8.
+            const auto e = int16_t(int32_t(s) * 100 >> 7);
+            const auto e100 = int8_t(e / 256);
 
-            sky(f, e100);
-            const uint8_t night = e100 < 0 ? uint8_t(e100 < -25 ? 255 : -e100 * 10) : 0;
+            sky(f, e);
+            const uint8_t night = e < 0 ? uint8_t(e < -25 * 256 ? 255 : -int32_t(e) * 10 / 256) : 0;
             // The moon's way across the front of the night sky.
             const Q8 moonX = core::q8(1.5) + Q8((nightP * 13) >> 8);
             const Q8 moonY = core::q8(kHorizon + 1) + Q8(int32_t(core::isin16(uint16_t(nightP >> 1))) * 1920 / 32767); // 7.5 px
@@ -139,19 +144,19 @@ namespace
             }
             if (dayP >= 0) sunDisc(f, dayP, e100);
             if (nightP >= 0) moon(f, moonX, moonY, c, night);
-            clouds(f, e100);
-            land(f, e100, dayP);
+            clouds(f, e);
+            land(f, e, dayP);
         }
 
     private:
-        // Sky colour of row y at elevation e100.
-        void sky(const core::Frame& f, int8_t e100)
+        // Sky colour of row y at elevation e, Q8.
+        void sky(const core::Frame& f, int16_t e)
         {
             uint8_t i = 0;
-            while (i + 2 < kKeys && e100 > keyE(uint8_t(i + 1))) ++i;
-            const int16_t e0 = keyE(i);
-            const int16_t e1 = keyE(uint8_t(i + 1));
-            int16_t t = e1 > e0 ? int16_t((int16_t(e100) - e0) * 255 / (e1 - e0)) : 0;
+            while (i + 2 < kKeys && e > keyE(uint8_t(i + 1)) * 256) ++i;
+            const int32_t e0 = keyE(i) * 256;
+            const int32_t e1 = keyE(uint8_t(i + 1)) * 256;
+            int32_t t = e1 > e0 ? (e - e0) * 255 / (e1 - e0) : 0;
             t = t < 0 ? 0 : (t > 255 ? 255 : t);
             top_ = blend(key(i, 0), key(uint8_t(i + 1), 0), uint8_t(t));
             horizon_ = blend(key(i, 1), key(uint8_t(i + 1), 1), uint8_t(t));
@@ -211,8 +216,12 @@ namespace
             const Q8 y = core::q8(kHorizon) + Q8(int32_t(core::isin16(uint16_t(p >> 1))) * 2432 / 32767);   // 9.5 px
             const uint8_t low = e100 < 30 ? uint8_t((30 - e100) * 8) : 0;   // 0 high .. 240 at horizon
             const CRGB core = blend(CRGB(255, 240, 200), CRGB(255, 90, 20), low);
-            core::discWu(f, x, y, core::q8(3.2), CRGB(core).nscale8_video(uint8_t(40 + low / 4)), core::Blend::Add);
-            core::discWu(f, x, y, core::q8(1.4), core, core::Blend::Max);
+            // It rises and sets on the horizon itself, half of it in view: out
+            // of the haze over a quarter of an hour, not all at once.
+            const int32_t in = (p < 32768 ? p : 65536 - p) / 4;
+            const auto haze = uint8_t(in > 255 ? 255 : in);
+            core::discWu(f, x, y, core::q8(3.2), CRGB(core).nscale8_video(uint8_t(40 + low / 4)).nscale8(haze), core::Blend::Add);
+            core::discWu(f, x, y, core::q8(1.4), CRGB(core).nscale8(haze), core::Blend::Max);
         }
 
         // The moon crosses the night sky in its real phase: lit on the right
@@ -268,20 +277,20 @@ namespace
 
         // A band of noise clouds, lit by the sky: white by day, pink and
         // gold at the ends of it, a dark veil at night.
-        void clouds(const core::Frame& f, int8_t e100) const
+        void clouds(const core::Frame& f, int16_t e) const
         {
             CRGB lit;
             // White by day, pink at the ends of it, fading into a dark veil
-            // through the twilight - no step anywhere along e100.
+            // through the twilight - no step anywhere on the way.
             const CRGB day = CRGB(130, 145, 165);
             const CRGB pink = CRGB(220, 70, 46);
             const CRGB veil = CRGB(14, 16, 28);
-            if (e100 > 25) lit = day;
-            else if (e100 > -12) lit = blend(pink, day, uint8_t((e100 + 12) * 6));
-            else if (e100 > -30) lit = blend(veil, pink, uint8_t((e100 + 30) * 14));
+            constexpr int32_t kPink = -12 * 256, kDay = 26 * 256, kVeil = -30 * 256;
+            if (e >= kDay) lit = day;
+            else if (e > kPink) lit = blend(pink, day, uint8_t((e - kPink) * 255 / (kDay - kPink)));
+            else if (e > kVeil) lit = blend(veil, pink, uint8_t((e - kVeil) * 255 / (kPink - kVeil)));
             else lit = veil;
-            // The wind turns the cloud ring round the lamp in two minutes,
-            // taken modulo so the counter's wrap never shows.
+            // The wind turns the cloud ring round the lamp in two minutes.
             const auto turn = uint16_t(((cloud_ % 120000u) << 9) * 8 / 7500u);
             // z from the full counter: a shorter one would wrap and swap the
             // whole cloud band at once. Moving the ring's centre with it
@@ -304,16 +313,18 @@ namespace
         }
 
         // The landscape in front, a silhouette with a hint of the sky's light.
-        void land(const core::Frame& f, int8_t e100, int32_t dayP) const
+        void land(const core::Frame& f, int16_t e, int32_t dayP) const
         {
+            const auto e100 = int8_t(e / 256);
             const uint8_t light = e100 > 0 ? uint8_t(20 + e100 / 2) : uint8_t(e100 > -30 ? 20 + e100 / 2 : 5);
             switch (uint8_t(scene))
             {
             case 1:   // sea: the sky mirrored and darkened, glitter under the sun
             {
                 const auto t = uint16_t(twinkle_ / 3);
+                // From the full counter: half of a wrapped one would jump.
                 core::CylNoise ring;
-                ring.setup(50, 0, uint16_t(t >> 1));
+                ring.setup(50, 0, uint16_t(twinkle_ / 6));
                 for (uint8_t y = 0; y < kHorizon; ++y)
                     for (uint8_t x = 0; x < f.width(); ++x)
                     {
@@ -376,7 +387,7 @@ namespace
                 for (uint8_t i = 0; i < 4; ++i)
                 {
                     const uint32_t bed = i == 1 ? kDayMs : (22 * 60 + 30 + i * 28) * 60000UL;
-                    const int32_t dusk = (-4 - i * 3 - e100) * 64; // comes up over a few minutes
+                    const int32_t dusk = ((-4 - i * 3) * 256 - e) / 4; // comes up over a few minutes
                     if (dusk <= 0 || (dayMs_ > bed || (dayMs_ < kDayMs / 2 && i != 1))) continue;
                     // Fades over half a minute at both ends of the evening.
                     const uint32_t left = i == 1 ? 30000 : (bed - dayMs_ > 30000 ? 30000 : bed - dayMs_);

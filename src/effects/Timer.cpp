@@ -81,8 +81,12 @@ namespace
         void render(core::Frame& f, uint16_t dtMs) override
         {
             settings();
-            if (reset.pressed()) state_ = State::Idle;
             if (sincePress_ < 60000) sincePress_ = uint16_t(sincePress_ + dtMs);
+            if (reset.pressed())
+            {
+                state_ = State::Idle;
+                sincePress_ = 60000; // a start right after is a start, not a double press
+            }
             chime_ = chime_ > dtMs ? uint16_t(chime_ - dtMs) : 0;
             peek_ = peek_ > dtMs ? uint16_t(peek_ - dtMs) : 0;
 

@@ -224,26 +224,31 @@ namespace
             rate_ = uint16_t(core::sliderMapF(s, 8.0f, 108.0f) + 0.5f);
             floor_ = uint8_t(100 + (155 * (a - 1)) / 99);
             meanStormS_ = uint16_t(core::sliderMapF(a, 600.0f, 30.0f));
+            nextStorm();
         }
 
+        // 0.3 .. 1.7 of the mean.
+        void nextStorm() { untilStorm_ = uint32_t(meanStormS_) * random16(300, 1700); }
+
         // The button: a storm that swells in 1.5 s rather than 5, or, if
-        // one is already fading, back to full from where it is now.
+        // one is already on, to full from where it is now.
         void callStorm()
         {
             rise_ = 1500;
-            if (stormClock_ == 0 || stormClock_ >= rise_ + kHoldMs)
-                stormClock_ = uint32_t(storm_) * rise_ / 255 + 1;
+            stormClock_ = uint32_t(storm_) * rise_ / 255 + 1;
         }
 
-        // Substorms arrive at random (Poisson, mean `meanStormS_`), swell for
-        // 5 s, hold 8 s and fade over 7 s.
+        // Substorms arrive at random, `meanStormS_` apart on average, swell for
+        // 5 s, hold 8 s and fade over 7 s. The wait is drawn once: a draw a
+        // frame runs random16 through its short period, and the storms repeat.
         void substorm(uint16_t dtMs)
         {
             if (stormClock_ == 0)
             {
-                // P(start this frame) = dt / mean.
-                if (uint32_t(random16()) * meanStormS_ < uint32_t(dtMs) * 65)
+                if (untilStorm_ > dtMs) untilStorm_ -= dtMs;
+                else
                 {
+                    nextStorm();
                     stormClock_ = 1;
                     rise_ = 5000;
                 }
@@ -269,6 +274,7 @@ namespace
         uint32_t fast_ = 0;
         uint32_t twinkle_ = 0;
         uint32_t stormClock_ = 0;
+        uint32_t untilStorm_ = 0;
         uint16_t rate_ = 50;
         uint16_t meanStormS_ = 120;
         uint16_t rise_ = 5000;

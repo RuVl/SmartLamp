@@ -75,7 +75,9 @@ namespace
             // about ten times quicker. On 16 LEDs real-lamp pace looks paused,
             // so the default runs about twice as fast as a real one.
             float dt = float(dtMs) * 0.001f * core::sliderMapF(speed, 0.6f, 6.0f);
-            clock_ += uint32_t(dt * 1000.0f + 0.5f);
+            // Read divided by 25 and by 33 as noise coordinates: where both
+            // come round.
+            clock_ = (clock_ + uint32_t(dt * 1000.0f + 0.5f)) % (825u << 16);
             // Small steps keep the springs and drag stable after a long frame.
             while (dt > 0.0f)
             {

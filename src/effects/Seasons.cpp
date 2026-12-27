@@ -271,6 +271,8 @@ namespace
 
         // The colour of a leaf of character h at this point of the year;
         // false when the branch is bare there.
+        static CRGB summerLeaf(uint8_t h) { return CRGB(uint8_t(20 + (h & 31)), uint8_t(110 + (h & 63)), uint8_t(8 + (h & 7))); }
+
         static bool leaf(uint8_t h, uint8_t season, uint8_t frac, CRGB& c)
         {
             switch (season)
@@ -286,17 +288,20 @@ namespace
                 }
                 c = blend(CRGB(140, 220, 40), CRGB(40, 150, 20), scale8(age, 200));
                 c.nscale8_video(qadd8(110, age));
+                // Darkens into summer's green over the last weeks.
+                if (frac > 192) c = blend(c, summerLeaf(h), uint8_t((frac - 192) * 4));
                 return true;
             }
             case Summer:
-                c = CRGB(uint8_t(20 + (h & 31)), uint8_t(110 + (h & 63)), uint8_t(8 + (h & 7)));
+                c = summerLeaf(h);
                 return true;
             case Autumn:
             {
                 const uint8_t fall = uint8_t(110 + scale8(h, 140));
                 if (frac >= fall) return false;
                 const uint8_t turn = scale8(h, 90);
-                const uint8_t a = frac > turn ? uint8_t(qadd8(uint8_t((frac - turn) * 2), 0)) : 0;
+                const int16_t past = int16_t((int16_t(frac) - turn) * 2);
+                const uint8_t a = past < 0 ? 0 : past > 255 ? 255 : uint8_t(past);
                 const CRGB green = CRGB(40, 120, 12);
                 const CRGB gold = CRGB(230, 170, 0);
                 const CRGB red = (h & 1) ? CRGB(220, 60, 0) : CRGB(170, 20, 10);

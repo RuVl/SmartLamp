@@ -118,7 +118,7 @@ namespace
 
             // Height breathes with a faster noise and shrinks when the flame is
             // bent over, as a guttering flame does; brightness follows.
-            const uint8_t breath = core::noise8(uint16_t(tc * 5 / 2), 5000);
+            const uint8_t breath = core::noise8(uint16_t((clock_ >> 5) * 5), 5000);
             const float bend = sway_ < 0 ? -sway_ : sway_;
             float hpx = h0_ + (float(breath) - 128.0f) / 128.0f * (0.4f + amp_ * 0.35f) - bend * 0.45f;
             if (hpx < 3.0f) hpx = 3.0f;

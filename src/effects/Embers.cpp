@@ -7,7 +7,7 @@
 // The coals are a dozen big soft lumps in fixed places, not a noise field:
 // noise drifts, and glowing patches that slide read as lava. What moves is
 // the heat: every coal has its own slow random walk, and a hotter spot that
-// crawls over it. Once in a while a cold coal crumbles to ash and another
+// crawls over it. Once in a while a coal crumbles to ash and another
 // takes its place, so an hour later the bed is a different one.
 
 #include <FastLED.h>

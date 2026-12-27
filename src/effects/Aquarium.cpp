@@ -113,21 +113,6 @@ namespace
             }
         }
 
-        // A knock on the glass at (x, y): nearby fish dart away. For the
-        // «Стук» joystick.
-        void startle(float x, float y)
-        {
-            for (uint8_t i = 0; i < uint8_t(fish); ++i)
-            {
-                Fish& p = fish_[i];
-                const float dx = dxF(p.x - x), dy = p.y - y;
-                if (dx * dx + dy * dy > 36.0f) continue;
-                setMood(p, Dart);
-                p.tx = int8_t(wrapF(p.x + (dx > 0 ? 5.0f : -5.0f)));
-                p.ty = int8_t(random8(4, 13));
-            }
-        }
-
         void render(core::Frame& f, uint16_t dtMs) override
         {
             if (int16_t(speed) != speedSeen_)
@@ -289,13 +274,16 @@ namespace
                         break;
                     }
             }
+            swayMs_ = uint16_t(swayMs_ + dt);
+            const auto sway = uint8_t(swayMs_ >> 3);
+            swayMs_ &= 7;
             for (auto& b : bubbles_)
             {
                 if (b.y < 0) continue;
                 // Buoyancy: bubbles speed up as they rise, and wobble.
                 b.y = int16_t(b.y + (int32_t(b.speed) * dt * 16) / 1000);
                 if (b.speed < 70) b.speed = uint8_t(qadd8(b.speed, uint8_t(dt > 2000 ? 250 : (dt + 7) >> 3)));
-                b.wobble = uint8_t(b.wobble + (dt >> 3));
+                b.wobble = uint8_t(b.wobble + sway);
                 if (b.y >= 15 * 256 + 128)
                 {
                     b.y = -1;
@@ -494,6 +482,7 @@ namespace
 
         Fish fish_[kMaxFish] = {};
         Bubble bubbles_[kBubbles] = {};
+        uint16_t swayMs_ = 0;
         Flake flakes_[kFlakes] = {};
         float sparkX_ = 0, sparkY_ = 0;
         uint32_t clock_ = 0;
