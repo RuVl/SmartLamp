@@ -7,10 +7,12 @@
 // Left alone it nods off and wakes again; after midnight, by the lamp's
 // clock, it mostly sleeps.
 //
-// The front of the lamp shows six sharp columns, so the head is exactly six
-// wide with the ears at its corners and the eyes two pixels apart. The head
-// is a sprite sampled between pixels: it turns and nods by fractions, which
-// is what makes it look alive and not redrawn.
+// The front of the lamp shows six sharp columns, and the night has to be seen
+// on both sides of the cat, or it is not on a window. So the head is four
+// columns with cheeks of half a column, over a waist of two; the ears stand at
+// its corners and the eyes two pixels apart. The head is a sprite sampled
+// between pixels: it turns and nods by fractions, which is what makes it look
+// alive and not redrawn.
 
 #include <FastLED.h>
 
@@ -29,21 +31,28 @@ namespace
 
     constexpr uint8_t kSill = 3;       // the row of the sill; the wall is below
     constexpr uint8_t kHeadX = 5;
-    constexpr uint8_t kHeadY = 8;
+    constexpr uint8_t kHeadY = 9;
     constexpr uint8_t kHeadW = 6;
-    constexpr uint8_t kHeadH = 6;
+    constexpr uint8_t kHeadH = 5;
     constexpr uint8_t kFlakes = 12;    // number 0 is the one worth watching
     constexpr uint8_t kStars = 9;
 
-    // The head from the chin up, a bit a column. The eyes are drawn apart.
-    const uint8_t kHead[kHeadH] CORE_PROGMEM = {0x3F, 0x3F, 0x3F, 0x3F, 0x33, 0x21};
+    // The head from the chin up: how much of each cell it covers, 255 is all
+    // of it. The eyes are drawn apart.
+    const uint8_t kHead[kHeadH][kHeadW] CORE_PROGMEM = {
+        {60, 255, 255, 255, 255, 60},
+        {130, 255, 255, 255, 255, 130},
+        {130, 255, 255, 255, 255, 130},
+        {120, 255, 0, 0, 255, 120},
+        {0, 235, 0, 0, 235, 0},
+    };
 
     // Coat, bib, eyes, then the sky behind: a dark cat needs a lighter window.
     constexpr uint8_t kCats = 3;
     const uint8_t kCatRgb[kCats][4][3] CORE_PROGMEM = {
-        {{96, 31, 3}, {132, 78, 30}, {120, 220, 26}, {3, 7, 30}},      // Рыжий
-        {{2, 2, 4}, {76, 62, 52}, {255, 160, 16}, {13, 25, 60}},       // Чёрный
-        {{50, 42, 40}, {104, 88, 76}, {255, 130, 8}, {2, 5, 24}},   // Серый
+        {{96, 31, 3}, {132, 78, 30}, {120, 210, 26}, {4, 9, 38}},     // Рыжий
+        {{0, 0, 0}, {76, 62, 52}, {255, 160, 16}, {13, 25, 60}},      // Чёрный
+        {{50, 42, 40}, {104, 88, 76}, {255, 130, 8}, {2, 6, 30}},    // Серый
     };
 
     CRGB catRgb(uint8_t cat, uint8_t part)
@@ -207,7 +216,7 @@ namespace
             if (!dozing_ && flakes_[0].y < 0 && elapse(flakeMs_, ms) && uint8_t(outside) == 0)
             {
                 launch(0);
-                flakes_[0].x = int16_t(random8(2) ? core::q8(3) : core::q8(12));   // past an ear, not behind the head
+                flakes_[0].x = int16_t(random8(2) ? core::q8(4) : core::q8(11));   // beside the cat, where both see it
                 flakeMs_ = random16(20000, 45000);
             }
             const Flake& big = flakes_[0];
@@ -233,8 +242,8 @@ namespace
             // fraction of the way is never finished.
             follow(gazeX_, lookX_, ms, 400);
             follow(gazeY_, lookY_, ms, 400);
-            follow(lids_, dozing_ ? 105 : 255, ms, dozing_ ? 1500 : 500);
-            follow(nod_, dozing_ ? 140 : 0, ms, dozing_ ? 2200 : 700);
+            follow(lids_, dozing_ ? 0 : 255, ms, dozing_ ? 1500 : 500);
+            follow(nod_, dozing_ ? 110 : 0, ms, dozing_ ? 2200 : 700);
 
             if (elapse(blinkMs_, ms)) blinkMs_ = uint16_t(random16(4000, 13000) + kBlinkMs);
             if (elapse(earMs_, ms))
@@ -251,15 +260,19 @@ namespace
 
         void body(const core::Frame& f, uint8_t breath) const
         {
-            for (uint8_t y = 4; y < 7; ++y)
-                for (uint8_t x = y < 6 ? 4 : 5; x <= (y < 6 ? 11 : 10); ++x)
-                    f.at(x, y) = (x > 6 && x < 9) ? bib_ : CRGB(coat_).nscale8_video(210);
-            // The shadow under the chin keeps the muzzle and the bib apart.
-            for (uint8_t x = 6; x < 10; ++x) f.at(x, 7) = CRGB(coat_).nscale8_video(150);
-            // Breathing in fills the shoulders out.
             const CRGB c = CRGB(coat_).nscale8_video(210);
-            for (uint8_t x : {uint8_t(4), uint8_t(11)}) core::plot(f, x, 6, c, core::Blend::Over, uint16_t(20 + breath * 5 / 8));
-            for (uint8_t x : {uint8_t(5), uint8_t(10)}) core::plot(f, x, 7, c, core::Blend::Over, uint16_t(40 + breath * 5 / 8));
+            for (uint8_t y = 4; y < 8; ++y)
+                for (uint8_t x = y < 6 ? 5 : 6; x <= (y < 6 ? 10 : 9); ++x)
+                    f.at(x, y) = (y < 7 && x > 6 && x < 9) ? bib_ : c;
+            // The shadow under the chin keeps the face and the bib apart.
+            for (uint8_t x : {uint8_t(7), uint8_t(8)}) f.at(x, 8) = CRGB(coat_).nscale8_video(150);
+            // Breathing in fills the flanks out, the chest most of all.
+            for (uint8_t x : {uint8_t(4), uint8_t(11)}) core::plot(f, x, 4, c, core::Blend::Over, uint16_t(breath * 3 / 8));
+            for (uint8_t x : {uint8_t(5), uint8_t(10)})
+            {
+                core::plot(f, x, 6, c, core::Blend::Over, uint16_t(90 + breath * 5 / 8));
+                core::plot(f, x, 7, c, core::Blend::Over, uint16_t(breath / 2));
+            }
         }
 
         // Over the edge of the sill and down, swinging from the root; the tip
@@ -294,16 +307,16 @@ namespace
                 }
         }
 
-        // Whether the head covers its own cell (i, j).
-        static bool isHead(int8_t i, int8_t j)
+        // How much of its own cell (i, j) the head covers.
+        static uint8_t fur(int8_t i, int8_t j)
         {
-            return i >= 0 && j >= 0 && i < kHeadW && j < kHeadH && (CORE_READ_BYTE(&kHead[j]) >> i & 1);
+            return i >= 0 && j >= 0 && i < kHeadW && j < kHeadH ? CORE_READ_BYTE(&kHead[j][i]) : 0;
         }
 
         void head(const core::Frame& f, uint8_t breath, CRGB eye) const
         {
             const Q8 dx = (gazeX_ >> 8) * 5 / 8;
-            const Q8 dy = Q8(breath / 6) - (nod_ >> 8) + (gazeY_ >> 8) / 4;
+            const Q8 dy = Q8(breath * 3 / 8) - (nod_ >> 8) + (gazeY_ >> 8) / 4;
             const auto wx = int8_t(core::q8Floor(dx));
             const auto wy = int8_t(core::q8Floor(dy));
             const uint16_t fx = core::q8Frac(dx);
@@ -316,12 +329,10 @@ namespace
                     // The four cells of the sprite this pixel looks at.
                     const auto i = int8_t(x - wx);
                     const auto j = int8_t(y - wy);
-                    uint32_t cover = 0;
-                    if (isHead(i, j)) cover += (256 - fx) * (256 - fy);
-                    if (isHead(int8_t(i - 1), j)) cover += fx * (256 - fy);
-                    if (isHead(i, int8_t(j - 1))) cover += (256 - fx) * fy;
-                    if (isHead(int8_t(i - 1), int8_t(j - 1))) cover += fx * fy;
-                    cover >>= 8;
+                    uint32_t cover = fur(i, j) * (256 - fx) * (256 - fy) + fur(int8_t(i - 1), j) * fx * (256 - fy) +
+                                     fur(i, int8_t(j - 1)) * (256 - fx) * fy + fur(int8_t(i - 1), int8_t(j - 1)) * fx * fy;
+                    cover >>= 16;
+                    cover += cover >> 7;   // 255 is all of the pixel
                     if (flick != 0 && j >= kHeadH - 1 && (i < kHeadW / 2) == earLeft_) cover = cover * (256 - flick) >> 8;
                     core::plot(f, kHeadX + x, kHeadY + y, coat_, core::Blend::Over, uint16_t(cover));
                 }
@@ -330,17 +341,24 @@ namespace
                 core::plot(f, earLeft_ ? kHeadX - 1 : kHeadX + kHeadW, kHeadY + kHeadH - 2, coat_, core::Blend::Over, flick);
 
             // A nose, just enough to hold the eyes together.
-            core::pointWu(f, core::q8(7.5) + dx + (gazeX_ >> 8) / 4, core::q8(kHeadY + 1) + dy, blend(coat_, CRGB(200, 70, 50), 80),
+            core::pointWu(f, core::q8(7.5) + dx + (gazeX_ >> 8) / 4, core::q8(kHeadY), blend(coat_, CRGB(200, 70, 50), 80),
                           core::Blend::Over);
 
-            // Lids: a blink closes and opens on a sine; a doze leaves a slit,
-            // as cats do - with the eyes gone it is no longer a cat.
+            // A dozing cat keeps its eyes as slits: dimmer, and drawn out
+            // sideways. Shut they vanish in the fur, and so does the cat. A
+            // blink does shut them, for a moment. The breath is left out of
+            // their height: an eye astride two rows is a blur.
+            const auto open = uint8_t(lids_ >> 8);
             const uint8_t blink = blinkMs_ < kBlinkMs ? arch(blinkMs_, kBlinkMs) : 0;
-            const uint8_t open = scale8(uint8_t(lids_ >> 8), uint8_t(255 - blink));
-            const CRGB c = blend(CRGB(coat_).nscale8_video(90), eye, open);
-            const Q8 ey = core::q8(kHeadY + 2) + dy + (gazeY_ >> 8) / 5;
+            const CRGB c = blend(CRGB(eye).nscale8_video(uint8_t(120 + scale8(open, 135))), CRGB(coat_).nscale8_video(90), blink);
+            const Q8 ey = core::q8(kHeadY + 1) + (gazeY_ >> 8) / 4;
+            const Q8 look = dx + (gazeX_ >> 8) * 3 / 8;
             for (uint8_t e : {uint8_t(1), uint8_t(4)})
-                core::pointWu(f, core::q8(kHeadX + e) + dx + (gazeX_ >> 8) * 3 / 8, ey, c, core::Blend::Over);
+            {
+                core::pointWu(f, core::q8(kHeadX + e) + look, ey, c, core::Blend::Over);
+                const int32_t corner = kHeadX + (e == 1 ? 0 : 5);
+                core::plot(f, corner, kHeadY + 1, c, core::Blend::Over, uint16_t((255 - open) * 3 / 4));
+            }
         }
 
         static constexpr uint16_t kBlinkMs = 700;
