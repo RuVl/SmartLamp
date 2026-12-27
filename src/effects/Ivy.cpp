@@ -7,8 +7,8 @@
 // is nothing to keep per leaf, and nothing can jump.
 //
 // Three vines are at different points of that life: somewhere on the lamp one
-// is climbing, another is in flower, the third is turning gold. A new one
-// comes up in the widest gap.
+// is climbing, another is in flower, the third is turning gold. They come up in
+// turn at the front and round the side, so the front is never a bare wall.
 // Own implementation.
 
 #include <FastLED.h>
@@ -38,7 +38,8 @@ namespace
     constexpr uint32_t kTurnMs = 16000; // green -> gold -> rust
     constexpr uint32_t kLifeMs = 200000;
     constexpr uint32_t kStemOutMs = 18000;
-    constexpr uint32_t kHeadStartMs = 40000;
+    constexpr uint32_t kHeadStartMs = 36000;
+    constexpr uint8_t kFirstBud = 5;    // node
 
     // Per mood: wall at the foot, wall at the top, young leaf, grown leaf,
     // turning, about to fall, flower, its heart, stem.
@@ -144,29 +145,21 @@ namespace
         void sprout(Vine& v)
         {
             v.seed = random16();
-            // The best of a few places: farthest from the others half way up.
-            uint8_t best = 0;
-            uint8_t bestGap = 0;
-            for (uint8_t k = 0; k < 6; ++k)
-            {
-                const uint8_t at = random8();
-                uint8_t gap = 255;
-                for (const Vine& o : vines_)
-                {
-                    if (&o == &v || o.n == 0) continue;
-                    const auto d = int8_t(at - o.x[0]);
-                    const auto far = uint8_t(d < 0 ? -d : d);
-                    if (far < gap) gap = far;
-                }
-                if (gap >= bestGap)
-                {
-                    bestGap = gap;
-                    best = at;
-                }
-            }
+            // The very first has its lowest bud about to open: that is what
+            // one sees on switching the effect on.
+            if (born_ == 0)
+                for (uint8_t k = 0; k < 40 && hash8(uint16_t(v.seed + kFirstBud * 991)) > 60; ++k) v.seed = random16();
+            // Every other vine is a front one: they start two thirds of a life
+            // apart, so the next is well up before the last has dropped its
+            // leaves. Front ones alternate between two places, since the old
+            // stem is still there; each leans a few columns to the right as
+            // it climbs. Within its place a vine starts anywhere.
+            const uint8_t turn = born_++;
+            uint8_t col = uint8_t(152 + random8(56));                    // the side
+            if ((turn & 1) == 0) col = uint8_t((turn & 2 ? 38 : 74) + random8(28));
             // All vines wind the same way, as one species does; that also
             // keeps them from running into each other.
-            Q8 x = Q8(best) * 16;
+            Q8 x = Q8(col) * 16;
             Q8 y = 0;
             core::Drift lean;
             lean.from = random16();
@@ -271,7 +264,7 @@ namespace
         {
             const uint8_t m = uint8_t(mood);
             const auto share = uint8_t(int(bloom) * 255 / 100);
-            for (uint8_t i = 5; i + 1 < v.n; i = uint8_t(i + 6))
+            for (uint8_t i = kFirstBud; i + 1 < v.n; i = uint8_t(i + 6))
             {
                 const uint8_t h = hash8(uint16_t(v.seed + i * 991));
                 if (h >= share || share == 0) continue;
@@ -301,6 +294,7 @@ namespace
         uint32_t acc_ = 0;
         uint16_t rate_ = 256;
         int16_t speedSeen_ = -1;
+        uint8_t born_ = 0;
     };
 }
 
