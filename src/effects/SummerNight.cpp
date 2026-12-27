@@ -24,18 +24,18 @@ namespace
 {
     using core::Q8;
 
-    constexpr uint8_t kBlades = 9;
+    constexpr uint8_t kBlades = 8;
     constexpr uint8_t kFlies = 8;
-    constexpr uint8_t kStars = 3;
-    constexpr uint8_t kGlowRow = 8;
+    constexpr uint8_t kStars = 5;
 
-    // Per mood: sky at the top, sky half way, sky at the grass, the foot of
-    // the grass, its tips, its tips in a gust.
+    // Per mood: deep sky, sky over the glow, the glow, the grass, its edge
+    // against the sky, a tip in the gust. The grass is one dark mass and the
+    // glow behind it is lighter: that edge is what says "meadow".
     constexpr uint8_t kTones = 6;
     const uint8_t kMoodRgb[3][kTones][3] CORE_PROGMEM = {
-        {{2, 4, 15}, {7, 4, 4}, {40, 11, 1}, {4, 8, 0}, {30, 60, 3}, {150, 140, 14}},      // Сумерки
-        {{2, 4, 16}, {1, 4, 7}, {3, 10, 22}, {2, 7, 1}, {14, 42, 4}, {90, 116, 26}},         // Полночь
-        {{5, 6, 18}, {10, 5, 4}, {66, 22, 3}, {5, 9, 0}, {46, 66, 4}, {190, 140, 20}},  // Перед рассветом
+        {{2, 4, 16}, {4, 4, 8}, {60, 19, 1}, {2, 10, 0}, {5, 26, 0}, {110, 130, 8}},     // Сумерки
+        {{1, 3, 13}, {2, 4, 9}, {8, 15, 28}, {1, 8, 0}, {3, 22, 2}, {70, 104, 24}},     // Полночь
+        {{5, 6, 20}, {9, 5, 8}, {96, 36, 5}, {3, 10, 0}, {8, 28, 0}, {150, 130, 12}},  // Перед рассветом
     };
 
     CRGB tone(uint8_t mood, uint8_t which)
@@ -58,18 +58,18 @@ namespace
                 // Spread evenly, then pushed about: chance alone leaves bald
                 // patches.
                 blades_[i].x = uint8_t(i * 256 / kBlades + random8(12));
-                blades_[i].h = uint8_t((i & 1 ? 122 : 80) + random8(34));
+                blades_[i].h = uint8_t((i & 1 ? 162 : 124) + random8(26));
                 blades_[i].phase = random8();
             }
             for (Fly& y : fly_)
             {
                 y.x = int16_t(random16(16 * 256));
-                y.y = int16_t(random16(5 * 256, 11 * 256));
+                y.y = int16_t(random16(6 * 256, 11 * 256));
                 y.heading.from = y.heading.to = random16();
                 y.wait = random16(500, 14000);
                 y.glow = 0;
             }
-            for (uint8_t i = 0; i < kStars; ++i) starX_[i] = uint8_t(i * 16 / kStars + random8(3));
+            for (uint8_t i = 0; i < kStars; ++i) star_[i] = uint8_t((i * 16 / kStars + random8(3)) << 4 | (13 + random8(3)));
             gust_.set(random16());
             meteorWait_ = 20000;
         }
@@ -98,7 +98,7 @@ namespace
             uint16_t glow;      // ms into the glow, 0 = dark
         };
 
-        static constexpr uint16_t kGlowMs = 2600;
+        static constexpr uint16_t kGlowMs = 3800;
         static constexpr uint16_t kMeteorMs = 1400;
 
         void sky(const core::Frame& f, uint16_t dtMs)
@@ -110,23 +110,24 @@ namespace
             const uint16_t side = side_.advance(dtMs, 5);
             for (uint8_t y = 0; y < f.height(); ++y)
             {
-                // A narrow band over the tips. Behind the blades it is dark:
-                // a lit blade shows only against darkness.
-                const uint8_t away = y > kGlowRow ? uint8_t(y - kGlowRow) : uint8_t(kGlowRow - y);
-                const uint8_t glow = away >= 5 ? 0 : uint8_t(255 - away * 51);
-                const CRGB cold = y < kGlowRow ? mid : blend(mid, top, uint8_t((y - kGlowRow) * 255 / (15 - kGlowRow)));
+                // A thin band among the tips: gone two rows higher, and dark
+                // again lower down, where light between the blades would read
+                // as a fire behind them.
+                const uint8_t away = uint8_t(y > 7 ? y - 7 : 7 - y);
+                const uint8_t glow = away == 0 ? 255 : (away == 1 ? 170 : (away == 2 ? 60 : 0));
+                const CRGB cold = y < 7 ? tone(m, 3) : blend(mid, top, uint8_t((y - 7) * 31));
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
                     // The sun went down on one side of the lamp.
-                    const uint8_t there = core::osc8(uint16_t(x * 4096 + side), 0, 255);
+                    const uint8_t there = core::osc8(uint16_t(x * 4096 + side), 90, 255);
                     f.at(x, y) = blend(cold, low, scale8(glow, there));
                 }
             }
-            const uint16_t tw = twinkle_.advance(dtMs, 60);
+            const uint16_t tw = twinkle_.advance(dtMs, 20);
             for (uint8_t i = 0; i < kStars; ++i)
             {
-                const uint8_t b = core::osc8(uint16_t(tw * (i + 2) + i * 13007), 16, 60);
-                core::plot(f, starX_[i], 15 - (i * 5 & 3), CRGB(b, b, uint8_t(b + b / 4)), core::Blend::Max);
+                const uint8_t b = core::osc8(uint16_t(tw * (i + 2) + i * 13007), 40, 70);
+                core::plot(f, star_[i] >> 4, star_[i] & 15, CRGB(b, b, uint8_t(b + b / 4)).nscale8(uint8_t(255 - i * 32)), core::Blend::Max);
             }
         }
 
@@ -170,6 +171,14 @@ namespace
             return scale8(scale8(scale8(w, w), w), strength_);
         }
 
+        // Dark at the foot, a little lighter at the edge; only what stands
+        // tall takes the light, and only in the gust.
+        static CRGB grassAt(uint8_t y, uint8_t gust, CRGB foot, CRGB tip, CRGB lit)
+        {
+            const uint8_t up = y >= 7 ? 255 : uint8_t(y * 36);
+            return blend(blend(foot, tip, up), lit, scale8(scale8(up, up), gust));
+        }
+
         void grass(const core::Frame& f, uint16_t dtMs)
         {
             const int16_t s = wind;
@@ -179,38 +188,45 @@ namespace
                 rate_ = core::sliderMap(s, 30, 330);
                 reach_ = core::sliderMap(s, 400, 1100);
             }
-            gust_.advance(dtMs, rate_);
-            strength_ = uint8_t(90 + scale8(uint8_t(lull_.advance(dtMs, 70) >> 8), 165));
+            const auto lull = uint8_t(lull_.advance(dtMs, 70) >> 8);
+            strength_ = uint8_t(90 + scale8(lull, 165));
+            // A strong gust runs faster than a weak one: at an even pace it
+            // comes round like the beam of a lighthouse.
+            gust_.advance(dtMs, int32_t(rate_) * (128 + lull) / 256);
             const uint16_t rustle = rustle_.advance(dtMs, rate_ * 2);
 
             const uint8_t m = uint8_t(mood);
             const CRGB foot = tone(m, 3);
             const CRGB tip = tone(m, 4);
             const CRGB lit = tone(m, 5);
-            // The meadow behind the blades.
+            // The mass of the field: solid, with an uneven top that bows as
+            // the gust passes and catches the light along its upper rows.
             for (uint8_t x = 0; x < f.width(); ++x)
             {
-                f.at(x, 0) = foot;
-                f.at(x, 1) = foot;
-                nblend(f.at(x, 2), foot, 150);
+                const uint8_t g = windAt(uint16_t(x * 4096));
+                const Q8 h = 1020 + core::isin8(uint8_t(x * 48)) + core::isin8(uint8_t(x * 112)) / 2 - g;
+                for (uint8_t y = 0; core::q8(y) < h; ++y)
+                {
+                    const Q8 in = h - core::q8(y);
+                    core::plot(f, x, y, grassAt(y, g, foot, tip, lit), core::Blend::Over, uint16_t(in > 256 ? 256 : in));
+                }
             }
             for (const Blade& b : blades_)
             {
                 const uint8_t g = windAt(uint16_t(b.x << 8));
                 const int32_t own = int32_t(core::isin8(uint8_t((rustle >> 8) + b.phase))) - 128;
-                // At rest every blade droops its own way; straight ones look
-                // like a fence.
-                const Q8 droop = (int32_t(b.phase) - 128) * 3;
-                const Q8 lean = droop + ((int32_t(reach_) * g) >> 8) + ((own * int32_t(reach_)) >> 11);
-                const CRGB head = blend(tip, lit, g);
-                const Q8 h = Q8(b.h) * 16 - (lean < 0 ? -lean : lean) / 3;   // it bows
-                for (uint8_t y = 0; core::q8(y) < h + 256; ++y)
+                // They all lean the same way even at rest, some a little
+                // more: a field, not a fence.
+                const Q8 lean = 230 + b.phase + ((int32_t(reach_) * g) >> 8) + ((own * int32_t(reach_)) >> 11);
+                const Q8 h = Q8(b.h) * 16 - lean / 3;   // it bows
+                for (uint8_t y = 2; core::q8(y) < h + 256; ++y)
                 {
                     const Q8 t = core::q8(y) >= h ? 256 : core::q8(y) * 256 / h;
-                    const Q8 cx = Q8(b.x) * 16 + ((lean * ((t * t) >> 8)) >> 8);
-                    const Q8 half = 250 - t * 3 / 4;   // 1 px at the foot, 0.2 at the tip
+                    const Q8 t2 = (t * t) >> 8;
+                    const Q8 cx = Q8(b.x) * 16 + ((lean * t2) >> 8);
+                    const Q8 half = 330 - t * 7 / 8;   // 1.3 px at the foot, 0.4 at the tip
                     const Q8 part = h + 256 - core::q8(y);
-                    const CRGB c = blend(foot, head, uint8_t(t > 255 ? 255 : t));
+                    const CRGB c = grassAt(y, g, foot, tip, lit);
                     const int32_t ix = core::q8Round(cx);
                     for (int8_t d = -2; d <= 2; ++d)
                     {
@@ -233,9 +249,9 @@ namespace
             {
                 Fly& y = fly_[i];
                 const uint16_t a = y.heading.advance(dtMs, 220);
-                y.x = int16_t(core::wrapQ8(y.x + step(core::q8Cos(a, 150), dtMs)));
-                y.y = int16_t(y.y + step(core::q8Sin(a, 90), dtMs));
-                if (y.y < 5 * 256) y.y = 5 * 256;
+                y.x = int16_t(core::wrapQ8(y.x + step(core::q8Cos(a, 250), dtMs)));
+                y.y = int16_t(y.y + step(core::q8Sin(a, 150), dtMs));
+                if (y.y < 6 * 256) y.y = 6 * 256;
                 if (y.y > 11 * 256) y.y = 11 * 256;
                 if (y.glow == 0)
                 {
@@ -267,24 +283,12 @@ namespace
             fly_[j].wait = random16(900, 1500);
         }
 
+        // A core of one pixel's worth of light in a faint halo.
         static void lantern(const core::Frame& f, Q8 x, Q8 y, uint8_t b)
         {
-            // 1.9 px of soft light; the middle is paler than the rim.
-            constexpr int32_t kR2 = 231;   // (1.9 px)^2, Q6
-            const int32_t ix = core::q8Round(x);
-            const int32_t iy = core::q8Round(y);
-            for (int8_t dy = -2; dy <= 2; ++dy)
-                for (int8_t dx = -2; dx <= 2; ++dx)
-                {
-                    const int32_t ox = (core::q8(ix + dx) - x) >> 4;
-                    const int32_t oy = (core::q8(iy + dy) - y) >> 4;
-                    const int32_t d2 = (ox * ox + oy * oy) >> 2;
-                    if (d2 >= kR2) continue;
-                    const auto k = uint8_t(255 - d2 * 255 / kR2);
-                    const uint8_t v = scale8(scale8(k, k), b);
-                    const uint8_t core2 = scale8(v, v);
-                    core::plot(f, ix + dx, iy + dy, CRGB(scale8(v, 215), scale8(v, 165), scale8(core2, 14)));
-                }
+            core::leafWu(f, x, y, 0, 300, 300, CRGB(scale8(b, 80), scale8(b, 46), 0), core::LeafTip::Round,
+                         core::Blend::Max);
+            core::pointWu(f, x, y, CRGB(b, scale8(b, 175), scale8(b, 12)), core::Blend::Max);
         }
 
         // Dithered, so a crawl of a fraction of a unit a frame still moves.
@@ -297,7 +301,7 @@ namespace
 
         Blade blades_[kBlades] = {};
         Fly fly_[kFlies] = {};
-        uint8_t starX_[kStars] = {};
+        uint8_t star_[kStars] = {};   // column << 4 | row
         core::Phase side_;
         core::Phase twinkle_;
         core::Phase gust_;
