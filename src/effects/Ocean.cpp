@@ -1,6 +1,6 @@
 // Ocean: swells rolling past in three ranks, near ones big and quick, far ones
 // low and slow, each with a lit crest and dark water under it; behind them a
-// low sun or a moon and its glitter on the water.
+// low sun or a moon and its broken path of light on the water.
 //
 // The sea is seen from the side, not from above: under the frosted shade the
 // ripples of a surface seen from above blur into crossing beams of light,
@@ -29,10 +29,16 @@ namespace
     // How bright a rank is: the far water is dimmer, for depth.
     const uint8_t kRankLight[kRanks] CORE_PROGMEM = {255, 170, 120};
 
+    // The glints of the light's path, from the horizon down: the rank that
+    // carries one, how deep under its surface it lies and its half length,
+    // both in 1/16 px.
+    constexpr uint8_t kGlints = 4;
+    const uint8_t kGlint[kGlints][3] CORE_PROGMEM = {{2, 8, 18}, {1, 10, 28}, {0, 4, 40}, {0, 50, 52}};
+
     enum Part : uint8_t { kDeep, kCrest, kFoam, kGlow, kSky, kParts };
     const uint8_t kWaters[3][kParts][3] CORE_PROGMEM = {
-        {{0, 7, 26}, {0, 84, 96}, {120, 190, 175}, {210, 72, 14}, {5, 5, 22}},   // Пацифика: dusk
-        {{0, 20, 30}, {0, 130, 92}, {150, 210, 160}, {200, 110, 20}, {4, 13, 30}}, // Тропики: turquoise, golden evening
+        {{0, 8, 24}, {28, 66, 52}, {140, 176, 140}, {210, 72, 14}, {5, 5, 22}},   // Пацифика: dusk
+        {{0, 20, 30}, {14, 116, 76}, {165, 205, 145}, {200, 110, 20}, {4, 13, 30}}, // Тропики: turquoise, golden evening
         {{0, 3, 18}, {10, 40, 96}, {110, 140, 190}, {90, 110, 150}, {2, 4, 20}},  // Ночь: the moon
     };
 
@@ -105,9 +111,6 @@ namespace
             }
 
             sky(f, w, dt);
-            const uint16_t g = glitter_.advance(dt, 310);
-            const CRGB glow = part(w, kGlow);
-
             for (uint8_t k = kRanks; k-- > 0;)
             {
                 const uint8_t light = CORE_READ_BYTE(&kRankLight[k]);
@@ -115,21 +118,6 @@ namespace
                 {
                     const core::Q8 t = top[k][x];
                     CRGB edge = blend(crest, foamC, caps[k][x]);
-                    if (k != 0)
-                    {
-                        // The glitter path under the light: the middle columns
-                        // of the far water, each shimmering on its own phase.
-                        const int32_t off = x * 2 - 15; // half columns from the front
-                        const int32_t near = 7 - (off < 0 ? -off : off);
-                        if (near > 0)
-                        {
-                            // From water to glitter through the dark: teal and
-                            // orange mixed half and half are grey.
-                            const int32_t m = (near * core::osc8(uint16_t(g + x * 23000 + k * 9000), 0, 255)) >> 2; // 0..446
-                            edge.nscale8(uint8_t(m > 200 ? 55 : 255 - m));
-                            if (m > 100) edge += CRGB(glow).nscale8(uint8_t(m > 355 ? 255 : m - 100));
-                        }
-                    }
                     edge.nscale8(light);
                     CRGB low = deep;
                     low.nscale8(light);
@@ -157,9 +145,53 @@ namespace
                     }
                 }
             }
+            glitter(f, part(w, kGlow), top, dt);
         }
 
     private:
+        // The path of the light on the water: short glints lying across it one
+        // above the other, wide near the viewer and narrow at the horizon.
+        // Each rides its rank's swell and lights up as the crest lifts it, so
+        // the path is broken and never a bar. Few, and rows apart as a rule:
+        // under the shade close ones run together into a pillar.
+        void glitter(core::Frame& f, CRGB glow, const core::Q8 (&top)[kRanks][MATRIX_WIDTH], uint16_t dt)
+        {
+            for (uint8_t i = 0; i < kGlints; ++i)
+            {
+                const uint8_t rank = CORE_READ_BYTE(&kGlint[i][0]);
+                const int32_t mean = CORE_READ_BYTE(&kRank[rank][0]) * 16;
+                const int32_t up = (top[rank][7] + top[rank][8]) / 2 - mean; // about -550..550
+                const uint16_t own = glint_[i].advance(dt, 97 + i * 23);
+                const core::Q8 y = mean + up - CORE_READ_BYTE(&kGlint[i][1]) * 16;
+                int32_t level = 150 + up / 5 + (int32_t(core::isin16(own)) >> 8);
+                level = level < 0 ? 0 : (level > 255 ? 255 : level);
+                const int32_t half = CORE_READ_BYTE(&kGlint[i][2]) * (128 + level / 2) / 16; // Q8, longer as it lights up
+                const core::Q8 cx = core::q8(7.5) + (core::isin16(uint16_t(own * 3 + i * 21000)) >> 7); // +-1 px
+                for (int32_t x = 3; x < 13; ++x)
+                {
+                    const int32_t d = core::q8(int(x)) - cx;
+                    int32_t reach = half + 128 - (d < 0 ? -d : d); // soft ends, a pixel long
+                    if (reach <= 0) continue;
+                    if (reach > 256) reach = 256;
+                    const int32_t m = level * reach >> 8;
+                    const int32_t row = core::q8Floor(y);
+                    const int32_t frac = y - core::q8(int(row));
+                    shine(f, x, row, glow, m * (256 - frac) >> 8);
+                    shine(f, x, row + 1, glow, m * frac >> 8);
+                }
+            }
+        }
+
+        // From water to glitter through the dark: teal and orange mixed half
+        // and half are grey.
+        static void shine(core::Frame& f, int32_t x, int32_t y, CRGB glow, int32_t m)
+        {
+            if (y < 0 || y >= f.height() || m <= 0) return;
+            CRGB& px = f.at(uint8_t(x), uint8_t(y));
+            px.nscale8(uint8_t(m >= 128 ? 0 : 255 - m * 2));
+            px += glow.nscale8(uint8_t(m));
+        }
+
         // The sky above the far water, warm around the low sun and dark away
         // from it, round to the back of the lamp.
         void sky(core::Frame& f, uint8_t w, uint16_t dt)
@@ -184,7 +216,7 @@ namespace
         }
 
         core::Phase long_[kRanks], short_[kRanks], heave_[kRanks];
-        core::Phase breath_, glitter_;
+        core::Phase breath_, glint_[kGlints];
         core::Drift swell_;
         uint32_t clock_ = 0;
         uint16_t mult_ = 256;
