@@ -480,15 +480,22 @@ namespace {
         for (const char* p = kPaletteOptions; *p != 0; ++p)
             if (*p == ';') ++names;
         TEST_ASSERT_EQUAL_UINT8(kPaletteCount, names);
-        // Linear palettes reach both ends: fire runs black to near-white.
-        const PaletteRef fire = palette(6);
-        TEST_ASSERT_FALSE(fire.cyclic);
-        TEST_ASSERT_TRUE(fire(0) == CRGB(CRGB::Black));
-        TEST_ASSERT_TRUE(fire(255).r > 200 && fire(255).g > 200);
-        // Ours: the ice gradient starts black and ends almost white.
-        const PaletteRef ice = palette(7);
-        TEST_ASSERT_TRUE(ice(0) == CRGB(CRGB::Black));
-        TEST_ASSERT_TRUE(ice(255).b > 200 && ice(255).r > 150);
+        // Rings of colours of much the same light: no hole and no flash from
+        // one index to the next. Light as the strip gives it, per mille.
+        for (uint8_t i = 0; i < kPaletteCount; ++i) {
+            const PaletteRef p = palette(i);
+            TEST_ASSERT_TRUE(p.cyclic);
+            uint32_t lo = 1000, hi = 0;
+            for (uint16_t k = 0; k < 256; ++k) {
+                const CRGB c = p(uint8_t(k));
+                const uint32_t light = (250u * c.r + 636u * c.g + 114u * c.b) / 255;
+                if (light < lo) lo = light;
+                if (light > hi) hi = light;
+            }
+            if (i == 1) continue; // «Вечеринка» is FastLED's, kept as it is
+            TEST_ASSERT_GREATER_THAN_UINT32(110, lo);
+            TEST_ASSERT_LESS_THAN_UINT32(5 * lo, hi);
+        }
         // Out of range falls back to the first.
         TEST_ASSERT_EQUAL_PTR(palette(0).entries, palette(200).entries);
         for (uint8_t i = 0; i < kPaletteCount; ++i) TEST_ASSERT_NOT_NULL(palette(i).entries);

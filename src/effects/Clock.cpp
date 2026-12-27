@@ -62,7 +62,7 @@ namespace
 
     struct Clock final : core::Effect
     {
-        PARAM(layout, "Вид", core::Select{FSTR("Кольцо;Крупные;Строка;Двоичные"), 1});
+        PARAM(layout, "Вид", core::Select{FSTR("Кольцо;Крупные;Строка"), 1});
         PARAM(transition, "Смена цифр", core::Select{FSTR("Плавно;Барабан;Морф"), 2});
         PARAM(fill, "Заливка", core::Select{FSTR("Цвет;Радуга;Переливы"), 0});
         PARAM(h12, "12 часов", core::Switch{false});
@@ -120,9 +120,6 @@ namespace
             case 2:
                 turnLine(dtMs);
                 drawLine(f, c);
-                break;
-            case 3:
-                drawBinary(f, c, dtMs);
                 break;
             default:
                 drawRing(f, c);
@@ -448,43 +445,6 @@ namespace
             return mode_ == 1 ? paint(x, y) : accent_;
         }
 
-        // Binary: six columns (tens and units of hours, minutes, seconds),
-        // four bits each from the bottom. All three pairs face the front:
-        // columns 3-4, 7-8 and 11-12, two dark columns between pairs. Within
-        // a pair the tens are dimmer than the units, so two lit bits side by
-        // side still read as two. Unlit bits stay faintly visible so the
-        // grid reads; bits ease on and off instead of blinking.
-        void drawBinary(const core::Frame& f, const core::Clock& c, uint16_t dtMs)
-        {
-            uint8_t hour = c.hour;
-            if (h12.on()) hour = uint8_t(hour % 12 == 0 ? 12 : hour % 12);
-            const uint8_t v[6] = {uint8_t(hour / 10), uint8_t(hour % 10), uint8_t(c.minute / 10),
-                                  uint8_t(c.minute % 10), uint8_t(c.second / 10), uint8_t(c.second % 10)};
-            const uint8_t step = uint8_t(dtMs > 127 ? 255 : dtMs * 2);   // ~130 ms on or off
-            for (uint8_t col = 0; col < 6; ++col)
-            {
-                const uint8_t x = uint8_t(3 + (col / 2) * 4 + col % 2);
-                for (uint8_t b = 0; b < 4; ++b)
-                {
-                    uint8_t& lv = bits_[col * 4 + b];
-                    const uint8_t want = c.valid ? ((v[col] >> b & 1) ? 255 : 0) : 0;
-                    if (want > lv) lv = qadd8(lv, step);
-                    else if (want < lv) lv = qsub8(lv, step);
-                    const uint8_t y0 = uint8_t(1 + b * 4);
-                    // Tens dimmer than units: they stand right next to them.
-                    const uint8_t peak = col % 2 == 0 ? 140 : 255;
-                    const uint8_t floor = c.valid ? 10 : scale8(level_, 40);
-                    const uint8_t bri = uint8_t(floor + scale8(lv, uint8_t(peak - floor)));
-                    for (uint8_t dy = 0; dy < 3; ++dy)
-                    {
-                        const uint8_t y = uint8_t(y0 + dy);
-                        const CRGB base = col >= 4 ? accent(x, y) : paint(x, y);
-                        core::plot(f, x, y, dim(base, bri), core::Blend::Over);
-                    }
-                }
-            }
-        }
-
         core::Phase breath_;
         uint32_t noise_ = 0;
         uint16_t hue_ = 0;
@@ -494,7 +454,6 @@ namespace
         uint16_t age_[4] = {};
         uint8_t from_[4] = {};
         uint8_t cur_[4] = {};
-        uint8_t bits_[24] = {};
         CRGB digits_;
         CRGB accent_;
         uint8_t level_ = 255;

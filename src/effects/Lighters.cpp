@@ -24,6 +24,7 @@
 #include "core/Curve.h"
 #include "core/Draw.h"
 #include "core/Osc.h"
+#include "core/Palettes.h"
 #include "core/Registry.h"
 
 namespace
@@ -112,7 +113,7 @@ namespace
                 // A runner only breathes; a wanderer flashes and goes down to
                 // an ember until the next time.
                 const uint8_t glow = running ? core::osc8(y.blink, 165, 255) : flash(y.blink);
-                const CRGB c = (rainbow ? CRGB(CHSV(y.hue, 235, 255)) : CRGB(CHSV(uint8_t(52 + (y.hue >> 3)), 220, 255))).nscale8(glow);
+                const CRGB c = (rainbow ? core::palette(0)(y.hue) : CRGB(CHSV(uint8_t(52 + (y.hue >> 3)), 220, 255))).nscale8(glow);
                 if (trace.on())
                     for (uint8_t j = kTrail; j-- > 0;)
                     {

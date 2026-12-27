@@ -12,6 +12,10 @@
 // wants to cross-fade palettes copies one into its own CRGBPalette16
 // (`CRGBPalette16 mine = p.colors();`, 48 bytes of arena).
 //
+// Every palette here is a ring of colours of about the same light: any index
+// can be a dot on its own, and neighbours differ in hue rather than jump
+// between dark and bright.
+//
 // The Select stores the index, in the database and in MQTT. Append new
 // palettes at the end only; reordering silently changes every saved choice.
 
@@ -34,8 +38,8 @@ namespace core
     {
         const TProgmemRGBPalette16* entries;
 
-        // A cyclic palette (rainbow) returns to its first colour; a linear one
-        // (fire: black to white) does not, and FastLED's blending would wrap
+        // A cyclic palette returns to its first colour; a linear one (black to
+        // white, say) does not, and FastLED's blending would wrap
         // index 255 back to black. Linear ones are sampled without wrap, so
         // index 0 is the first colour and 255 the last for both kinds.
         bool cyclic;

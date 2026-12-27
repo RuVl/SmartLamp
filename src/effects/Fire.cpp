@@ -25,7 +25,9 @@ namespace
 
     // Flame colours, cold to hot: 5 stops at fixed heat values. Each is a
     // metal salt or a fuel the colour comes from, which is how people know
-    // fire colours. Index 0 (Обычный) is rebuilt from the hue parameter.
+    // fire colours - softened: a pure hue running into white is a gas torch,
+    // so the salts stay below full light and warm up towards the core.
+    // Index 0 (Обычный) is rebuilt from the hue parameter.
     // The stops sit low, so most of the flame's body is past the red stop
     // and the yellow core reaches half way up. Tables indexed at run time go
     // to flash: a constexpr array would be copied into RAM.
@@ -34,11 +36,11 @@ namespace
     constexpr uint8_t kFlames = 7;
     const uint8_t kFlameRgb[kFlames][kStops][3] CORE_PROGMEM = {
         {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}},                         // Обычный
-        {{0, 0, 0}, {90, 0, 4}, {230, 0, 24}, {255, 50, 60}, {255, 180, 170}},           // Литий
-        {{0, 0, 0}, {0, 50, 20}, {0, 170, 70}, {40, 255, 150}, {190, 255, 230}},         // Медь
-        {{0, 0, 0}, {40, 0, 70}, {130, 20, 200}, {200, 110, 255}, {245, 210, 255}},      // Калий
-        {{0, 0, 0}, {0, 8, 80}, {0, 60, 230}, {60, 160, 255}, {200, 235, 255}},          // Спирт
-        {{0, 0, 0}, {60, 0, 60}, {170, 0, 150}, {230, 60, 230}, {255, 190, 255}},        // Рубидий
+        {{0, 0, 0}, {70, 0, 6}, {170, 6, 22}, {215, 44, 30}, {235, 110, 60}},            // Литий
+        {{0, 0, 0}, {0, 32, 22}, {4, 100, 66}, {44, 140, 70}, {150, 165, 70}},           // Медь
+        {{0, 0, 0}, {30, 2, 56}, {88, 20, 130}, {165, 52, 120}, {230, 110, 90}},         // Калий
+        {{0, 0, 0}, {2, 8, 60}, {10, 46, 150}, {56, 90, 160}, {220, 130, 70}},           // Спирт
+        {{0, 0, 0}, {48, 0, 36}, {130, 8, 74}, {190, 44, 84}, {225, 105, 105}},          // Рубидий
         {{0, 0, 0}, {60, 0, 0}, {170, 10, 0}, {240, 70, 0}, {255, 160, 40}},             // Магма
     };
 
