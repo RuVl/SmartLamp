@@ -43,7 +43,7 @@ namespace core
         Sky,        // Небо: snow, aurora, sunrise, the seasons
         Scenes,     // Сцены: places and stories to look into
         Blends,     // Переливы: colour flowing - noise, stained glass
-        Simulation, // Симуляции: life, sand, a snake that plays itself
+        Simulation, // Симуляции: life, sand
         Text,       // Текст и время: running text, clocks, timers
         System,     // Система: diagnostics, test patterns
     };
