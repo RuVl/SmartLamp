@@ -319,7 +319,7 @@ def cmd_tone(a) -> None:
     lamp.release()
     OUT.mkdir(parents=True, exist_ok=True)
     np.savez(OUT / a.output, specs=np.array([s[0] for s in specs]), values=np.array([s[1] for s in specs]),
-             sums=np.array(sums), led=np.array([x, y]))
+             sums=np.array(sums), led=np.array(a.led))
     for (name, v), s_ in zip(specs, sums):
         print(name, v, np.round(s_, 2))
     # Light = slope * (v - loss) through the low part of the ladder, and what

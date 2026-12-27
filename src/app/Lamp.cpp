@@ -126,7 +126,7 @@ namespace app
             countFrame(nowMs);
             return;
         }
-        overriding_ = false;
+        endOverride();
 
         // A stall (flash write, WiFi association) can hold the loop for
         // hundreds of ms. Handing that to an effect as one step makes physics
@@ -193,7 +193,18 @@ namespace app
 
     void Lamp::overrideBrightness(uint8_t percent)
     {
+        // 0 is the marker for "bytes as sent", so a frame at 0 % is a dark one.
+        if (percent == 0) frameOf().clear();
         overrideBrightness_ = percent == 0 ? 0 : core::gammaCorrect(percent);
+    }
+
+    void Lamp::endOverride()
+    {
+        if (!overriding_) return;
+        overriding_ = false;
+        // The override drew into the effect's own frame; an effect that builds
+        // on its previous one would carry the test pattern along for seconds.
+        frameOf().clear();
     }
 
     core::Frame Lamp::overrideFrame(uint32_t nowMs)

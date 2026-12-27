@@ -172,7 +172,7 @@ namespace app
         // it stopped. loop() context only: the frame is the render buffer.
         [[nodiscard]] core::Frame overrideFrame(uint32_t nowMs);
         void overrideBrightness(uint8_t percent);
-        void endOverride() { overriding_ = false; }
+        void endOverride();
         [[nodiscard]] bool overriding() const { return overriding_; }
 
     private:

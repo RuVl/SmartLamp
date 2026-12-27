@@ -173,6 +173,21 @@ namespace {
                 }
     }
 
+    // Greys too dark for the strip go dark; none of them may light red and blue
+    // without green (bytes (1,0,1), a purple glow at the end of white trails).
+    void test_dark_greys_never_turn_purple() {
+        for (int b = 1; b <= 40; ++b)
+            for (int v = 0; v < 256; ++v) {
+                const CRGB o = toStrip(CRGB(uint8_t(v), uint8_t(v), uint8_t(v)), uint8_t(b));
+                char msg[80];
+                snprintf(msg, sizeof msg, "grey %d b=%d out=(%d,%d,%d)", v, b, o.r, o.g, o.b);
+                TEST_ASSERT_TRUE_MESSAGE(o.g != 0 || (o.r == 0 && o.b == 0), msg);
+            }
+        TEST_ASSERT_TRUE(toStrip(CRGB(12, 12, 12), 1) == CRGB::Black);
+        // A saturated colour this dark still glows in its own hue.
+        TEST_ASSERT_TRUE(toStrip(CRGB(16, 0, 0), 1) == CRGB(1, 0, 0));
+    }
+
     // The driver's cache must never show a colour toStrip() would not: run
     // a mix of colours and brightnesses through one cache, out of order - a
     // key is light, not colour, so it holds across brightnesses.
@@ -198,6 +213,7 @@ int main() {
     RUN_TEST(test_bright_light_is_proportional);
     RUN_TEST(test_dim_warm_white_keeps_its_hue);
     RUN_TEST(test_dim_colours_keep_their_hue);
+    RUN_TEST(test_dark_greys_never_turn_purple);
     RUN_TEST(test_cache_gives_what_toStrip_gives);
     return UNITY_END();
 }

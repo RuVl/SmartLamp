@@ -80,6 +80,12 @@ namespace core
         // next to x3), higher lets warm white go pink.
         constexpr uint32_t kBrightnessWeight = 71;
 
+        // A colour so dark that every channel rounds to off is lit only by a match
+        // whose hue error is below this (0.5, in 1/256). Grey at a tenth of a
+        // step comes out of the scales as red and blue without green: the tail of
+        // a white trail would end in a purple glow instead of in the dark.
+        constexpr uint32_t kFaintHueLimit = 128;
+
         // A match this good (in the 1/256 the cost is counted in) ends the search.
         constexpr uint32_t kCloseEnough = 6;
 
@@ -100,6 +106,9 @@ namespace core
             const uint32_t logWant = log2x256(sumWant);
             CRGB best = CRGB::Black, tried = CRGB::Black;
             uint32_t bestCost = UINT32_MAX;
+            // Whether plain rounding shows nothing at all.
+            const bool faint = nearest(want[0], kResponse[0]) == 0 && nearest(want[1], kResponse[1]) == 0 &&
+                               nearest(want[2], kResponse[2]) == 0;
             for (const uint32_t k : kScales)
             {
                 CRGB bytes;
@@ -128,7 +137,9 @@ namespace core
                     off += a > b ? a - b : b - a;
                 }
                 const uint32_t whole = sumWant * sumGot;
-                const uint32_t cost = moved + (whole < (1u << 23) ? off * 256 / whole : off / (whole >> 8));
+                const uint32_t hueOff = whole < (1u << 23) ? off * 256 / whole : off / (whole >> 8);
+                if (faint && hueOff > kFaintHueLimit) continue;
+                const uint32_t cost = moved + hueOff;
                 if (cost < bestCost)
                 {
                     bestCost = cost;
