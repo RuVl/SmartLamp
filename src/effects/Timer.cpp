@@ -266,12 +266,16 @@ namespace
             const uint32_t s = (ms + 999) / 1000;
             const auto mm = uint8_t(s / 60 > 99 ? 99 : s / 60);
             const auto ss = uint8_t(s % 60);
-            const CRGB ink = blend(c, CRGB::White, 120).nscale8_video(level);
-            const CRGB dim = blend(c, CRGB::White, 60).nscale8_video(scale8(level, 150));
-            core::drawDigit(f, core::kDigits4x5, mm / 10, 3, 13, ink, core::Blend::Over);
-            core::drawDigit(f, core::kDigits4x5, mm % 10, 9, 13, ink, core::Blend::Over);
-            core::drawDigit(f, core::kDigits4x5, ss / 10, 3, 6, dim, core::Blend::Over);
-            core::drawDigit(f, core::kDigits4x5, ss % 10, 9, 6, dim, core::Blend::Over);
+            // Three columns wide, as in «Песочные цифры»: of a wider pair the
+            // outer strokes are round the side of the lamp. A warm white: the
+            // strip's own is lilac next to amber.
+            const CRGB white(255, 190, 110);
+            const CRGB ink = blend(c, white, 170).nscale8_video(level);
+            const CRGB dim = blend(c, white, 60).nscale8_video(scale8(level, 150));
+            core::drawDigit(f, core::kDigits3x5, mm / 10, 4, 13, ink, core::Blend::Over);
+            core::drawDigit(f, core::kDigits3x5, mm % 10, 9, 13, ink, core::Blend::Over);
+            core::drawDigit(f, core::kDigits3x5, ss / 10, 4, 6, dim, core::Blend::Over);
+            core::drawDigit(f, core::kDigits3x5, ss % 10, 9, 6, dim, core::Blend::Over);
         }
 
         uint32_t total_ = 0;
