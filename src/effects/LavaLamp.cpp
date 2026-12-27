@@ -54,7 +54,7 @@ namespace
     struct LavaLamp final : core::Effect
     {
         PARAM(wax, "Воск", core::Color{0xFF6000});
-        PARAM(liquid, "Жидкость", core::Color{0x300018});
+        PARAM(liquid, "Жидкость", core::Color{0x2C0014});
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(count, "Капли", 3, kMaxBlobs, 5);
         PARAM(size, "Размер", core::Range{12, 26, 15, 21});
@@ -233,7 +233,7 @@ namespace
         {
             // The liquid is lit from below by the coil.
             CRGB liq = liqC;
-            liq.nscale8_video(uint8_t(110 + (kH - 1 - y) * 9));
+            liq.nscale8_video(uint8_t(60 + (kH - 1 - y) * 11));
             if (field <= kEdgeLo) return liq;
 
             const uint8_t hot = uint8_t(warm / field);
@@ -242,8 +242,9 @@ namespace
             const uint32_t depth = field >= kCore ? 255 : ((field - kEdgeLo) * 255) / (kCore - kEdgeLo);
             CRGB w = waxC;
             w.nscale8_video(uint8_t(60 + (depth * 195 >> 8)));
-            // Hot wax glows towards yellow-white; cold wax keeps its colour.
-            w = blend(w, CRGB(255, 200, 120), uint8_t(hot / 3));
+            // Hot wax glows towards yellow; cold wax keeps its colour. Any
+            // whiter, and the puddle behind the shade is a pale peach.
+            w = blend(w, CRGB(255, 165, 45), uint8_t(hot / 3));
             if (field >= kEdgeHi) return w;
             const auto a = uint8_t(((field - kEdgeLo) * 255) / (kEdgeHi - kEdgeLo));
             return blend(liq, w, ease8InOutQuad(a));

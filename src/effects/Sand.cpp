@@ -26,10 +26,12 @@ namespace
     constexpr uint16_t kCells = uint16_t(kW) * kH;
 
     // Strata colours for "Пустыня" and "Мрамор". 16 entries in flash, like the
-    // shared catalogue: neighbouring entries differ, so strata stay apart.
+    // shared catalogue: neighbouring entries differ, so strata stay apart. No
+    // cream in the desert: on the strip it is white, and once the strata have
+    // mixed the sand looks like static.
     const TProgmemRGBPalette16 kDesert FL_PROGMEM = {
-        0xB03A10, 0xF8E0B0, 0xE09020, 0x5A2408, 0xF0C070, 0xC85020, 0xFFF0D0, 0x804018,
-        0xF0B030, 0x9A3010, 0xF4D8A0, 0xD87028, 0x6A3010, 0xFFE8B8, 0xC06020, 0xE8A848,
+        0xA03008, 0xF0A030, 0xD06810, 0x702004, 0xE88C20, 0xB84808, 0xFFB448, 0x883006,
+        0xE07818, 0x982C06, 0xF8A838, 0xC05808, 0x782404, 0xF09828, 0xA83C08, 0xD87C1C,
     };
     const TProgmemRGBPalette16 kMarble FL_PROGMEM = {
         0xF0F0F0, 0x404858, 0xD8DCE0, 0x102030, 0xFFFFFF, 0x708098, 0xE8E0D0, 0x081018,
@@ -175,8 +177,8 @@ namespace
             }
             else if (!dragee())
             {
-                // One turn a minute at the default speed, from ~1.5 to ~0.5 min.
-                const uint16_t a = spin_.advance(dtMs, int32_t(core::sliderMap(speed, 11, 30)));
+                // One turn in ~2 minutes at the default speed, from ~5.5 to ~1.
+                const uint16_t a = spin_.advance(dtMs, int32_t(core::sliderMap(speed, 3, 18)));
                 tx = int16_t(core::sinFull(uint16_t(a + 16384)) / 328);
                 ty = int16_t(core::sinFull(a) / 328);
             }
@@ -316,7 +318,7 @@ namespace
                     // Close the floor once most of the heap has run out.
                     if (count_ <= target() / 4) draining_ = false;
                 }
-                else if ((++tick_ & 1) == 0)
+                else if ((++tick_ & 7) == 0)
                 {
                     if (count_ >= target() || !drop(d, grain(nextColour()))) draining_ = true;
                 }
@@ -364,7 +366,7 @@ namespace
         [[nodiscard]] static CRGB shade(uint8_t c, uint8_t pal, CRGB own)
         {
             const uint8_t entry = c >> 4;
-            const uint8_t dim = uint8_t(255 - ((c & 15) * 5)); // 180..250
+            const uint8_t dim = uint8_t(255 - ((c & 15) * 3)); // 210..252
             CRGB k;
             switch (pal)
             {
@@ -387,15 +389,18 @@ namespace
         {
             const uint8_t pal = uint8_t(palette);
             const CRGB own = color.rgb();
-            // A grain that moves fades across in a frame or two instead of
-            // hopping: the sand flows rather than flickers.
-            const uint8_t k = uint8_t(dtMs >= 21 ? 255 : dtMs * 12);
+            // A grain that moves fades across in about the time of a step or
+            // two instead of hopping: the sand flows rather than flickers.
+            const uint8_t k = uint8_t(dtMs >= 51 ? 255 : dtMs * 5);
             for (uint8_t y = 0; y < kH; ++y)
                 for (uint8_t x = 0; x < kW; ++x)
                 {
                     const uint8_t c = cell(x, y);
-                    const CRGB target = c == 0 ? CRGB::Black : shade(c, pal, own);
-                    nblend(f.at(x, y), target, k);
+                    CRGB& px = f.at(x, y);
+                    // Scaled, not blended: a blend this slow stops a level or
+                    // two short of black.
+                    if (c == 0) px.nscale8(uint8_t(255 - k));
+                    else nblend(px, shade(c, pal, own), k);
                 }
         }
 

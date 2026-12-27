@@ -17,10 +17,11 @@ namespace
     // wake time is set) takes over again.
     constexpr uint32_t kHoldMs = 60000;
 
-    // Night to day, from the top of the sky; lower rows are further along.
+    // Night to day, from the top of the sky; lower rows are further along. The
+    // day is this yellow because the strip's own white is far colder than daylight.
     const TProgmemRGBPalette16 kSky FL_PROGMEM = {
         0x020824, 0x040B30, 0x0A0D3A, 0x160E44, 0x1B0C3C, 0x310F45, 0x551648, 0x7E1F48,
-        0xAB2D2E, 0xD53E18, 0xEF5D18, 0xFF7D21, 0xFF9D38, 0xFFBA5C, 0xFFD48A, 0xFFE8C0,
+        0xAB2D2E, 0xD53E18, 0xEF5D18, 0xFF7D21, 0xFF9D38, 0xFFB048, 0xFFBE5E, 0xFFCA70,
     };
 
     // Where the stars are: x in the high nibble, rows down from the top in
@@ -134,7 +135,7 @@ namespace
             const core::Q8 cy = core::q8(-3) + core::Q8((p8 * 13 * 256) >> 8);
             const core::Q8 r = core::q8(1.5) + core::Q8((p8 * 384) >> 8);
             const core::Q8 glow = core::q8(4) + core::Q8((p8 * 3 * 256) >> 8);
-            const CRGB sun = blend(CRGB(255, 70, 5), CRGB(255, 250, 230), uint8_t(p8));
+            const CRGB sun = blend(CRGB(255, 60, 4), CRGB(255, 206, 104), uint8_t(p8));
             const auto skyBase = uint8_t((p8 * 215) >> 8);
             // The sky stays at most 70 % until the last stretch, so the disc
             // reads as the brightest thing in it; then the day catches up.

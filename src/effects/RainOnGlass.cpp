@@ -1,59 +1,67 @@
-// Rain on glass: a rainy window at night. City lights blur into bokeh
-// behind the fogged pane; fine droplets collect, and now and then a heavy one
-// slides down in stick-slip jerks, swallowing the drops in its way and
-// leaving a clear trail through which the lights look sharp and bright.
+// Rain on glass: a window at night. City lights blur into bokeh low down in
+// the dark; drops settle on the pane, and now and then one gathers, lets go
+// and runs down in fits and starts, taking the drops in its way and leaving a
+// wet streak through which the lights look brighter until it dries.
 //
 // The pane is the lamp's whole glass tube: the city drifts round it, and
-// drops coalesce and wander across the joint like anywhere else.
+// drops wander across the joint like anywhere else.
 //
 // Idea: the "Капли на стекле" effect of the FireLamp/SottNick firmwares.
 // Own implementation.
 #include <FastLED.h>
 #include "core/Curve.h"
+#include "core/Cylinder.h"
+#include "core/Fixed.h"
 #include "core/Flash.h"
+#include "core/Osc.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
     constexpr uint8_t kW = MATRIX_WIDTH;
     constexpr uint8_t kH = MATRIX_HEIGHT;
-    constexpr uint16_t kCells = uint16_t(kW) * kH;
-    // The lights wrap round the lamp with masks: 16 columns are 65536 in Q12
-    // and 256 in Q4.
-    static_assert(kW == 16, "light wrapping masks assume 16 columns");
-    constexpr uint8_t kSliders = 4;
-    constexpr uint8_t kLights = 8;
-    constexpr uint8_t kHeavy = 90;   // a drop this heavy starts to run
-    constexpr uint8_t kVisible = 20; // below this a drop is just mist
+    constexpr uint8_t kRunners = 6;
+    constexpr uint8_t kDrops = 18;
+    constexpr uint8_t kLights = 6;
 
     // Bokeh profile by squared distance over squared radius, 16 steps over
     // 0..2: a bright, nearly flat disc with a soft rim - an out-of-focus
     // light, not a gaussian smudge.
-    const uint8_t kBokeh[16] CORE_PROGMEM = {255, 252, 245, 232, 212, 185, 150, 115,
-                                              85, 60, 40, 26, 16, 9, 4, 0};
+    const uint8_t kBokeh[17] CORE_PROGMEM = {255, 252, 245, 232, 212, 185, 150, 115, 85, 60, 40, 26, 16, 9, 4, 1, 0};
 
-    // Hue ranges of the lights per «Город» choice: base, spread, saturation.
-    const uint8_t kCity[3][3] CORE_PROGMEM = {
-        {10, 35, 210},  // Тёплый: sodium lamps, amber windows
-        {190, 60, 230}, // Неон: violet and pink signs; a third are cyan, see spawnLight
-        {140, 40, 200}, // Синий: blue night
+    // Hue ranges of the lights per «Город» choice: base, spread, saturation,
+    // and the hue of the one light that is not like the others.
+    const uint8_t kCity[3][4] CORE_PROGMEM = {
+        {22, 20, 235, 125},  // Тёплый: sodium lamps, amber windows, one teal sign
+        {190, 50, 225, 125}, // Неон: violet and pink signs, one cyan
+        {142, 30, 200, 26},  // Синий: blue night, one warm window
     };
 
     struct Light
     {
-        int32_t x;    // Q12, so a crawl of a tenth of a pixel a second still moves
-        int16_t y;    // Q8
-        int8_t vx;    // 1/16 px/s
-        uint8_t hue, sat, r; // r in Q4 px
+        int32_t x;     // Q16 px, so a crawl of a tenth of a pixel a second still moves
+        int16_t y;     // Q8
+        int8_t vx;     // 1/64 px/s
+        uint8_t hue, sat;
+        uint8_t r;     // Q4 px
+        uint16_t phase; // of its shimmer
     };
 
-    struct Slider
+    struct Runner
     {
-        int16_t x, y;   // Q8; y < 0 = free
-        uint8_t mass;
-        int8_t dir;     // current sideways lean
-        uint16_t wait;  // ms until the next slide (stuck) or left to slide
-        bool sliding;
+        int16_t x, y;  // Q8
+        int16_t v, want; // Q8 px/s down: now, and what it is easing to
+        int16_t lean;  // Q8 px/s sideways while it runs
+        uint16_t wait; // ms until it changes its mind
+        uint8_t size;  // grows from 0 where it gathers; 0 = free
+    };
+
+    struct Drop
+    {
+        uint8_t x, y;
+        uint8_t level; // 0 = free
+        bool drying;
     };
 
     struct RainOnGlass final : core::Effect
@@ -64,26 +72,15 @@ namespace
 
         void begin(core::Frame& f) override
         {
-            for (auto& m : mass_) m = 0;
-            for (auto& c : clear_) c = 0;
-            for (auto& s : sliders_) s.y = -1;
+            f.clear();
             paletteSeen_ = uint8_t(palette);
             for (uint8_t k = 0; k < kLights; ++k) spawnLight(lights_[k], k);
-            // Start with a pane that has been in the rain a while.
-            for (uint16_t i = 0; i < 140; ++i) mist();
-            (void)f;
-        }
-
-        // A big drop hits the top of the pane and runs. The «Капля» button
-        // will call this.
-        void drop()
-        {
-            for (auto& s : sliders_)
-                if (s.y < 0)
-                {
-                    start(s, int16_t(random8(kW) * 256), int16_t(15 * 256), 220);
-                    return;
-                }
+            // A pane that has been in the rain a while.
+            for (uint8_t i = 0; i < kDrops / 2; ++i)
+            {
+                settle();
+                drops_[i].level = random8(80, 200);
+            }
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
@@ -93,295 +90,259 @@ namespace
                 paletteSeen_ = uint8_t(palette);
                 for (uint8_t k = 0; k < kLights; ++k) spawnLight(lights_[k], k);
             }
-            // Mist: fine droplets landing, 1 a second at 1 (a few drops on a
-            // dry pane), 150 at 100 (a downpour that keeps the glass covered).
-            mistAcc_ += uint32_t(core::sliderMapF(rain, 1.0f, 150.0f) * 256.0f) * dtMs;
-            while (mistAcc_ >= 256000)
+            if (int16_t(rain) != rainSeen_)
             {
-                mistAcc_ -= 256000;
-                mist();
+                rainSeen_ = rain;
+                runnerMs_ = core::sliderMap(rainSeen_, 15000, 900);
+                dropMs_ = core::sliderMap(rainSeen_, 4000, 150);
+                if (untilRunner_ > runnerMs_) untilRunner_ = runnerMs_;
+                if (untilDrop_ > dropMs_) untilDrop_ = dropMs_;
             }
-            // Now and then a big drop from above runs down the pane - more
-            // often in heavier rain.
-            if (untilRunner_ > dtMs) untilRunner_ = uint16_t(untilRunner_ - dtMs);
-            else
-            {
-                drop();
-                // 20 s apart at 1, under a second at 100; at most 30 s, so
-                // the uint16 holds it.
-                untilRunner_ = uint16_t(core::sliderMapF(rain, 20000.0f, 800.0f) * (0.5f + float(random8()) / 255.0f));
-            }
-            age(dtMs);
-            for (auto& s : sliders_) slide(s, dtMs);
-            for (auto& l : lights_) drift(l, dtMs);
-            // Each light's colour and reciprocal radius once a frame, not
-            // once per pixel it touches: a CHSV conversion and a division
-            // per hit would double the frame time with lights this big.
-            const auto level = uint8_t(115 + ((int(lights) - 1) * 140) / 99); // 0.45..1
-            Lit lit[kLights];
-            for (uint8_t k = 0; k < kLights; ++k)
-            {
-                const Light& l = lights_[k];
-                lit[k].x4 = l.x >> 8;
-                lit[k].y4 = l.y >> 4;
-                lit[k].rr2 = 2 * int32_t(l.r) * l.r;
-                lit[k].inv = (int32_t(8) << 16) / (int32_t(l.r) * l.r);
-                lit[k].col = CHSV(l.hue, l.sat, level);
-            }
-            draw(f, lit);
+            if (due(untilDrop_, dropMs_, dtMs)) settle();
+            if (due(untilRunner_, runnerMs_, dtMs)) gather();
+
+            dry(dtMs);
+            for (Runner& r : runners_) run(r, dtMs);
+            for (Drop& d : drops_) age(d, dtMs);
+            city(f, dtMs);
+            glass(f);
         }
 
     private:
-        struct Lit
+        // Counts down and re-arms at 0.5..1.5 of the mean: rain does not tick.
+        static bool due(uint16_t& left, uint16_t mean, uint16_t dtMs)
         {
-            int32_t x4, y4, rr2, inv;
-            CRGB col;
-        };
+            if (left > dtMs)
+            {
+                left = uint16_t(left - dtMs);
+                return false;
+            }
+            left = uint16_t((uint32_t(mean) * (128 + random8())) >> 8);
+            return true;
+        }
 
         // ---- the glass --------------------------------------------------
 
-        bool cleared(uint16_t i) const { return (clear_[i >> 3] >> (i & 7)) & 1; }
-        void setCleared(uint16_t i, bool on)
+        // A small drop lands and stays; it swells up rather than pops up.
+        void settle()
         {
-            if (on) clear_[i >> 3] = uint8_t(clear_[i >> 3] | (1 << (i & 7)));
-            else clear_[i >> 3] = uint8_t(clear_[i >> 3] & ~(1 << (i & 7)));
-        }
-
-        void mist()
-        {
-            uint16_t i = random16(kCells);
-            // Drops coalesce: a droplet landing next to a big one joins it,
-            // so big drops grow among a scatter of small ones.
-            const uint8_t x = uint8_t(i % kW);
-            uint16_t best = i;
-            // Sideways neighbours wrap round the lamp.
-            const auto left = uint16_t(x > 0 ? i - 1 : i + kW - 1);
-            const auto right = uint16_t(x + 1 < kW ? i + 1 : i + 1 - kW);
-            if (mass_[left] > mass_[best]) best = left;
-            if (mass_[right] > mass_[best]) best = right;
-            if (i >= kW && mass_[i - kW] > mass_[best]) best = uint16_t(i - kW);
-            if (i + kW < kCells && mass_[i + kW] > mass_[best]) best = uint16_t(i + kW);
-            if (mass_[best] >= 40) i = best;
-            mass_[i] = qadd8(mass_[i], random8(12, 45));
-            // A drop grown heavy enough starts to run, if a runner is free.
-            if (mass_[i] > kHeavy)
-                for (auto& s : sliders_)
-                    if (s.y < 0)
-                    {
-                        start(s, int16_t((i % kW) * 256), int16_t((i / kW) * 256), mass_[i]);
-                        mass_[i] = 0;
-                        break;
-                    }
-        }
-
-        // Tiny drops slowly evaporate, and cleared glass fogs up again.
-        void age(uint16_t dtMs)
-        {
-            ageAcc_ += dtMs;
-            while (ageAcc_ >= 100)
-            {
-                ageAcc_ -= 100;
-                for (uint8_t k = 0; k < 6; ++k)
+            for (Drop& d : drops_)
+                if (d.level == 0)
                 {
-                    const uint16_t i = random16(kCells);
-                    if (mass_[i] > 0 && (mass_[i] < kVisible || k == 0)) --mass_[i];
-                    if (cleared(i) && random8() < 90) setCleared(i, false);
+                    d = {random8(kW), random8(kH), 1, false};
+                    return;
+                }
+        }
+
+        // A drop begins to gather in the upper half; it runs when it is big.
+        void gather()
+        {
+            for (Runner& r : runners_)
+                if (r.size == 0)
+                {
+                    r = {int16_t(random16(kW * 256)), int16_t(random16(9 * 256, 16 * 256)), 0, 0, 0, 0, 1};
+                    return;
+                }
+        }
+
+        static void age(Drop& d, uint16_t dtMs)
+        {
+            if (d.level == 0) return;
+            // Up in 0.8 s, away in ~20 s, or in half a second when a runner
+            // has swallowed it: a chance of one step a frame does for the
+            // fraction.
+            const uint32_t rate = d.drying ? (d.level > 210 ? 6 : 11) : 260; // a second
+            const uint32_t k = rate * dtMs + random16(1000);
+            const uint32_t step = k / 1000;
+            if (d.drying) d.level = d.level > step ? uint8_t(d.level - step) : 0;
+            else if (d.level + step >= 220)
+            {
+                d.level = 220;
+                d.drying = true;
+            }
+            else d.level = uint8_t(d.level + step);
+        }
+
+        void run(Runner& r, uint16_t dtMs)
+        {
+            if (r.size == 0) return;
+            if (dtMs > 100) dtMs = 100; // a hitch is a pause, not a leap
+            if (r.size < 255)
+            {
+                // Gathering, 1.2 s.
+                r.size = qadd8(r.size, uint8_t(1 + dtMs / 5));
+                if (r.size == 255) r.wait = 0;
+            }
+            else
+            {
+                if (r.wait <= dtMs)
+                {
+                    // Creeps, slips, creeps: water on glass.
+                    const bool slip = r.want < 300;
+                    r.want = int16_t(slip ? random16(700, 1500) : random16(40, 220));
+                    r.wait = uint16_t(slip ? random16(400, 1300) : random16(500, 1800));
+                    r.lean = int16_t(int16_t(random16(420)) - 210);
+                }
+                else r.wait = uint16_t(r.wait - dtMs);
+                r.v = int16_t(r.v + (int32_t(r.want) - r.v) * dtMs / 220);
+                r.y = int16_t(r.y - int32_t(r.v) * dtMs / 1000);
+                r.x = int16_t(core::wrapQ8(r.x + int32_t(r.lean) * r.v / 1500 * dtMs / 1000));
+                if (r.y < -256)
+                {
+                    r.size = 0;
+                    return;
+                }
+                for (Drop& d : drops_)
+                    if (d.level != 0 && core::dxWrap(int32_t(d.x) - core::q8Round(r.x)) == 0 && d.y >= core::q8Round(r.y))
+                    {
+                        // Swallowed by the streak passing over it.
+                        d.level = d.level > dtMs / 2 ? uint8_t(d.level - dtMs / 2) : 0;
+                        d.drying = true;
+                    }
+            }
+            // The head: a drop about a pixel and a half across, wet glass
+            // where it has been.
+            const int32_t x0 = core::q8Floor(r.x), y0 = core::q8Floor(r.y);
+            for (int32_t y = y0 - 1; y <= y0 + 2; ++y)
+            {
+                if (y < 0 || y >= kH) continue;
+                for (int32_t x = x0 - 1; x <= x0 + 2; ++x)
+                {
+                    const uint32_t d = core::hypot32(core::q8(int(x)) - r.x, core::q8(int(y)) - r.y);
+                    if (d >= 330) continue;
+                    const auto a = scale8(uint8_t(d < 75 ? 255 : 330 - d), r.size);
+                    uint8_t& w = wet_[y * kW + core::wrapX(x)];
+                    if (a > w) w = a;
                 }
             }
         }
 
-        void start(Slider& s, int16_t x, int16_t y, uint8_t mass) const
+        // A streak dries in five seconds or so, the thick of it first.
+        void dry(uint16_t dtMs)
         {
-            s.x = x;
-            s.y = y;
-            s.mass = mass;
-            s.dir = 0;
-            s.sliding = false;
-            s.wait = uint16_t(random16(50, 400));
-        }
-
-        // Stick-slip: a running drop holds still for a moment, then lurches
-        // down a few pixels, picking up whatever it meets.
-        void slide(Slider& s, uint16_t dtMs)
-        {
-            if (s.y < 0) return;
-            if (s.wait > dtMs)
+            dryAcc_ += uint32_t(dtMs) * 60;
+            const uint32_t step = dryAcc_ / 1000;
+            dryAcc_ %= 1000;
+            if (step == 0) return;
+            for (uint8_t& w : wet_)
             {
-                s.wait = uint16_t(s.wait - dtMs);
-                if (s.sliding)
-                {
-                    const int16_t before = int16_t(s.y >> 8);
-                    s.y = int16_t(s.y - (dtMs * 8 * 256) / 1000); // 8 px/s
-                    if (s.y < 0)
-                    {
-                        s.y = -1;
-                        return;
-                    }
-                    if ((s.y >> 8) != before) enterRow(s);
-                }
-                return;
-            }
-            s.sliding = !s.sliding;
-            if (s.sliding) s.wait = uint16_t((random8(1, 7) * 1000) / 8); // 1..6 px at 8 px/s
-            else s.wait = uint16_t(random16(50, 400) * 2 / (1 + (s.mass >> 6)));   // heavier sticks less
-        }
-
-        void enterRow(Slider& s)
-        {
-            // Wander sideways now and then, keeping the lean for a while.
-            if (random8() < 40) s.dir = int8_t(random8(3)) - 1;
-            if (s.dir != 0 && random8() < 70)
-            {
-                const int nx = ((s.x >> 8) + s.dir + kW) % kW;
-                s.x = int16_t(nx * 256);
-            }
-            const uint16_t i = uint16_t((s.y >> 8) * kW + (s.x >> 8));
-            s.mass = qadd8(s.mass, mass_[i] / 2);
-            mass_[i] = 0;
-            setCleared(i, true);
-            // It leaves tiny drops in its trail and loses weight doing so;
-            // too light, and it stops and stays as an ordinary drop.
-            const uint16_t above = uint16_t(i + kW);
-            if (above < kCells && random8() < 70)
-            {
-                mass_[above] = uint8_t(random8(kVisible, kVisible + 25));
-                s.mass = qsub8(s.mass, 10);
-            }
-            s.mass = qsub8(s.mass, 3);
-            if (s.mass < 50)
-            {
-                mass_[i] = qadd8(s.mass, 40);
-                s.y = -1;
+                const uint32_t s = w > 150 ? step * 4 : step; // the head's own glint goes with the head
+                w = w > s ? uint8_t(w - s) : 0;
             }
         }
 
         // ---- the city behind it -----------------------------------------
 
-        // Light k lives in its own eighth of the circumference,
-        // so the lights spread round the lamp instead of piling into one
-        // slab; they drift out of it later, but slowly.
-        void spawnLight(Light& l, uint8_t k8) const
+        // Light k lives in its own sixth of the circumference, so the lights
+        // spread round the lamp instead of piling into one slab, and low
+        // down: a street, with dark sky over it for the rain to show on.
+        void spawnLight(Light& l, uint8_t k) const
         {
-            const uint8_t k = paletteSeen_ < 3 ? paletteSeen_ : 0;
-            const uint8_t base = CORE_READ_BYTE(&kCity[k][0]);
-            const uint8_t spread = CORE_READ_BYTE(&kCity[k][1]);
-            l.hue = uint8_t(base + random8(spread));
-            if (k == 1 && random8() < 90) l.hue = uint8_t(random8(115, 140)); // neon also comes in cyan
-            l.sat = uint8_t(CORE_READ_BYTE(&kCity[k][2]) - random8(60));
-            // 1.1..2 px (the soft rim reaches 1.4x that): discs, not dots,
-            // yet eight of them still leave dark pane between.
-            l.r = uint8_t(random8(18, 33));
-            l.vx = int8_t(random8() < 128 ? -int(random8(1, 6)) : random8(1, 6));
-            l.x = int32_t(k8) * (65536 / kLights) + random16(65536 / kLights); // Q12 round the lamp
-            // Alternate halves of the height, so neighbours round the lamp
-            // do not line up either.
-            l.y = int16_t((k8 & 1) ? random16(8 * 256, 14 * 256) : random16(1 * 256, 8 * 256));
+            const uint8_t p = paletteSeen_ < 3 ? paletteSeen_ : 0;
+            const bool odd = k == 2;
+            l.hue = odd ? CORE_READ_BYTE(&kCity[p][3])
+                        : uint8_t(CORE_READ_BYTE(&kCity[p][0]) + random8(CORE_READ_BYTE(&kCity[p][1])));
+            l.sat = uint8_t(CORE_READ_BYTE(&kCity[p][2]) - random8(40));
+            l.r = uint8_t(random8(20, 32)); // 1.3..2 px, the soft rim reaches 1.4x that
+            // The whole street drifts one way, the lights barely apart.
+            l.vx = int8_t(random8(3, 9));
+            l.x = int32_t((uint32_t(k) * 65536 + random16()) / kLights) * kW;
+            l.y = int16_t((k & 1) ? random16(5 * 256, 9 * 256) : random16(1 * 256, 5 * 256));
+            l.phase = random16();
         }
 
-        void drift(Light& l, uint16_t dtMs) const
+        void city(core::Frame& f, uint16_t dtMs)
         {
-            // vx/16 px/s in Q12; the city drifts round the lamp, 16 columns
-            // being exactly 65536 in Q12.
-            l.x = (l.x + (int32_t(l.vx) * dtMs * 256) / 1000) & 0xFFFF;
-        }
-
-        // Light from the out-of-focus city at a point, Q4 coordinates.
-        [[nodiscard]] static CRGB bokeh(const Lit* lit, int32_t x4, int32_t y4)
-        {
-            uint16_t r = 0, g = 0, b = 0;
+            for (uint8_t y = 0; y < kH; ++y)
+            {
+                // Night, a touch lighter where the street is.
+                const CRGB night(uint8_t(2 + (kH - y) / 4), uint8_t(3 + (kH - y) / 6), uint8_t(8 + (kH - y) / 4));
+                for (uint8_t x = 0; x < kW; ++x) f.at(x, y) = night;
+            }
+            const auto level = uint8_t(60 + ((int(lights) - 1) * 195) / 99);
             for (uint8_t k = 0; k < kLights; ++k)
             {
-                const Lit& l = lit[k];
-                // Round the lamp the short way: 16 columns are 256 in Q4.
-                const int32_t dx = ((x4 - l.x4 + 128) & 255) - 128, dy = y4 - l.y4;
-                const int32_t d2 = dx * dx + dy * dy;
-                if (d2 >= l.rr2) continue;
-                const uint8_t a = CORE_READ_BYTE(&kBokeh[(d2 * l.inv) >> 16]);
-                CRGB c = l.col;
-                c.nscale8_video(a);
-                r = uint16_t(r + c.r);
-                g = uint16_t(g + c.g);
-                b = uint16_t(b + c.b);
+                Light& l = lights_[k];
+                l.x += int32_t(l.vx) * dtMs * 1024 / 1000;
+                if (l.x >= int32_t(kW) << 16) l.x -= int32_t(kW) << 16;
+                l.phase = uint16_t(l.phase + uint32_t(dtMs) * (5 + k)); // 6..13 s
+                const uint8_t v = scale8(level, core::osc8(l.phase, 150, 255));
+                paint(f, l.x >> 8, l.y, l.r, CHSV(l.hue, l.sat, v));
             }
-            return CRGB(uint8_t(r > 255 ? 255 : r), uint8_t(g > 255 ? 255 : g), uint8_t(b > 255 ? 255 : b));
+            // Once a minute or so a car goes by, down on the street.
+            if (carMs_ > dtMs) carMs_ = uint16_t(carMs_ - dtMs);
+            else
+            {
+                carMs_ = uint16_t(30000 + random16(35000));
+                car_ = 1;
+            }
+            if (car_ != 0)
+            {
+                // Round the lamp from its back in 7 s, swelling and fading.
+                const uint32_t at = car_ + uint32_t(dtMs) * 65536 / 7000;
+                car_ = at > 65535 ? 0 : uint16_t(at);
+                const auto v = scale8(core::wave8(uint16_t(car_ - 16384)), level);
+                if (car_ != 0 && v != 0) paint(f, core::wrapQ8(int32_t(car_ / 16) - 128), core::q8(1.2), 24, CRGB(255, 190, 90).nscale8(v));
+            }
         }
 
-        void draw(core::Frame& f, const Lit* lit) const
+        // One out-of-focus light, added to what is there.
+        static void paint(core::Frame& f, core::Q8 cx, core::Q8 cy, uint8_t r, CRGB col)
+        {
+            const int32_t reach = 2 * int32_t(r) * r;             // Q8: squared radius of the rim
+            const int32_t inv = (int32_t(8) << 16) / (int32_t(r) * r);
+            const int32_t x0 = core::q8Round(cx), y0 = core::q8Round(cy);
+            for (int32_t y = y0 - 3; y <= y0 + 3; ++y)
+            {
+                if (y < 0 || y >= kH) continue;
+                const int32_t dy = (core::q8(int(y)) - cy) >> 4;
+                for (int32_t x = x0 - 3; x <= x0 + 3; ++x)
+                {
+                    const int32_t dx = (core::q8(int(x)) - cx) >> 4;
+                    const int32_t d2 = dx * dx + dy * dy;
+                    if (d2 >= reach) continue;
+                    // Between two steps of the table: a slow light would
+                    // otherwise pass them one by one, as ticks.
+                    const uint32_t q = uint32_t(d2 * inv) >> 8;
+                    const uint8_t* p = &kBokeh[q >> 8];
+                    const uint8_t a = lerp8by8(CORE_READ_BYTE(p), CORE_READ_BYTE(p + 1), uint8_t(q));
+                    f.at(uint8_t(core::wrapX(x)), uint8_t(y)) += CRGB(col).nscale8(a);
+                }
+            }
+        }
+
+        // Water is a lens: over a light it gathers it, over the dark it is a
+        // cool glint.
+        static void wetten(CRGB& px, uint8_t w)
+        {
+            px += CRGB(px).nscale8(w);
+            px += CRGB(70, 95, 120).nscale8(scale8(w, w));
+        }
+
+        void glass(core::Frame& f) const
         {
             for (uint8_t y = 0; y < kH; ++y)
                 for (uint8_t x = 0; x < kW; ++x)
                 {
-                    const uint16_t i = uint16_t(y * kW + x);
-                    const CRGB behind = bokeh(lit, x * 16, y * 16);
-                    CRGB c = behind;
-                    if (cleared(i))
-                    {
-                        // Through a clear trail the lights are sharp and at
-                        // full strength, three times what the fog lets
-                        // through; where there is no light the trail is a
-                        // dark, cool streak. Either way the path reads
-                        // against the milky fog.
-                        c.r = qadd8(c.r, c.r);
-                        c.g = qadd8(c.g, c.g);
-                        c.b = qadd8(c.b, c.b);
-                        c += CRGB(4, 6, 10);
-                    }
-                    else
-                    {
-                        // Fogged glass: the lights dimmed and milky.
-                        c.nscale8_video(140);
-                        c += CRGB(14, 14, 18);
-                    }
-                    const uint8_t m = mass_[i];
-                    if (m >= kVisible) c = droplet(lit, c, x, y, m);
-                    f.at(x, y) = c;
+                    const uint8_t w = wet_[y * kW + x];
+                    if (w != 0) wetten(f.at(x, y), w);
                 }
-            // Running drops: a 1x2 lens - the head, and half of it above -
-            // with a glint, shared between the two rows the head straddles so
-            // a sliding drop glides rather than hops.
-            for (const auto& s : sliders_)
-            {
-                if (s.y < 0) continue;
-                const auto x = uint8_t(s.x >> 8), y = uint8_t(s.y >> 8);
-                const auto frac = uint8_t(s.y & 0xFF);
-                const uint8_t m = s.mass < 200 ? uint8_t(s.mass + 55) : 255;
-                for (uint8_t row = 0; row < 3; ++row)
-                {
-                    // Coverage of rows y, y+1, y+2 by a head at y + frac and
-                    // a half-bright tail one pixel above it.
-                    const uint16_t head = row == 0 ? 255 - frac : (row == 1 ? frac : 0);
-                    const uint16_t tail = row == 1 ? (255 - frac) / 2 : (row == 2 ? frac / 2 : 0);
-                    const auto a = uint8_t(head + tail > 255 ? 255 : head + tail);
-                    const auto ry = uint8_t(y + row);
-                    if (a == 0 || ry >= kH) continue;
-                    CRGB& px = f.at(x, ry);
-                    CRGB lens = droplet(lit, px, x, ry, m);
-                    lens += CRGB(70, 70, 80);
-                    px = blend(px, lens, a);
-                }
-            }
+            for (const Drop& d : drops_)
+                if (d.level != 0) wetten(f.at(d.x, d.y), scale8(d.level, 150));
         }
 
-        // A drop is a tiny lens: it shows the lights from a little way off,
-        // gathered and brighter, with a glint when it is big.
-        [[nodiscard]] static CRGB droplet(const Lit* lit, CRGB under, uint8_t x, uint8_t y, uint8_t m)
-        {
-            CRGB lens = bokeh(lit, x * 16, y * 16 + 20);
-            lens.r = qadd8(lens.r, lens.r);
-            lens.g = qadd8(lens.g, lens.g);
-            lens.b = qadd8(lens.b, lens.b);
-            lens += CRGB(22, 22, 26);
-            if (m > 120) lens += CRGB(m >> 2, m >> 2, m >> 2);
-            return blend(under, lens, uint8_t(m > 100 ? 255 : 140 + (m - kVisible) * 115 / (100 - kVisible)));
-        }
-
-        uint8_t mass_[kCells] = {};
-        uint8_t clear_[kCells / 8] = {};
-        Slider sliders_[kSliders] = {};
+        uint8_t wet_[uint16_t(kW) * kH] = {};
+        Runner runners_[kRunners] = {};
+        Drop drops_[kDrops] = {};
         Light lights_[kLights] = {};
-        uint32_t mistAcc_ = 0;
-        uint16_t ageAcc_ = 0;
-        uint16_t untilRunner_ = 1500;
+        uint32_t dryAcc_ = 0;
+        uint16_t untilRunner_ = 800;
+        uint16_t untilDrop_ = 500;
+        uint16_t runnerMs_ = 4000;
+        uint16_t dropMs_ = 1000;
+        uint16_t carMs_ = 20000;
+        uint16_t car_ = 0; // how far round the lamp the car is, 0 = none
+        int16_t rainSeen_ = -1;
         uint8_t paletteSeen_ = 0;
     };
 }
