@@ -590,6 +590,14 @@ def run_suffix(args):
         parts.append(f"seed{args.seed}")
     if args.fps != 60:
         parts.append(f"{args.fps:g}fps")
+    if args.roll:
+        parts.append(f"roll{args.roll}")
+    if args.warmup:
+        parts.append(f"warm{args.warmup:g}")
+    if args.seconds != 6:
+        parts.append(f"{args.seconds:g}s")
+    if args.display != "srgb":
+        parts.append(args.display)
     return parts
 
 
@@ -730,7 +738,7 @@ def cmd_sweep(args, effects):
     report = {}
     for key in keys:
         p = by_key[key]
-        values = [parse_value(p, v) for v in args.values.split(",")] if args.values else sweep_values(p)
+        values = [parse_value(p, v) for v in args.values.split(";" if p["kind"] == "joystick" else ",")] if args.values else sweep_values(p)
         with tempfile.TemporaryDirectory() as tmp:
             with ThreadPoolExecutor() as pool:
                 runs = list(pool.map(lambda iv: render(args, effect["name"], {**fixed, key: iv[1]}, tmp, f"v{iv[0]}"),
@@ -1072,7 +1080,7 @@ def main():
     w.add_argument("effect")
     w.add_argument("params", nargs="*", help="param keys; default: every param in turn")
     w.add_argument("--set", action="append", metavar="KEY=VALUE", help="fixed value for the other params")
-    w.add_argument("--values", help="comma-separated values instead of min,25%%,def,75%%,max")
+    w.add_argument("--values", help="comma-separated values instead of min,25%%,def,75%%,max; joystick positions by semicolon: '30,-50;0,0'")
     w.add_argument("--sweep-frames", dest="sweep_frames", type=int, default=5)
     w.add_argument("--sweep-burst", dest="sweep_burst", type=int, default=3)
     w.add_argument("--pitch", dest="sweep_pitch", type=int, default=9)

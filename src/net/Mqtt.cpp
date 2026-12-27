@@ -329,12 +329,14 @@ namespace net::mqtt
 
             // Still refused after seconds: either the broker stopped acking or
             // the message can never fit (tools/memory_budget.py checks the
-            // light config at build time). Drop it rather than retry forever;
-            // the light config is marked as sent so it is not retried until
-            // the category changes.
-            logWarn(String(F("MQTT: сообщение не помещается в буфер TCP, пропущено (")) + g_due + ')');
-            if (fx != nullptr) g_lightCategory = uint8_t(fx->category());
-            g_due = 0;
+            // light config at build time). Drop it rather than retry forever -
+            // but only it: the ones behind it were never tried, and the
+            // category config is queued once per connection. The light config
+            // is marked as sent so it is not retried until the category changes.
+            const uint8_t refused = g_due & kDueLight ? kDueLight : g_due & kDueCategory ? kDueCategory : kDueState;
+            logWarn(String(F("MQTT: сообщение не помещается в буфер TCP, пропущено (")) + refused + ')');
+            if (refused == kDueLight && fx != nullptr) g_lightCategory = uint8_t(fx->category());
+            g_due &= uint8_t(~refused);
             g_dueTries = 0;
         }
 

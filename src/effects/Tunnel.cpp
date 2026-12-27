@@ -145,7 +145,7 @@ namespace
                     const uint8_t hoop = core::wave8(uint16_t(v * (65536 / kRing) + 49152));
                     const uint8_t rail = core::wave8(uint16_t(u * 4));
                     const uint8_t bri = scale8(scale8(hoop, hoop), uint8_t(90 + scale8(rail, 165)));
-                    return p(uint8_t((v / kRing) * 40 + hue), bri);
+                    return p(uint8_t((v / kRing) * 48 + hue), bri); // x48: closes over v's 16 rings
                 }
                 case kBricks:
                 {
@@ -163,7 +163,7 @@ namespace
                     const uint8_t bv = ev >= 2040 ? 255 : uint8_t(ev >> 3);
                     const uint8_t bu = eu >= 16320 ? 255 : uint8_t(eu >> 6);
                     // Every brick a slightly different shade of one colour.
-                    const auto shade8 = uint8_t(((course * 5 + brick * 3) & 7) * 4 + course * 8);
+                    const auto shade8 = uint8_t(((course * 5 + brick * 3) & 7) * 4 + course * 32);
                     const uint8_t m = bv < bu ? bv : bu;
                     return p(uint8_t(hue + shade8), scale8(m, m));
                 }
@@ -180,7 +180,7 @@ namespace
                     // Light and dark tiles of one colour: contrast in
                     // brightness reads as depth, two hues read as a pattern.
                     // The colour itself drifts slowly along the tube.
-                    const auto idx = uint8_t((v >> 9) + hue);
+                    const auto idx = uint8_t((v >> 8) + hue); // a whole turn of the palette over v, no seam
                     return p(idx, uint8_t(48 + scale8(mix, 207)));
                 }
             }

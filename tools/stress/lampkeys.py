@@ -9,8 +9,12 @@ catalogue is read from src/effects the way the firmware orders it
 import glob
 import os
 import re
+import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from memory_budget import call_args, literals, param_kind, select_options, shared_options  # noqa: E402
 
 
 def su(s: str) -> int:
@@ -39,11 +43,21 @@ def key_id(k: str) -> int:
     return su(k)
 
 
+def _number(text: str, src: str) -> int:
+    """A slider bound: a literal, a constexpr of the same file (kMaxFish), or one off it (kMaxLen - 1)."""
+    m = re.fullmatch(r"\s*(-?\w+)\s*(?:([+-])\s*(\d+))?\s*", text)
+    name, sign, by = m.groups()
+    if not re.fullmatch(r"-?\d+", name):
+        name = re.search(r"\b%s\s*=\s*(-?\d+)" % name, src).group(1)
+    return int(name) + (int(sign + by) if by else 0)
+
+
 def _catalogue():
     header = open(os.path.join(ROOT, "src", "core", "Registry.h"), encoding="utf-8").read()
     body = re.search(r"enum class Category\s*:\s*\w+\s*\{(.*?)\};", header, re.S).group(1)
     order = re.findall(r"^\s*(\w+)\s*,", re.sub(r"//[^\n]*", "", body), re.M)
     effects, params = [], {}
+    shared = shared_options(ROOT)
     for path in sorted(glob.glob(os.path.join(ROOT, "src", "effects", "*.cpp"))):
         src = re.sub(r"//[^\n]*", "", open(path, encoding="utf-8").read())
         reg = re.search(r'REGISTER_EFFECT\(\w+,\s*"([^"]+)",\s*(\w+)\s*\)', src)
@@ -52,17 +66,21 @@ def _catalogue():
         name, cat = reg.group(1), reg.group(2)
         effects.append((order.index(cat), name.encode("utf-8"), name, cat))
         ranges = {}
-        for m in re.finditer(r'PARAM\(\s*(\w+)\s*,\s*"[^"]*"\s*,(.*?)\);\s*$', src, re.S | re.M):
-            key, rest = m.group(1), m.group(2)
-            if "Select" in rest:
-                ranges[key] = (0, re.search(r'"([^"]*)"', rest).group(1).count(";"))
-            elif "Switch" in rest:
+        for m in re.finditer(r"\bPARAM\(", src):
+            args = call_args(src, m.end() - 1)
+            # The label may hold a comma of its own («Температура, K»).
+            key, rest = re.match(r'\s*(\w+)\s*,\s*"(?:[^"\\]|\\.)*"\s*,(.*)', args, re.S).groups()
+            kind = param_kind(args)
+            if kind == "Select":
+                ranges[key] = (0, select_options(args, literals(args), shared).count(";"))
+            elif kind == "Switch":
                 ranges[key] = (0, 1)
-            elif "Hue" in rest:
+            elif kind == "Hue":
                 ranges[key] = (0, 255)
-            else:
-                lo, hi = [int(x) for x in rest.split(",")[:2]]
-                ranges[key] = (lo, hi)
+            elif kind == "Slider":
+                ranges[key] = tuple(_number(x, src) for x in rest.split(",")[:2])
+            # Color, Range, Joystick pack two halves into the word and Button and
+            # Text have no value: none has a single range to drive.
         params[name] = ranges
     effects.sort()  # category, then UTF-8 bytes: the firmware's order
     return [(name, cat) for _, _, name, cat in effects], params

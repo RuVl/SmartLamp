@@ -24,7 +24,7 @@ struct MyEffect final : core::Effect {
 
 } 
 
-REGISTER_EFFECT(MyEffect, "Моё имя", Nature)
+REGISTER_EFFECT(MyEffect, "Моё имя", Flame)
 ```
 
 Четыре обязательные вещи: `final : core::Effect`, анонимный namespace,

@@ -460,7 +460,9 @@ namespace
         // grid reads; bits ease on and off instead of blinking.
         void drawBinary(const core::Frame& f, const core::Clock& c, uint16_t dtMs)
         {
-            const uint8_t v[6] = {uint8_t(c.hour / 10), uint8_t(c.hour % 10), uint8_t(c.minute / 10),
+            uint8_t hour = c.hour;
+            if (h12.on()) hour = uint8_t(hour % 12 == 0 ? 12 : hour % 12);
+            const uint8_t v[6] = {uint8_t(hour / 10), uint8_t(hour % 10), uint8_t(c.minute / 10),
                                   uint8_t(c.minute % 10), uint8_t(c.second / 10), uint8_t(c.second % 10)};
             const uint8_t step = uint8_t(dtMs > 127 ? 255 : dtMs * 2);   // ~130 ms on or off
             for (uint8_t col = 0; col < 6; ++col)

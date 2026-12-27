@@ -73,7 +73,9 @@ namespace
 
             // From when the effect started (or the button was pressed).
             elapsed_ += dtMs;
-            if (cycle.on())
+            // The cycle never ends, so it must not run under a wake time: the
+            // clock would not get the lamp back.
+            if (cycle.on() && !(wake != 0 && clock.valid))
             {
                 // Dawn, a day as long as the dawn, dusk, a night as long: round
                 // and round.

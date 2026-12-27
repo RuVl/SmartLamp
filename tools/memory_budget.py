@@ -13,7 +13,10 @@
 #   source   - derived from library or project source (formula, not a guess)
 #   measured - taken on the hardware on the date given; re-measure after any
 #              change to the network stack, the panel layout or the log size
-Import("env")
+try:
+    Import("env")
+except NameError:
+    env = None  # imported by tools/stress/lampkeys.py for its parser, not run by PlatformIO
 
 import glob
 import os
@@ -376,4 +379,5 @@ def check(source, target, env):
         env.Exit(1)
 
 
-env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", check)
+if env is not None:
+    env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", check)

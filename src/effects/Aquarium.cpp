@@ -306,10 +306,15 @@ namespace
 
         void flakes(core::Frame& f, uint16_t dt)
         {
+            // 0.7 px/s; the remainder is kept, or a slow lamp's small dt
+            // rounds to no step at all and the food hangs at the surface.
+            sinkRest_ = uint16_t(sinkRest_ + uint32_t(dt) * 256 % 1400);
+            const int32_t sink = int32_t(uint32_t(dt) * 256 / 1400) + sinkRest_ / 1400;
+            sinkRest_ %= 1400;
             for (auto& fl : flakes_)
             {
                 if (fl.y < 0) continue;
-                fl.y = int16_t(fl.y - (int32_t(dt) * 256) / 1400); // sink at 0.7 px/s
+                fl.y = int16_t(fl.y - sink);
                 if (fl.y < 256)
                 {
                     fl.y = -1; // lost in the sand
@@ -457,6 +462,7 @@ namespace
         uint16_t mult_ = 256;
         uint16_t sway_ = 0;
         uint16_t bubbleAcc_ = 0;
+        uint16_t sinkRest_ = 0; // of the food's sinking step, 1/1400
         uint16_t untilFeed_ = 0;
         uint8_t sparkle_ = 0;
         uint8_t weedX_[2] = {3, 12};

@@ -172,7 +172,7 @@ namespace core
 // Registers an effect: type, display name (Russian, shown in the panel and
 // used as the MQTT name) and a core::Category enumerator, unqualified:
 //
-//     REGISTER_EFFECT(Fire, "Огонь", Nature)
+//     REGISTER_EFFECT(Fire, "Огонь", Flame)
 //
 // The name and the descriptor go to flash; RAM holds one 4-byte table slot.
 // The descriptor is constexpr, so it is laid down by the compiler and nothing
