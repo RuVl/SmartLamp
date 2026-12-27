@@ -1,7 +1,8 @@
-// Snowfall: a still winter night. Calm flakes drift down, swaying a little,
-// near ones bigger, brighter and faster than far ones, and pile up in drifts
-// that slowly settle and melt; a small house stands in them with a light in
-// its window. Метель is the windy one; this one stays vertical.
+// Snowfall: a still winter night. Flakes drift down in three depths, swaying a
+// little - a few big bright ones close by, a haze of small dim slow ones far
+// off, some between - and pile up in drifts that slowly settle and melt. With
+// Домик a small house stands in them with a light in its window. Метель is the
+// windy one; this one stays vertical.
 //
 // Flakes are particles at subpixel positions, each spread over its pixels so
 // that its total light never changes: behind the shade it is the light that
@@ -18,14 +19,24 @@
 namespace
 {
     constexpr uint8_t kFlakes = 40;
+    // Three clear depths, not a spread: a flake somewhat dimmer than the next
+    // reads as a flicker, one of another size and pace as a farther one.
+    // Share of the slider's speed in 1/128, sway in 1/256 px, light in 1/128 of
+    // an LED.
+    constexpr uint8_t kDepths = 3; // 0 is the far one
+    const uint8_t kDepth[kDepths][3] CORE_PROGMEM = {{46, 50, 30}, {84, 100, 74}, {150, 150, 230}};
+
+    // Of eight flakes in a row four are far, three between and one near.
+    constexpr uint8_t depthOf(uint8_t i) { return (i & 7) == 3 ? 2 : (i & 1); }
+
     constexpr uint8_t kHouseX = 6; // its left wall; five columns wide, on the front
 
     struct Snow final : core::Effect
     {
         PARAM(speed, "Скорость", 1, 100, 45);
-        PARAM(density, "Плотность", 1, 100, 42);
+        PARAM(density, "Плотность", 1, 100, 50);
         PARAM(drifts, "Сугробы", core::Switch{true});
-        PARAM(house, "Домик", core::Switch{true});
+        PARAM(house, "Домик", core::Switch{false});
 
         void begin(core::Frame& f) override
         {
@@ -43,8 +54,8 @@ namespace
             if (sp != speedSeen_)
             {
                 speedSeen_ = sp;
-                // Fall of the nearest flake, px/s: 0.4 at 1 (a slow hover),
-                // 1.6 in the middle, 9 at 100. Far flakes fall at half that.
+                // Fall of a middle flake is two thirds of this, px/s: 0.4 at 1
+                // (a slow hover), 1.8 in the middle, 9 at 100.
                 fall_ = uint16_t(core::sliderMapF(sp, 0.4f, 9.0f) * 256.0f + 0.5f); // Q8 px/s
             }
             const bool pile = drifts.on();
@@ -61,31 +72,32 @@ namespace
             }
             if (pile) drawDrifts(f, dtMs);
 
-            for (uint8_t i = 0; i < active; ++i)
+            // Back to front, so a near flake passes over the house and the rest.
+            for (uint8_t d = 0; d < kDepths; ++d)
             {
-                if (i == active / 2 && house.on()) drawHouse(f, dtMs); // half the snow falls in front of it
-                Flake& k = flakes_[i];
-                // Parallax: depth 0 is far (half speed, faint), 255 is near.
-                const uint32_t v = (uint32_t(fall_) * (128 + (k.depth >> 1))) >> 8;
-                // Q8 px x ms / s; what does not make a whole 1/256 px is kept.
-                const uint32_t moved = k.fall + v * dtMs;
-                k.fall = uint16_t(moved % 1000);
-                k.y = int16_t(k.y - int16_t(moved / 1000));
-                k.phase = uint16_t(k.phase + dtMs * k.sway);
-
-                const int16_t floor = pile ? int16_t(int16_t(height_[column(k.x)]) * 64) : int16_t(-256);
-                if (k.y < floor)
+                if (d == 1 && house.on()) drawHouse(f, dtMs);
+                const uint32_t v = (uint32_t(fall_) * CORE_READ_BYTE(&kDepth[d][0])) >> 7;
+                const core::Q8 sway = CORE_READ_BYTE(&kDepth[d][1]);
+                const auto level = uint16_t(CORE_READ_BYTE(&kDepth[d][2]) * 2);
+                for (uint8_t i = 0; i < active; ++i)
                 {
-                    if (pile) land(column(k.x));
-                    spawn(k, f);
-                    continue;
-                }
+                    if (depthOf(i) != d) continue;
+                    Flake& k = flakes_[i];
+                    // Q8 px x ms / s; what does not make a whole 1/256 px is kept.
+                    const uint32_t moved = k.fall + v * dtMs;
+                    k.fall = uint16_t(moved % 1000);
+                    k.y = int16_t(k.y - int16_t(moved / 1000));
+                    k.phase = uint16_t(k.phase + dtMs * k.sway);
 
-                // Sway: +-0.25 px for far flakes up to +-0.6 px for near ones.
-                const core::Q8 amp = 64 + (k.depth * 90 >> 8);
-                const core::Q8 x = k.x + core::q8Sin(k.phase, amp);
-                // Far flakes are a sixth as bright as near ones: depth.
-                splat(f, x, k.y, uint16_t(70 + (uint16_t(k.depth) * k.depth >> 8) * 3 / 2));
+                    const int16_t floor = pile ? int16_t(int16_t(height_[column(k.x)]) * 64) : int16_t(-256);
+                    if (k.y < floor)
+                    {
+                        if (pile) land(column(k.x));
+                        spawn(k, f);
+                        continue;
+                    }
+                    splat(f, k.x + core::q8Sin(k.phase, sway), k.y, level);
+                }
             }
         }
 
@@ -95,7 +107,6 @@ namespace
             int16_t x; // Q8 px; the centre of its sway
             int16_t y;
             uint16_t phase; // sway
-            uint8_t depth; // 0 far .. 255 near
             uint8_t sway; // phase per ms
             uint16_t fall; // remainder of the fall below 1/256 px, x1000
         };
@@ -105,26 +116,25 @@ namespace
             k.x = int16_t(random16(uint16_t(f.width() << 8)));
             // Just above the top, staggered so a refill is not a row of flakes.
             k.y = int16_t((f.height() << 8) + random16(1024));
-            k.depth = random8();
             k.phase = random16();
             k.sway = random8(8, 26); // a sway every 2.5..8 s
             k.fall = 0;
         }
 
         // Ground drifts, in quarter pixels. Every column gets its own cap
-        // from a smooth random profile (1.5..4 px hills), so heavy snow
+        // from a smooth random profile (2..4.5 px hills), so heavy snow
         // piles into a landscape instead of filling up to one flat slab.
         // The profile is whole sine periods round the lamp (x * 16, x * 48),
         // so the drifts close into a ring with no step at the joint.
-        // They start a little above a third of it so the switch shows something at once,
-        // then grow from landed flakes.
+        // They start at two thirds of it, grow from landed flakes and never melt
+        // below half: hills of snow, not a rim along the bottom.
         void settle(core::Frame& f)
         {
             const uint8_t seed = random8();
             for (uint8_t x = 0; x < f.width() && x < MATRIX_WIDTH; ++x)
             {
-                cap_[x] = uint8_t(6 + (core::isin8(uint8_t(seed + x * 16)) >> 5) + (core::isin8(uint8_t(seed * 3 + x * 48)) >> 6));
-                height_[x] = uint8_t(3 + cap_[x] / 3);
+                cap_[x] = uint8_t(8 + (core::isin8(uint8_t(seed + x * 16)) >> 5) + (core::isin8(uint8_t(seed * 3 + x * 48)) >> 6));
+                height_[x] = uint8_t(cap_[x] * 2 / 3);
             }
             meltMs_ = 0;
         }
@@ -196,14 +206,15 @@ namespace
         void drawDrifts(core::Frame& f, uint16_t dtMs)
         {
             // Melting: a quarter pixel off one column or another, each about
-            // once in 6 s, so the drifts settle at a height set by how hard it
-            // snows. Not all at once: that was a step of the whole ground.
+            // once in 6 s, down to half its cap: how high the drifts stand
+            // follows how hard it snows. Not all at once: that was a step of the whole ground.
             meltMs_ = uint16_t(meltMs_ + dtMs);
             while (meltMs_ >= 6000 / MATRIX_WIDTH)
             {
                 meltMs_ = uint16_t(meltMs_ - 6000 / MATRIX_WIDTH);
-                uint8_t& h = height_[random8(MATRIX_WIDTH)];
-                if (h > 4) --h;
+                const uint8_t i = random8(MATRIX_WIDTH);
+                uint8_t& h = height_[i];
+                if (h > cap_[i] / 2) --h;
             }
             // Shaded by depth: a lit crust on top, darker blue-grey below, so
             // it reads as a drift and not as a grey bar.
@@ -222,7 +233,6 @@ namespace
                 if (h & 3) f.at(x, full) = blend(f.at(x, full), crust, uint8_t((h & 3) * 64));
             }
         }
-
 
         Flake flakes_[kFlakes] = {};
         uint8_t height_[MATRIX_WIDTH] = {};
