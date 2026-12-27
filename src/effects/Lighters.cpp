@@ -29,7 +29,7 @@
 namespace
 {
     constexpr uint8_t kFlies = 16;
-    constexpr uint8_t kTrail = 8; // past positions a firefly remembers
+    constexpr uint8_t kTrail = 6; // past positions a firefly remembers
 
     struct Lighters final : core::Effect
     {
@@ -75,7 +75,7 @@ namespace
                 fly_ = uint16_t(pxPerS * 256.0f);
                 // A tail is a length, not a time: four pixels or so at any
                 // speed. A runner covers about 0.6 of the fastest.
-                stepMs_ = uint16_t((running ? 850.0f : 500.0f) / pxPerS);
+                stepMs_ = uint16_t((running ? 1130.0f : 670.0f) / pxPerS);
             }
 
             night(f, dtMs);
