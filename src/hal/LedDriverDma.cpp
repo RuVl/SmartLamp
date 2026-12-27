@@ -10,6 +10,8 @@
 
 #include "hal/LedDriver.h"
 
+#include "core/PostFX.h"
+
 #include <NeoPixelBus.h>
 
 namespace hal
@@ -47,7 +49,7 @@ namespace hal
                 bus.Show();
             }
 
-            void show(uint8_t brightness) override
+            void show(uint8_t brightness, Output output) override
             {
                 if (pixels_ == nullptr) return;
 #ifdef LAMP_MEMLOG
@@ -68,12 +70,14 @@ namespace hal
 #endif
                 // Brightness is applied while copying, so the frame the effect drew
                 // stays untouched and the next frame starts from full-range colour.
+                core::StripCache strip;
                 for (uint16_t i = 0; i < count_; ++i)
                 {
                     const CRGB& c = pixels_[i];
-                    bus.SetPixelColor(kLeadPixels + i, RgbColor(scale8(c.r, brightness),
-                                                                scale8(c.g, brightness),
-                                                                scale8(c.b, brightness)));
+                    const CRGB o = output == Output::Light
+                        ? strip(c, brightness)
+                        : CRGB(scale8(c.r, brightness), scale8(c.g, brightness), scale8(c.b, brightness));
+                    bus.SetPixelColor(kLeadPixels + i, RgbColor(o.r, o.g, o.b));
                 }
                 bus.Show();
             }

@@ -1,0 +1,302 @@
+// Planet: the lamp is a globe turning in the sun. Continents and oceans from
+// 3D noise on the rotating surface, ice caps, clouds that drift faster than
+// the ground, a soft terminator and city lights on the night side. Also
+// Mars, a gas giant with a red storm, the Moon and a lava world.
+//
+// The lamp is a tube, so the planet is not a disc on its front: the tube is
+// the planet, wrapped round it like Archimedes' cylinder round a sphere.
+// Column x is a longitude (16 columns = the whole way round), the height is
+// the sine of the latitude (the equal-area projection: the poles are the top
+// and the bottom rows). Each pixel is a point on the unit sphere; turning it
+// into the planet's own frame and sampling 3D noise there has no seam at the
+// joint and no pole pinch. The sun stays put in the lamp's frame, so one
+// side of the lamp is day and the other night, with the cities lit; «Фаза»
+// is how much of the day side faces the front.
+//
+// Own implementation.
+
+#include <FastLED.h>
+
+#include "core/Curve.h"
+#include "core/Flash.h"
+#include "core/Osc.h"
+#include "core/Registry.h"
+#include "core/Trig.h"
+
+namespace
+{
+    constexpr uint8_t kCols = MATRIX_WIDTH;
+    constexpr uint8_t kRows = MATRIX_HEIGHT;
+    static_assert(65536 % kCols == 0, "a column must be a whole share of a turn");
+    constexpr uint16_t kColTurn = 65536 / kCols;
+
+    enum World : uint8_t
+    {
+        kEarth,
+        kMars,
+        kGiant,
+        kMoon,
+        kLava,
+    };
+
+    struct Planet final : core::Effect
+    {
+        PARAM(world, "Мир", core::Select{FSTR("Земля;Марс;Газовый гигант;Луна;Лава"), 0});
+        PARAM(spin, "Вращение", 1, 100, 40);
+        PARAM(sea, "Уровень моря", 1, 100, 50);
+        PARAM(phase, "Фаза", 1, 100, 60);
+        PARAM(cities, "Города", core::Switch{true});
+        // Grab the globe: sideways spins it (either way), up and down moves
+        // the sun. Springs back to the sliders' setting when let go.
+        PARAM(hand, "Покрутить", core::Joystick{core::Joystick::Spring});
+
+        void begin(core::Frame& f) override
+        {
+            f.clear();
+            fresh_ = true;
+        }
+
+        void render(core::Frame& f, uint16_t dtMs) override
+        {
+            if (dtMs > 1000) dtMs = 1000; // keeps the float steps below in range
+            // One turn in 120 s at 1, in 6 s at 100. Accumulated in float per
+            // frame rather than whole millihertz, which would make the slow
+            // end of the slider step. The joystick adds up to half a turn a
+            // second either way, eased so that letting go does not jerk.
+            hand_ += (float(hand.x()) / 200.0f - hand_) * (float(dtMs) / 250.0f > 1.0f ? 1.0f : float(dtMs) / 250.0f);
+            const float turns = 1.0f / core::sliderMapF(spin, 120.0f, 6.0f) + hand_;
+            const float perMs = turns * 4294967.296f; // of a 2^32 turn
+            ground_ += uint32_t(int64_t(perMs * float(dtMs)));
+            // Clouds overtake the ground, and they slowly change shape.
+            clouds_ += uint32_t(int64_t(perMs * 1.6f * float(dtMs)));
+            const auto theta = uint16_t(ground_ >> 16);
+            const auto thetaC = uint16_t(clouds_ >> 16);
+            // Noise is periodic over 65536 units, so a wrapping 16-bit
+            // coordinate drifts forever without a seam: ~40 units a second.
+            morph_ += uint32_t(dtMs) * 10;
+            const auto morph = uint16_t(morph_ >> 8);
+            twinkle_.advance(dtMs, 700);
+
+            // The sun's longitude from the front: 155 degrees (the front is
+            // night but for a sliver of dusk at the sides) at 1, 0 (the
+            // front is noon) at 100.
+            sun_ += (float(hand.y()) - sun_) * (float(dtMs) / 250.0f > 1.0f ? 1.0f : float(dtMs) / 250.0f);
+            int32_t sunDeg = 155 - (int32_t(phase) - 1) * 155 / 99 - int32_t(sun_ * 0.9f);
+            if (sunDeg < 0) sunDeg = 0;
+            if (sunDeg > 170) sunDeg = 170;
+            const auto beta = uint16_t(sunDeg * 65536 / 360);
+
+            const auto w = uint8_t(world);
+            const auto seaLevel = uint8_t(60 + (int32_t(sea) - 1) * 140 / 99);
+            const bool lights = cities.on();
+            // 3D noise is the expensive part (a thousand cycles a call, two
+            // or three per pixel), and the whole lamp is planet: each pixel
+            // is repainted every third frame, a third of them a frame. The
+            // ground moves well under a pixel in three frames, and the eye
+            // cannot tell. A new world or the first frame is painted whole.
+            if (w != shown_) fresh_ = true;
+            shown_ = w;
+            third_ = uint8_t(third_ == 2 ? 0 : third_ + 1);
+
+            // Per column: the longitude on the planet (ground and clouds)
+            // and the light, as Q15 sine and cosine.
+            //
+            // The ground's are a third of the true values. The equator is
+            // pi times the height of the sphere, but on the lamp both are 16
+            // pixels: a true sphere would come out three times narrower than
+            // tall, continents as vertical stripes. Sampling the surface
+            // with x and z shrunk by three (y as it is) makes a pixel the same
+            // stretch of ground across as up, so the noise scales below were
+            // set for the lamp, and the noise field is still continuous all
+            // the way round. Lighting uses the true normal.
+            int16_t gS[kCols], gC[kCols], cS[kCols], cC[kCols], sunC[kCols];
+            for (uint8_t x = 0; x < kCols; ++x)
+            {
+                // 0 is the front of the lamp, the middle of the 16 columns.
+                const auto a = uint16_t(x * kColTurn + kColTurn / 2 + 32768);
+                gS[x] = int16_t(core::isin16(uint16_t(a - theta)) / 3);
+                gC[x] = int16_t(core::icos16(uint16_t(a - theta)) / 3);
+                cS[x] = int16_t(core::isin16(uint16_t(a - thetaC)) / 3);
+                cC[x] = int16_t(core::icos16(uint16_t(a - thetaC)) / 3);
+                sunC[x] = core::icos16(uint16_t(a - beta));
+            }
+
+            for (uint8_t y = 0; y < kRows; ++y)
+            {
+                // Height on the sphere, -127..127 (row centres, so the poles
+                // themselves are never sampled), and the radius of that
+                // latitude's circle.
+                const int32_t y1 = (int32_t(2 * y) - (kRows - 1)) * 127 / kRows;
+                const auto ring = int32_t(core::isqrt32(uint32_t(127 * 127 - y1 * y1)));
+                // This frame's third: every third pixel along the row, offset by
+                // row and frame, so the three thirds tile the lamp diagonally.
+                const uint8_t first = fresh_ ? 0 : uint8_t((3 - (y + third_) % 3) % 3);
+                const uint8_t stride = fresh_ ? 1 : 3;
+                for (uint8_t x = first; x < kCols; x = uint8_t(x + stride))
+                {
+                    const auto i = uint16_t(y * kCols + x);
+                    const int32_t x2 = (ring * gS[x]) >> 15;
+                    const int32_t z2 = (ring * gC[x]) >> 15;
+
+                    // Lambert with a soft terminator: full light from a
+                    // third of the way round, a little light wrapping past
+                    // the edge so the boundary is a gradient, not a line.
+                    const int32_t l = (ring * sunC[x]) >> 15; // -127..127
+                    const int32_t day = l < -24 ? 0 : (l > 56 ? 255 : (l + 24) * 255 / 80);
+
+                    CRGB c;
+                    bool emissive = false;
+                    switch (w)
+                    {
+                        case kMars: c = mars(x2, y1, z2, seaLevel); break;
+                        case kGiant: c = giant(x2, y1, z2, morph); break;
+                        case kMoon: c = moon(x2, y1, z2, seaLevel); break;
+                        case kLava: c = lava(x2, y1, z2, morph, emissive); break;
+                        default:
+                        {
+                            bool land = false;
+                            c = earth(x2, y1, z2, seaLevel, land);
+                            const int32_t x3 = (ring * cS[x]) >> 15;
+                            const int32_t z3 = (ring * cC[x]) >> 15;
+                            // Clouds: stretched along the latitude, drifting
+                            // and slowly changing shape.
+                            const uint8_t cl = inoise8(uint16_t(x3 * 4 + 40000), uint16_t(y1 * 8 + 9000),
+                                                       uint16_t(z3 * 4 + morph));
+                            const uint8_t cover = qsub8(cl, 145);
+                            if (cover) c = blend(c, CRGB(235, 240, 255), cover > 63 ? 255 : uint8_t(cover * 4));
+                            if (lights && land && cover < 32 && day < 96)
+                            {
+                                // Cities: a fine-grained mask over land, lit
+                                // where the sun is not; a faint flicker.
+                                const uint8_t m = inoise8(uint16_t(x2 * 40 + 20000), uint16_t(y1 * 40),
+                                                          uint16_t(z2 * 40 + 5000));
+                                if (m > 170)
+                                {
+                                    const uint8_t glow = scale8(uint8_t(qsub8(m, 170) * 3), uint8_t(255 - day * 8 / 3));
+                                    // Each city shimmers on its own slow phase.
+                                    const uint8_t shimmer = core::osc8(uint16_t(twinkle_.get() * 3 + i * 2654), 190, 255);
+                                    const CRGB city = CRGB(255, 150, 50).nscale8(scale8(glow, shimmer));
+                                    c.nscale8(uint8_t(day));
+                                    c += city;
+                                    emissive = true; // already lit
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    // A trace of earthshine keeps the night side in view.
+                    if (!emissive) c.nscale8(uint8_t(day < 14 ? 14 : day));
+                    f.at(x, y) = c;
+                }
+            }
+            fresh_ = false;
+        }
+
+    private:
+        // Height on the surface point (x, y, z), -127..127 each.
+        static uint8_t height(int32_t x, int32_t y, int32_t z, uint16_t seed, int32_t k = 3)
+        {
+            // About three noise cells across the globe: continents, not
+            // confetti. Noise this smooth stays near its middle, so its
+            // contrast is doubled to reach both oceans and mountains.
+            const int16_t h = inoise8(uint16_t(x * k + 32768 + seed), uint16_t(y * k + 32768), uint16_t(z * k + 32768));
+            const int16_t v = (h - 128) * 2 + 128;
+            return uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v));
+        }
+
+        static CRGB earth(int32_t x, int32_t y, int32_t z, uint8_t seaLevel, bool& land)
+        {
+            const uint8_t h = height(x, y, z, 0);
+            // Ice caps, their edge broken up by the terrain.
+            const int32_t lat = (y < 0 ? -y : y) + (int32_t(h) - 128) / 6;
+            if (lat > 104) return CRGB(170, 180, 200); // not brighter than lit land
+            if (h < seaLevel)
+            {
+                // Deep blue to shallow turquoise near the coast.
+                const uint8_t depth = uint8_t(uint16_t(h) * 255 / seaLevel);
+                return blend(CRGB(0, 8, 70), CRGB(0, 70, 150), scale8(depth, depth));
+            }
+            land = true;
+            const uint8_t e = uint8_t((uint16_t(h - seaLevel) * 255) / (256 - seaLevel));
+            if (e < 110) return blend(CRGB(30, 120, 20), CRGB(110, 110, 30), uint8_t(e * 255 / 110));
+            if (e < 190) return blend(CRGB(110, 110, 30), CRGB(110, 70, 35), uint8_t((e - 110) * 255 / 80));
+            return blend(CRGB(110, 70, 35), CRGB(230, 230, 230), uint8_t((e - 190) * 255 / 65));
+        }
+
+        static CRGB mars(int32_t x, int32_t y, int32_t z, uint8_t seaLevel)
+        {
+            const uint8_t h = height(x, y, z, 5000, 5);
+            const int32_t lat = (y < 0 ? -y : y) + (int32_t(h) - 128) / 8;
+            if (lat > 114) return CRGB(230, 220, 215);
+            // Dark plains below "sea level", rust and ochre above.
+            if (h < seaLevel) return blend(CRGB(50, 20, 12), CRGB(110, 40, 20), uint8_t(uint16_t(h) * 255 / seaLevel));
+            return blend(CRGB(180, 70, 30), CRGB(235, 145, 85), uint8_t((uint16_t(h - seaLevel) * 255) / (256 - seaLevel)));
+        }
+
+        static CRGB giant(int32_t x, int32_t y, int32_t z, uint16_t morph)
+        {
+            // Bands of latitude, their edges stirred by noise.
+            const uint8_t turb = inoise8(uint16_t(x * 4 + 32768), uint16_t(y * 12 + 32768), uint16_t(z * 4 + morph / 2));
+            // Two pairs of wide bands, cream against rust.
+            const auto lat = uint8_t(y * 2 + (turb >> 3));
+            const uint8_t band = core::isin8(lat);
+            CRGB c = blend(CRGB(150, 70, 30), CRGB(245, 225, 185), scale8(band, band));
+            // Narrow dark belts at twice the frequency.
+            const uint8_t belt = core::isin8(uint8_t(lat * 2 + 40));
+            c = blend(c, CRGB(100, 45, 20), scale8(scale8(belt, belt), 170));
+            // The great red storm: an oval in the southern hemisphere, on the
+            // side that faces the viewer at the start of a turn.
+            // Wider than tall: about 5 x 3 px when it faces the viewer (x and
+            // z come in at a third, see render()).
+            const int32_t dx = x * 3;
+            const int32_t dy = (y + 45) * 5;
+            if (z > 10)
+            {
+                const int32_t d2 = dx * dx + dy * dy;
+                if (d2 < 120 * 120)
+                {
+                    const auto k = uint8_t(255 - d2 / 57); // 120^2 / 255
+                    c = blend(c, CRGB(200, 40, 15), qadd8(k, k));
+                }
+            }
+            return c;
+        }
+
+        static CRGB moon(int32_t x, int32_t y, int32_t z, uint8_t seaLevel)
+        {
+            const uint8_t h = height(x, y, z, 24000, 4);
+            // Grey highlands, darker maria, pocked by small craters.
+            const uint8_t base = h < seaLevel ? uint8_t(45 + h / 5) : uint8_t(140 + (h - seaLevel) / 3);
+            const uint8_t pit = inoise8(uint16_t(x * 14 + 32768), uint16_t(y * 14 + 32768), uint16_t(z * 14 + 32768));
+            const uint8_t g = pit > 170 ? qsub8(base, uint8_t(pit - 170)) : base;
+            return CRGB(g, g, uint8_t(g + 6 > 255 ? 255 : g + 6));
+        }
+
+        static CRGB lava(int32_t x, int32_t y, int32_t z, uint16_t morph, bool& emissive)
+        {
+            // Cracks are where the noise crosses its middle: thin glowing
+            // seams that slowly shift as the crust moves.
+            const uint8_t h = inoise8(uint16_t(x * 3 + 32768), uint16_t(y * 3 + 32768), uint16_t(z * 3 + morph / 2));
+            const uint8_t d = h > 128 ? uint8_t(h - 128) : uint8_t(128 - h);
+            const CRGB crust(uint8_t(30 + h / 8), uint8_t(10 + h / 16), 6);
+            if (d >= 28) return crust;
+            // Hot in the middle of the seam, fading into the crust at its
+            // edge: a hard edge would blink as a seam slides across a pixel.
+            emissive = true;
+            const auto k = uint8_t((28 - d) * 9);
+            return blend(crust, HeatColor(uint8_t(95 + k / 3)), k);
+        }
+
+        uint32_t ground_ = 0; // spin, 2^32 per turn
+        uint32_t clouds_ = 0;
+        float hand_ = 0;      // joystick spin, eased, turns a second
+        float sun_ = 0;       // joystick sun offset, eased, -100..100
+        core::Phase twinkle_;
+        uint32_t morph_ = 0; // noise units x256
+        uint8_t shown_ = 0xFF; // the world last painted
+        uint8_t third_ = 0;
+        bool fresh_ = true;
+    };
+}
+
+REGISTER_EFFECT(Planet, "Планета", Space)

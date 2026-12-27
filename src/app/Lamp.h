@@ -17,6 +17,7 @@
 
 #include <atomic>
 
+#include "core/Env.h"
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/Registry.h"
@@ -27,6 +28,23 @@ namespace app
     // What the corner pixel tells the owner. Anything but Ok is drawn over the
     // effect so the lamp can be diagnosed without opening the case.
     enum class Status : uint8_t { Ok, AccessPoint, NoWifi, NoBroker, Updating };
+
+    // What the active effect's render() costs on this board, in microseconds:
+    // an exponential average over the last quarter second or so, and the
+    // slowest frame of the last one to two seconds. Interrupts and the SDK
+    // land inside the span too, so the max is the noisier figure. Both zero
+    // until the effect has drawn a frame.
+    struct RenderCost
+    {
+        uint16_t avgUs;
+        uint16_t maxUs;
+        // Frames timed since the effect was built, saturating at 255. The
+        // first frame of a fresh effect is often its heaviest; a reading with
+        // a second of frames behind it is the effect's own.
+        uint8_t frames;
+
+        [[nodiscard]] bool settled() const { return frames >= 60; }
+    };
 
     class Lamp
     {
@@ -50,17 +68,33 @@ namespace app
 
         [[nodiscard]] uint8_t brightness() const { return brightnessPercent_; }
 
-        void selectEffect(uint16_t index);
+        // Persisted by the effect's id, not its catalogue position: the
+        // position moves whenever an effect is added.
+        void selectEffect(const core::EffectInfo* info);
 
+        // By display name, as MQTT and the simulator send it.
         bool selectEffect(const char* name);
 
+        // Switches to the effect last chosen in that category since boot, or
+        // its first one. Nothing happens for an empty category.
+        void selectCategory(core::Category c);
+
+        bool selectCategory(const char* name);
+
+        // Neighbours in catalogue order (core/Registry.h), wrapping.
         void nextEffect();
 
         void prevEffect();
 
-        [[nodiscard]] uint16_t effectIndex() const { return effectIndex_; }
+        // What the owner chose last. The matrix catches up after the fade.
+        [[nodiscard]] const core::EffectInfo* selectedEffect() const
+        {
+            return wantEffect_.load(std::memory_order_relaxed);
+        }
 
-        [[nodiscard]] const char* effectName() const { return info_ ? info_->name : ""; }
+        // What is on the matrix; its Params are what forEachParam() walks.
+        // nullptr only before begin().
+        [[nodiscard]] const core::EffectInfo* effect() const { return info_; }
 
         // The active effect's parameters; f may call setParam(). Nothing
         // outside this class holds a Param pointer.
@@ -72,8 +106,32 @@ namespace app
 
         [[nodiscard]] bool hasParams() const { return effect_ != nullptr && effect_->params() != nullptr; }
 
-        // Sets a parameter of the active effect by key. False if there is none.
-        bool setParam(const char* key, int16_t value);
+        // Sets a parameter of the active effect by key, from text as MQTT and
+        // the simulator send it: a number, or the readable form of a
+        // composite kind (core::Param::parse). False if there is no such
+        // parameter or the text does not parse.
+        bool setParam(const char* key, const char* text);
+
+        // The same for a Param handed out by forEachParam(). A Button is
+        // pressed; a momentary kind (Button, spring Joystick) is neither
+        // stored nor published.
+        void setParam(core::Param& p, int16_t value);
+
+        // --- the text slot (core/Env.h): one per lamp, not per effect ---
+        // Stores and schedules the text for the next frame. From loop() only.
+        void setText(const char* utf8);
+
+        // The panel wrote the database itself (its Input binds to the key);
+        // only flags the reload, so it is safe from the sys context.
+        void textEdited() { textDirty_.store(true, std::memory_order_relaxed); }
+
+        [[nodiscard]] const char* text() const { return text_; }
+
+        // Time zone as the offset from UTC in minutes (hal/Clock.h). Safe from
+        // the sys context: a database int and the clock's offset, nothing more.
+        void setUtcOffset(int16_t minutes);
+
+        [[nodiscard]] int16_t utcOffset() const;
 
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
@@ -88,6 +146,13 @@ namespace app
 
         [[nodiscard]] uint16_t fps() const { return fps_.load(std::memory_order_relaxed); }
 
+        // Reset whenever another effect is built. Safe from the sys context.
+        [[nodiscard]] RenderCost renderCost() const
+        {
+            const uint32_t packed = renderCost_.load(std::memory_order_relaxed);
+            return {uint16_t(packed), uint16_t(packed >> 16), costFrames_.load(std::memory_order_relaxed)};
+        }
+
         // Supply limit in mA, LED_CURRENT_LIMIT_MA by default. The simulator
         // toggles it to show the lamp with and without the limiter.
         void setCurrentLimit(uint16_t mA) { currentLimitMa_ = mA; }
@@ -97,12 +162,25 @@ namespace app
         // for whoever needs to read the pixel buffer back in matrix order.
         [[nodiscard]] const uint16_t* indexMap() const { return indexMap_; }
 
+        // A frame drawn from outside, for photographing the matrix against the
+        // simulator (net/RawFrame.cpp, tools/camcal.py). While such frames keep
+        // coming the matrix shows them: no effect, no fade, no status pixel,
+        // and the supply limit still on, which protects the hardware. The bytes
+        // reach the strip as they are, unless overrideBrightness() says to
+        // treat the frame as an effect's, at that brightness, through the same
+        // output stage. The effect is not rendered meanwhile and resumes where
+        // it stopped. loop() context only: the frame is the render buffer.
+        [[nodiscard]] core::Frame overrideFrame(uint32_t nowMs);
+        void overrideBrightness(uint8_t percent);
+        void endOverride();
+        [[nodiscard]] bool overriding() const { return overriding_; }
+
     private:
         enum class Transition : uint8_t { None, FadingOut, FadingIn };
 
         core::Frame frameOf();
 
-        void activate(core::EffectInfo* info);
+        void activate(const core::EffectInfo* info);
 
         // Render side: picks up a changed wantOn_/wantEffect_ and starts the fade.
         void syncRequests();
@@ -121,13 +199,25 @@ namespace app
 
         void markChanged() { changed_ = true; }
 
+        void noteRenderCost(uint32_t us);
+        void countFrame(uint32_t nowMs);
+
+        void resetRenderCost();
+
+        // Copies the stored text into text_ and tells the effects (core::Env).
+        void loadText();
+
         static constexpr uint16_t kPixelCount = MATRIX_WIDTH * MATRIX_HEIGHT;
         static constexpr uint16_t kFrameIntervalMs = 1000 / 60;
+        static constexpr uint16_t kMaxStepMs = 100;
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;
         // Holding the pad sweeps 0→100 in about three seconds.
         static constexpr uint16_t kHoldStepMs = 30;
+        // An override that stops arriving gives the lamp back on its own: a
+        // calibration script that dies must not leave a test pattern lit.
+        static constexpr uint16_t kOverrideHoldMs = 15000;
 
         CRGB pixels_[kPixelCount] = {};
         uint16_t indexMap_[kPixelCount] = {};
@@ -138,11 +228,12 @@ namespace app
         // --- written by the setters, read by render() ---
         // load/store only - see Mailbox.h
         std::atomic<bool> wantOn_{true};
-        std::atomic<core::EffectInfo*> wantEffect_{nullptr};
+        std::atomic<const core::EffectInfo*> wantEffect_{nullptr};
+        // Per category, for selectCategory(); RAM only, starts empty at boot.
+        std::atomic<const core::EffectInfo*> lastInCategory_[core::kCategoryCount] = {};
         std::atomic<uint8_t> brightnessScaled_{0}; // both set by begin(), together
         std::atomic<Status> status_{Status::Ok};
         uint8_t brightnessPercent_ = 0;
-        uint16_t effectIndex_ = 0;
         uint16_t currentLimitMa_ = LED_CURRENT_LIMIT_MA;
         bool changed_ = false;
         int8_t holdDirection_ = 1;
@@ -153,17 +244,35 @@ namespace app
         // by activate(); every walk of the list from the network side goes
         // through forEachParam()/setParam().
         core::Effect* effect_ = nullptr;
-        core::EffectInfo* info_ = nullptr;
-        core::EffectInfo* pending_ = nullptr; // activated once the fade-out ends
+        const core::EffectInfo* info_ = nullptr;
+        const core::EffectInfo* pending_ = nullptr; // activated once the fade-out ends
         bool litOn_ = true; // what the matrix shows; follows wantOn_ through a fade
         Transition transition_ = Transition::None;
         uint16_t transitionMs_ = 0;
         std::atomic<bool> activated_{false};
         std::atomic<uint16_t> fps_{0};
 
+        // The text effects read, through core::env(). Rewritten only by
+        // loadText() in tick(), which runs in loop() like render(): a frame
+        // never sees half an edit. Static, not a String: 65 bytes, no heap.
+        char text_[core::kTextMax + 1] = {};
+        std::atomic<bool> textDirty_{false};
+
+        bool overriding_ = false;
+        uint32_t overrideAtMs_ = 0;
+        uint8_t overrideBrightness_ = 0; // 0: bytes as sent
+
         uint32_t lastRenderMs_ = 0;
         uint32_t fpsWindowMs_ = 0;
         uint16_t fpsCounter_ = 0;
+
+        // --- render() timing, owned by render(); see RenderCost ---
+        uint32_t costAvgQ4_ = 0; // average in 1/16 us
+        uint16_t costMaxNow_ = 0; // this fps window
+        uint16_t costMaxPrev_ = 0; // the one before
+        std::atomic<uint8_t> costFrames_{0};
+        // Average and max in one word, so a reader never pairs two frames.
+        std::atomic<uint32_t> renderCost_{0};
     };
 
     Lamp& lamp();
