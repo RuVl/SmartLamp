@@ -1,6 +1,7 @@
 #include "Draw.h"
 
 #include "Cylinder.h"
+#include "Trig.h"
 
 namespace core
 {
@@ -237,6 +238,44 @@ namespace core
                 }
                 const int32_t cover = outer - int32_t(isqrt32(d2));
                 if (cover > 0) plot(f, x, y, c, mode, uint16_t(cover > 256 ? 256 : cover));
+            }
+        }
+    }
+
+    void leafWu(const Frame& f, Q8 cx, Q8 cy, uint8_t angle, Q8 len, Q8 wid, CRGB c, LeafTip tip, Blend mode,
+                uint16_t cover)
+    {
+        // An eighth of a pixel to sixteen: keeps u and v below in 32 bits.
+        const auto clampAxis = [](Q8 v) { return v < 32 ? Q8(32) : (v > q8(16) ? q8(16) : v); };
+        len = clampAxis(len);
+        wid = clampAxis(wid);
+        if (cover > 256) cover = 256;
+
+        // The soft edge ends at 1.28 of the axis.
+        const Q8 outer = (len > wid ? len : wid) * 21 / 16;
+        int32_t x0, x1, y0, y1;
+        if (!span(cx - outer, cx + outer, f.width(), x0, x1, kWrapX)) return;
+        if (!span(cy - outer, cy + outer, f.height(), y0, y1)) return;
+
+        const int32_t ca = int32_t(icos8(angle)) - 128;
+        const int32_t sa = int32_t(isin8(angle)) - 128;
+        const int32_t rl = 65536 / len;
+        const int32_t rw = 65536 / wid;
+        for (int32_t y = y0; y <= y1; ++y)
+        {
+            const int32_t dy = q8(y) - cy;
+            for (int32_t x = x0; x <= x1; ++x)
+            {
+                const int32_t dx = q8(x) - cx;
+                // Along and across the leaf, 256 = one half-axis.
+                const int32_t u = (((dx * ca + dy * sa) >> 7) * rl) >> 8;
+                const int32_t v = (((dy * ca - dx * sa) >> 7) * rw) >> 8;
+                if (u > 336 || u < -336 || v > 336 || v < -336) continue;
+                int32_t in = tip == LeafTip::Round ? 420 - ((u * u + v * v) >> 8)
+                                                   : (300 - ((u * u) >> 8) - (v < 0 ? -v : v)) * 2;
+                if (in <= 0) continue;
+                if (in > 256) in = 256;
+                plot(f, x, y, c, mode, uint16_t((in * cover) >> 8));
             }
         }
     }

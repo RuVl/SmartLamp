@@ -315,25 +315,7 @@ namespace
             const Q8 len = 480;
             // Tilted along the path: up to 40 degrees either way.
             const auto angle = uint8_t(-(glide * 28 >> 15));
-            const int32_t ca = int32_t(core::icos8(angle)) - 128;
-            const int32_t sa = int32_t(core::isin8(angle)) - 128;
-            const int32_t rl = 65536 / len;
-            const int32_t rw = 65536 / wid;
-            const int32_t ix = core::q8Round(l.x);
-            const int32_t iy = core::q8Round(l.y);
-            for (int8_t oy = -2; oy <= 2; ++oy)
-                for (int8_t ox = -2; ox <= 2; ++ox)
-                {
-                    const int32_t dx = core::q8(ix + ox) - l.x;
-                    const int32_t dy = core::q8(iy + oy) - l.y;
-                    const int32_t u = (((dx * ca + dy * sa) >> 7) * rl) >> 8;
-                    const int32_t w = (((dy * ca - dx * sa) >> 7) * rw) >> 8;
-                    // Pointed at both ends, not an oval: |w| < 1 - u^2.
-                    int32_t cover = (300 - ((u * u) >> 8) - (w < 0 ? -w : w)) * 2;
-                    if (cover <= 0) continue;
-                    if (cover > 256) cover = 256;
-                    core::plot(f, ix + ox, iy + oy, c, core::Blend::Over, uint16_t(cover));
-                }
+            core::leafWu(f, l.x, l.y, angle, len, wid, c, core::LeafTip::Pointed);
         }
 
         // Dithered, so a crawl of a fraction of a unit a frame still moves.

@@ -262,7 +262,8 @@ namespace
                     x += (int32_t(core::isin8(rock)) - 128) * 2;
                     angle = uint8_t(angle + (int32_t(core::isin8(rock)) - 128) / 4);
                 }
-                leaf(f, x, y, angle, len, wid, c, uint16_t(grown < 128 ? grown * 2 : 256));
+                core::leafWu(f, x, y, angle, len, wid, c, core::LeafTip::Round, core::Blend::Over,
+                             uint16_t(grown < 128 ? grown * 2 : 256));
             }
         }
 
@@ -288,32 +289,10 @@ namespace
                 const Q8 x = Q8(v.x[i]) * 16;
                 const Q8 y = Q8(v.y[i]) * 16;
                 const uint16_t alpha = uint16_t(scale8(bud, uint8_t(255 - gone))) + 1;
-                leaf(f, x, y, 0, 130 + open * 170 / 255, 130 + open * 170 / 255, c, alpha);
+                const Q8 r = 130 + open * 170 / 255;
+                core::leafWu(f, x, y, 0, r, r, c, core::LeafTip::Round, core::Blend::Over, alpha);
                 if (open > 0) core::pointWu(f, x, y, heart, core::Blend::Max);
             }
-        }
-
-        // A soft ellipse of half-axes len x wid, turned by angle.
-        static void leaf(const core::Frame& f, Q8 x, Q8 y, uint8_t angle, Q8 len, Q8 wid, CRGB c, uint16_t alpha)
-        {
-            const int32_t ca = int32_t(core::icos8(angle)) - 128;
-            const int32_t sa = int32_t(core::isin8(angle)) - 128;
-            const int32_t rl = 65536 / len;
-            const int32_t rw = 65536 / wid;
-            const int32_t ix = core::q8Round(x);
-            const int32_t iy = core::q8Round(y);
-            for (int8_t oy = -2; oy <= 2; ++oy)
-                for (int8_t ox = -2; ox <= 2; ++ox)
-                {
-                    const int32_t dx = core::q8(ix + ox) - x;
-                    const int32_t dy = core::q8(iy + oy) - y;
-                    const int32_t u = (((dx * ca + dy * sa) >> 7) * rl) >> 8;
-                    const int32_t w = (((dy * ca - dx * sa) >> 7) * rw) >> 8;
-                    int32_t cover = 420 - ((u * u + w * w) >> 8);
-                    if (cover <= 0) continue;
-                    if (cover > 256) cover = 256;
-                    core::plot(f, ix + ox, iy + oy, c, core::Blend::Over, uint16_t((cover * alpha) >> 8));
-                }
         }
 
         Vine vines_[kVines] = {};
