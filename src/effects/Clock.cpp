@@ -61,7 +61,7 @@ namespace
 
     struct Clock final : core::Effect
     {
-        PARAM(layout, "Вид", core::Select{FSTR("Кольцо;Крупные;Строка;Двоичные"), 0});
+        PARAM(layout, "Вид", core::Select{FSTR("Кольцо;Крупные;Строка;Двоичные"), 1});
         PARAM(transition, "Смена цифр", core::Select{FSTR("Плавно;Барабан;Морф"), 2});
         PARAM(fill, "Заливка", core::Select{FSTR("Цвет;Радуга;Переливы"), 0});
         PARAM(h12, "12 часов", core::Switch{false});
