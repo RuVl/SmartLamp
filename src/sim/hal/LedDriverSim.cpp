@@ -1,5 +1,7 @@
 #include "hal/LedDriver.h"
 
+#include "core/PostFX.h"
+
 #include "SimFrame.h"
 
 namespace hal
@@ -15,9 +17,13 @@ namespace hal
                 count_ = count;
             }
 
-            // The lamp renders full-range; brightness lands here, exactly where
-            // FastLED.setBrightness() would apply it on hardware.
-            void show(uint8_t brightness) override { brightness_ = brightness; }
+            // The lamp renders full-range; brightness lands here, and is applied
+            // in snapshot() the way the board's driver applies it.
+            void show(uint8_t brightness, Output output) override
+            {
+                brightness_ = brightness;
+                output_ = output;
+            }
 
             bool busy() const override { return false; }
 
@@ -30,9 +36,12 @@ namespace hal
                     const uint16_t s = indexMap[i];
                     const bool have = pixels_ != nullptr && s < count_;
                     const CRGB c = have ? pixels_[s] : CRGB::Black;
-                    out[i * 3 + 0] = scale8(c.r, brightness_);
-                    out[i * 3 + 1] = scale8(c.g, brightness_);
-                    out[i * 3 + 2] = scale8(c.b, brightness_);
+                    const CRGB o = output_ == Output::Light
+                        ? core::toStrip(c, brightness_)
+                        : CRGB(scale8(c.r, brightness_), scale8(c.g, brightness_), scale8(c.b, brightness_));
+                    out[i * 3 + 0] = o.r;
+                    out[i * 3 + 1] = o.g;
+                    out[i * 3 + 2] = o.b;
                 }
             }
 
@@ -40,6 +49,7 @@ namespace hal
             static inline CRGB* pixels_ = nullptr;
             static inline uint16_t count_ = 0;
             static inline uint8_t brightness_ = 0;
+            static inline Output output_ = Output::Light;
         };
     }
 

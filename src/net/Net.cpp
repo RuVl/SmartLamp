@@ -7,6 +7,7 @@
 #include "MemLog.h"
 #include "Mqtt.h"
 #include "Ota.h"
+#include "RawFrame.h"
 #include "WebUi.h"
 #include "Wifi.h"
 #include "app/Lamp.h"
@@ -123,6 +124,7 @@ namespace net
         wifi::begin();
         web::begin();
         mqtt::begin();
+        rawframe::begin();
     }
 
     void tick(uint32_t nowMs)
@@ -132,6 +134,7 @@ namespace net
         web::tick();
         mqtt::tick(nowMs);
         ota::tick();
+        rawframe::tick(nowMs);
 
         updateStatus();
         watchRenderCost();

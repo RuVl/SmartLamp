@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstdio>
 #include <csignal>
+#include <cstdlib>
 #include <thread>
 
 #include "app/Lamp.h"
@@ -12,7 +13,7 @@
 namespace
 {
     constexpr int kFrameMs = 1000 / 60;
-    constexpr uint16_t kPort = 8266;
+    constexpr uint16_t kDefaultPort = 8266;
     std::atomic_bool is_running{true};
 
     void sigint(int)
@@ -28,7 +29,9 @@ namespace
     }
 }
 
-int main()
+// The port is the only argument: a second simulator, from another checkout,
+// can run beside the first.
+int main(int argc, char** argv)
 {
     signal(SIGINT, sigint);
     signal(SIGTERM, sigint);
@@ -39,10 +42,16 @@ int main()
 
     app::lamp().begin();
 
-    HttpServer http;
-    if (!http.begin(kPort))
+    const long port = argc > 1 ? strtol(argv[1], nullptr, 10) : kDefaultPort;
+    if (port <= 0 || port > 65535)
     {
-        fprintf(stderr, "sim: cannot listen on %u\n", kPort);
+        fprintf(stderr, "usage: %s [port]\n", argv[0]);
+        return 2;
+    }
+    HttpServer http;
+    if (!http.begin(uint16_t(port)))
+    {
+        fprintf(stderr, "sim: cannot listen on %ld\n", port);
         return 1;
     }
     http.setFrameGrabber([](uint8_t* out) { hal::simSnapshot(out, app::lamp().indexMap()); });

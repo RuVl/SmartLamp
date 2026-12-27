@@ -455,10 +455,12 @@ namespace
             {
                 for (uint8_t x = 0; x < MATRIX_WIDTH; ++x)
                 {
-                    const CRGB c = f.at(x, uint8_t(y));
-                    row[x * 3 + 0] = scale8(c.r, brightness);
-                    row[x * 3 + 1] = scale8(c.g, brightness);
-                    row[x * 3 + 2] = scale8(c.b, brightness);
+                    // The board's own conversion, so low brightness looks here
+                    // as it does on the lamp; without --brightness the raw colours.
+                    const CRGB c = o.brightness >= 0 ? core::toStrip(f.at(x, uint8_t(y)), brightness) : f.at(x, uint8_t(y));
+                    row[x * 3 + 0] = c.r;
+                    row[x * 3 + 1] = c.g;
+                    row[x * 3 + 2] = c.b;
                 }
                 fwrite(row, 1, sizeof(row), out);
             }
