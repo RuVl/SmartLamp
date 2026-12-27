@@ -1,13 +1,14 @@
 // Neon sign: the lamp's text bent from glass tubes on a dark brick wall.
 //
 // The tubes are drawn twice: once in their pure colour and blurred - the glow
-// they throw on the bricks around them - and once on top with cores a
-// little hotter. Not white ones, as in a photograph of neon: behind the shade
-// a white core is all one sees, and the sign loses its colour. The glow is kept faint and a scrolling text gets 2-px letter gaps:
-// a 5x8 letter has 1-px counters, and a strong glow fills them in. On start
-// the letters strike one after another with the stutter of a cold tube;
-// later, now and then, one letter misbehaves: it buzzes, flickers or dies for
-// a moment. Text that fits the front stands still, longer text creeps past.
+// they throw on the bricks around them - and once on top a little
+// hotter. Not white ones, as in a photograph of neon: behind the shade
+// a white core is all one sees, and the sign loses its colour. The glow is
+// kept faint and a scrolling text gets 2-px letter gaps: a 5x8 letter has 1-px
+// counters, and a strong glow fills them in. On start the letters strike one
+// after another with the stutter of a cold tube; later, now and then, one
+// letter misbehaves: it buzzes, flickers or dies for a moment. Text that fits
+// the front stands still, longer text creeps past.
 // «Размер» picks the letters; «Авто» is 5x8 for a text that fits and 6x10
 // for one that scrolls. There is no bold 7x13: in the glow its counters fill
 // in and the letters turn into blocks.
