@@ -11,6 +11,8 @@
 //
 // The string has an upper and a lower end and just passes the joint, so there
 // is nothing to close: each turn hangs a third of the lamp below the last.
+// The wire itself is not drawn: through the shade it is only smudges between
+// the bulbs, and their line already says where it goes.
 
 #include <FastLED.h>
 
@@ -33,15 +35,27 @@ namespace
     constexpr int32_t kTurn = core::kCylWidth * 256;
     constexpr int32_t kSwag = kTurn / 2;  // two swags to a turn: the front shows one
     constexpr Q8 kNail = core::q8(3.0);
-    constexpr Q8 kWireEnd = kStep * kBulbs;
 
-    constexpr uint16_t kFlareMs = 2600;
+    constexpr uint16_t kOutMs = 9000;   // a bulb going out, staying dark and coming back
 
     enum Mood : uint8_t { Painted, Warm, Wave };
 
-    // Painted bulbs: the lacquer lets a little of the filament through, so
-    // none of them is a pure primary.
-    const uint8_t kPaint[4][3] CORE_PROGMEM = {{240, 24, 4}, {255, 125, 16}, {70, 150, 8}, {40, 62, 165}};
+    // Painted bulbs, each as its bead and its halo: brick, amber, moss, dusty
+    // blue. The bead is the filament seen through the lacquer, paler and
+    // warmer than the glow the glass throws around; one colour for both looks
+    // like a bare LED, whatever the colour.
+    const uint8_t kPaint[4][2][3] CORE_PROGMEM = {
+        {{240, 52, 12}, {92, 6, 1}},
+        {{255, 130, 28}, {84, 30, 1}},
+        {{150, 150, 28}, {24, 46, 3}},
+        {{104, 104, 128}, {9, 20, 58}},
+    };
+
+    CRGB paint(uint8_t circuit, uint8_t part)
+    {
+        const uint8_t* p = kPaint[circuit][part];
+        return CRGB(CORE_READ_BYTE(p), CORE_READ_BYTE(p + 1), CORE_READ_BYTE(p + 2));
+    }
 
     uint8_t hash8(uint16_t v)
     {
@@ -55,7 +69,7 @@ namespace
     CRGB filament(uint8_t level)
     {
         CRGB c = level < 128 ? blend(CRGB(150, 24, 0), CRGB(255, 96, 12), uint8_t(level * 2))
-                             : blend(CRGB(255, 96, 12), CRGB(255, 142, 44), uint8_t((level - 128) * 2));
+                             : blend(CRGB(255, 96, 12), CRGB(255, 130, 32), uint8_t((level - 128) * 2));
         return c.nscale8_video(level);
     }
 
@@ -82,8 +96,7 @@ namespace
 
             const auto m = uint8_t(mood);
             f.clear();
-            flare(dtMs);
-            wire(f, CRGB(12, 9, 2));
+            loose(dtMs);
             for (uint8_t i = 0; i < kBulbs; ++i) bulb(f, i, m);
         }
 
@@ -105,18 +118,6 @@ namespace
             return core::q8(15.2) - along * 5 / 16 - dip * 5 / 2;
         }
 
-        void wire(const core::Frame& f, CRGB c) const
-        {
-            for (Q8 a = 0; a < kWireEnd; a += 256)
-            {
-                const Q8 y = hang(a);
-                const uint8_t fy = core::q8Frac(y);
-                const int32_t x = core::q8Floor(kNail + a);
-                core::plot(f, x, core::q8Floor(y), c, core::Blend::Max, uint16_t(256 - fy));
-                core::plot(f, x, core::q8Floor(y) + 1, c, core::Blend::Max, fy);
-            }
-        }
-
         void bulb(const core::Frame& f, uint8_t i, uint8_t m) const
         {
             const uint8_t h = hash8(uint16_t(i * 37 + 11));
@@ -128,15 +129,17 @@ namespace
 
             uint8_t level;
             CRGB c;
+            CRGB halo;
             if (m == Painted)
             {
                 // Not simply i & 3: that would hang one colour under another.
                 const auto circuit = uint8_t((i * 5 / 4) & 3);
                 const uint8_t turn = core::wave8(cycle(every(16), uint8_t(circuit * 64)));
                 level = uint8_t(46 + scale8(turn, 160) + scale8(life, 49));
-                c = CRGB(CORE_READ_BYTE(&kPaint[circuit][0]), CORE_READ_BYTE(&kPaint[circuit][1]),
-                         CORE_READ_BYTE(&kPaint[circuit][2]));
-                c.nscale8_video(level);
+                if (i == 4 || i == 9) level = scale8(level, 150);   // old bulbs are never all alike
+                level = dimmed(i, level);
+                c = paint(circuit, 0).nscale8_video(level);
+                halo = paint(circuit, 1).nscale8_video(level);
             }
             else
             {
@@ -150,43 +153,44 @@ namespace
                 }
                 else
                     level = uint8_t(60 + scale8(life, 195));
+                level = dimmed(i, level);
                 c = filament(level);
-            }
-
-            if (i == flareAt_)
-            {
-                // Paler and brighter, up and down on a sine: a wink, not a flash.
-                const uint8_t k = uint8_t(core::isin16(uint16_t(uint32_t(flareMs_) * 32768u / kFlareMs)) >> 7);
-                c = blend(c, m == Painted ? CRGB(255, 170, 90) : CRGB(255, 160, 64), scale8(k, m == Painted ? 150 : 220));
+                halo = CRGB(c).nscale8_video(64);
             }
 
             // The string stirs as if someone had just walked past.
             const Q8 along = Q8(i) * kStep + kStep / 2;
             const Q8 sway = core::q8Sin(cycle(every(7), uint8_t(i * 20)), 50);
-            glow(f, kNail + along + sway, hang(along), c);
+            glow(f, kNail + along + sway, hang(along), c, halo);
         }
 
-        // Now and then one bulb shines up for a moment, and then the string rests.
-        void flare(uint16_t dtMs)
+        // Now and then one bulb goes out, as if its contact were loose, and
+        // comes back: three seconds down, three dark, three up.
+        void loose(uint16_t dtMs)
         {
-            if (flareMs_ > dtMs)
-            {
-                flareMs_ = uint16_t(flareMs_ - dtMs);
-                return;
-            }
-            flareMs_ = 0;
-            flareAt_ = kBulbs;
+            outMs_ = outMs_ > dtMs ? uint16_t(outMs_ - dtMs) : 0;
+            if (outMs_ > 0) return;
+            outAt_ = kBulbs;
             restMs_ = restMs_ > dtMs ? uint16_t(restMs_ - dtMs) : 0;
             if (restMs_ > 0) return;
-            restMs_ = random16(12000, 34000);
-            flareMs_ = kFlareMs;
-            flareAt_ = random8(kBulbs);
+            restMs_ = random16(25000, 65000);
+            outMs_ = kOutMs;
+            outAt_ = random8(kBulbs);
+        }
+
+        [[nodiscard]] uint8_t dimmed(uint8_t i, uint8_t level) const
+        {
+            if (i != outAt_) return level;
+            constexpr uint16_t third = kOutMs / 3;
+            uint16_t t = 0;
+            if (outMs_ > 2 * third) t = uint16_t(outMs_ - 2 * third);
+            else if (outMs_ < third) t = uint16_t(third - outMs_);
+            return scale8(level, ease8InOutCubic(uint8_t(uint32_t(t) * 255 / third)));
         }
 
         // A bulb: a bright bead and a halo two and a half pixels wide.
-        static void glow(const core::Frame& f, Q8 x, Q8 y, CRGB c)
+        static void glow(const core::Frame& f, Q8 x, Q8 y, CRGB c, CRGB halo)
         {
-            const CRGB halo = CRGB(c).nscale8_video(64);
             const int32_t px = core::q8Round(x);
             const int32_t py = core::q8Round(y);
             for (int8_t dy = -2; dy <= 2; ++dy)
@@ -206,9 +210,9 @@ namespace
 
         uint32_t time_ = 0;
         uint16_t rate_ = 64;
-        uint16_t restMs_ = 9000;
-        uint16_t flareMs_ = 0;
-        uint8_t flareAt_ = kBulbs;
+        uint16_t restMs_ = 25000;
+        uint16_t outMs_ = 0;
+        uint8_t outAt_ = kBulbs;
         int16_t speedSeen_ = -1;
     };
 }
