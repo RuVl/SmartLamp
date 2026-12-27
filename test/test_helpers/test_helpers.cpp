@@ -290,6 +290,37 @@ namespace {
             }
     }
 
+    void test_leaf_turns_and_wraps() {
+        for (const LeafTip tip : {LeafTip::Round, LeafTip::Pointed}) {
+            // Lying flat it is longer than tall, stood up the other way round.
+            Canvas cv;
+            leafWu(cv.frame(), q8(7), q8(7), 0, q8(3), q8(1), CRGB(200, 0, 0), tip);
+            TEST_ASSERT_EQUAL_UINT8(200, cv.frame().at(7, 7).r);
+            TEST_ASSERT_GREATER_THAN_UINT8(0, cv.frame().at(9, 7).r);
+            TEST_ASSERT_EQUAL_UINT8(0, cv.frame().at(7, 9).r);
+            Canvas up;
+            leafWu(up.frame(), q8(7), q8(7), 64, q8(3), q8(1), CRGB(200, 0, 0), tip);
+            TEST_ASSERT_EQUAL_UINT8(0, up.frame().at(9, 7).r);
+            TEST_ASSERT_GREATER_THAN_UINT8(0, up.frame().at(7, 9).r);
+
+            // Across the joint it is the same leaf.
+            Canvas joint;
+            leafWu(joint.frame(), q8(16), q8(7), 0, q8(3), q8(1), CRGB(200, 0, 0), tip);
+            for (uint8_t y = 0; y < 16; ++y)
+                for (uint8_t x = 0; x < 16; ++x)
+                    TEST_ASSERT_TRUE(joint.frame().at(uint8_t((x + 9) & 15), y) == cv.frame().at(x, y));
+
+            // Faded out it leaves the picture alone; any size and place stays
+            // in the buffer.
+            Canvas wild;
+            leafWu(wild.frame(), q8(7), q8(7), 0, q8(3), q8(1), CRGB::White, tip, Blend::Over, 0);
+            TEST_ASSERT_EQUAL_UINT16(0, wild.lit());
+            for (int v = -40; v <= 40; v += 5)
+                leafWu(wild.frame(), q8(v), q8(-v), uint8_t(v * 3), q8(v), q8(40 - v), CRGB::White, tip);
+            TEST_ASSERT_TRUE(wild.guardsIntact());
+        }
+    }
+
     void test_blend_modes() {
         Canvas cv;
         Frame f = cv.frame();
@@ -477,6 +508,7 @@ int main() {
     RUN_TEST(test_drawing_clips_at_every_edge);
     RUN_TEST(test_line_wu_lights_its_length);
     RUN_TEST(test_disc_and_circle_shapes);
+    RUN_TEST(test_leaf_turns_and_wraps);
     RUN_TEST(test_blend_modes);
     RUN_TEST(test_blur_spreads_but_stays_in_buffer);
     RUN_TEST(test_shift_moves_and_wraps);
