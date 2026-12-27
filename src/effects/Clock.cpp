@@ -11,7 +11,8 @@
 // searching; the first sync then morphs the dashes into the time.
 //
 // The lamp is a cylinder and only about eight columns face a viewer, so every
-// layout keeps what must be read within columns 3..12. The seconds ring is
+// layout keeps what must be read within columns 3..12 («Крупные» closer
+// still: the front clock of core/Font.h). The seconds ring is
 // the matrix border: its top and bottom rows go round the lamp and its two
 // sides stand together at the back, so from the front it reads as a dial -
 // twelve at the top, six at the bottom - and the comet goes round behind for
@@ -38,24 +39,6 @@ namespace
     // eased glide, so the digits are crisp almost all the time.
     constexpr uint16_t kLineStepMs = 1500;
     constexpr uint16_t kLineGlideMs = 250;
-
-    // Tall digits for «Крупные», narrow enough that two of them and a gap
-    // fit the front (columns 3..12). One byte per row, leftmost column in
-    // the highest bit, like the shared digit fonts.
-    const uint8_t kDigits4x7Rows[] CORE_PROGMEM = {
-        0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110,  // 0
-        0b0010, 0b0110, 0b0010, 0b0010, 0b0010, 0b0010, 0b0111,  // 1
-        0b0110, 0b1001, 0b0001, 0b0010, 0b0100, 0b1000, 0b1111,  // 2
-        0b1110, 0b0001, 0b0001, 0b0110, 0b0001, 0b0001, 0b1110,  // 3
-        0b1001, 0b1001, 0b1001, 0b1111, 0b0001, 0b0001, 0b0001,  // 4 (open top, as in 4x5)
-        0b1111, 0b1000, 0b1110, 0b0001, 0b0001, 0b1001, 0b0110,  // 5
-        0b0110, 0b1000, 0b1000, 0b1110, 0b1001, 0b1001, 0b0110,  // 6
-        0b1111, 0b0001, 0b0001, 0b0010, 0b0100, 0b0100, 0b0100,  // 7
-        0b0110, 0b1001, 0b1001, 0b0110, 0b1001, 0b1001, 0b0110,  // 8
-        0b0110, 0b1001, 0b1001, 0b0111, 0b0001, 0b0001, 0b0110,  // 9
-        0b0000, 0b0000, 0b0000, 0b1111, 0b0000, 0b0000, 0b0000,  // -
-    };
-    constexpr core::DigitFont kDigits4x7{kDigits4x7Rows, 4, 7};
 
     // The 60 border pixels of the 16x16 matrix, clockwise from the top
     // centre: a minute has exactly one pixel per second.
@@ -130,7 +113,7 @@ namespace
             switch (uint8_t(layout))
             {
             case 1:
-                drawSlots(f, kDigits4x7, 3, 9, 15, 6);
+                drawFront(f);
                 drawSecondsDot(f, c);
                 break;
             case 2:
@@ -210,11 +193,23 @@ namespace
             for (uint8_t i = 0; i < 4; ++i) drawSlot(f, font, i, xs[i], tops[i]);
         }
 
+        // «Крупные»: the front clock of core/Font.h.
+        void drawFront(const core::Frame& f)
+        {
+            for (uint8_t i = 0; i < 4; ++i)
+                drawSlot(f, core::kDigits3x7, i, core::frontSlotX(i), core::frontSlotTop(i));
+        }
+
         void drawSlot(const core::Frame& f, const core::DigitFont& font, uint8_t i, int16_t x0, int16_t top)
         {
             const uint16_t p = ease(uint16_t((uint32_t(age_[i]) * 256) / kTransitionMs));
-            const uint8_t from = from_[i];
-            const uint8_t to = cur_[i];
+            uint8_t from = from_[i];
+            uint8_t to = cur_[i];
+            if (font.rows == core::kDigits3x7.rows)
+            {
+                from = core::frontGlyph(i, from);
+                to = core::frontGlyph(i, to);
+            }
             if (p >= 256 || from == to)
             {
                 glyph(f, font, to, x0, top, 0, level_, top);
