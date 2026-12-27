@@ -19,6 +19,7 @@
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
+#include "core/Osc.h"
 #include "core/Registry.h"
 
 namespace
@@ -34,12 +35,13 @@ namespace
     constexpr uint8_t kStops = 5;
     const uint8_t kStopAt[kStops] CORE_PROGMEM = {0, 80, 150, 210, 255};
     const uint8_t kFlameRgb[3][kStops][3] CORE_PROGMEM = {
-        {{255, 250, 225}, {255, 215, 90}, {255, 140, 20}, {230, 60, 0}, {110, 12, 0}},  // Свеча
+        {{255, 225, 150}, {255, 185, 60}, {255, 125, 14}, {225, 58, 0}, {110, 14, 0}},  // Свеча
         {{255, 205, 120}, {255, 150, 30}, {240, 80, 0}, {190, 30, 0}, {80, 5, 0}},      // Тёплая
         {{190, 230, 255}, {60, 130, 255}, {20, 50, 230}, {40, 10, 160}, {20, 0, 60}},   // Спиртовка
     };
-    // The blue cup at the base of the flame, per flame.
-    const uint8_t kCupRgb[3][3] CORE_PROGMEM = {{20, 40, 190}, {40, 30, 140}, {0, 30, 255}};
+    // The cup at the base of the flame, per flame. A true candle's is blue, but
+    // between amber and wax that blurs into a lilac stripe: only a hint of it.
+    const uint8_t kCupRgb[3][3] CORE_PROGMEM = {{120, 60, 90}, {110, 40, 40}, {0, 30, 255}};
 
     constexpr uint8_t kWaxTop = 4;   // wax occupies rows 0..4
     constexpr uint8_t kWaxLeft = 6;  // and columns 6..9
@@ -57,7 +59,7 @@ namespace
 
     struct CandleFlame final : core::Effect
     {
-        PARAM(draft, "Сквозняк", 1, 100, 35);
+        PARAM(draft, "Сквозняк", 1, 100, 30);
         PARAM(height, "Высота", 1, 100, 50);
         PARAM(flame, "Пламя", core::Select{FSTR("Свеча;Тёплая;Спиртовка"), 0});
         PARAM(ambient, "Свет в комнату", core::Switch{true});
@@ -88,18 +90,20 @@ namespace
             // Turbulence: a slow noise always pushes the flame a little, and
             // gusts arrive at random (Poisson) - the rate and the strength both
             // grow with "Сквозняк". At 1 the air is still and only the noise's
-            // faint breath remains.
-            clock_ += uint32_t(dtMs) * 7; // ~1.7 noise cells a second: the pace of air
+            // faint breath remains. The air itself comes and goes: half a
+            // minute the flame stands almost straight, then it is restless.
+            const float mood = 0.3f + float(air_.advance(dtMs, 60)) / 65536.0f; // 0.3 .. 1.3
+            clock_ += uint32_t(dtMs) * 4; // a noise cell a second: the pace of air
             const uint16_t tc = uint16_t(clock_ >> 4);
             const float turb = float(int16_t(inoise8(tc, 1000)) - 128) / 128.0f;
-            float force = turb * amp_ * 130.0f;
-            if (float(random16()) < gustRate_ * dt * 65535.0f)
-                vel_ += (float(random8()) - 127.5f) / 127.5f * amp_ * 14.0f;
+            float force = turb * amp_ * mood * 110.0f;
+            if (float(random16()) < gustRate_ * mood * dt * 65535.0f)
+                vel_ += (float(random8()) - 127.5f) / 127.5f * amp_ * 10.0f;
 
-            // The wick is a damped spring: ~1.3 Hz, a quarter of critical damping,
-            // so a gust swings the flame over and it settles with a wobble or two.
-            constexpr float kStiff = 66.0f;
-            constexpr float kDamp = 4.0f;
+            // The wick is a damped spring: ~1 Hz, under half of critical damping,
+            // so a gust swings the flame over and it settles with one wobble.
+            constexpr float kStiff = 40.0f;
+            constexpr float kDamp = 5.0f;
             force += -kStiff * sway_ - kDamp * vel_;
             vel_ += force * dt;
             sway_ += vel_ * dt;
@@ -141,7 +145,7 @@ namespace
             if (d == draftSeen_ && h == heightSeen_) return;
             draftSeen_ = d;
             heightSeen_ = h;
-            gustRate_ = core::sliderMapF(d, 0.05f, 3.0f);    // gusts a second
+            gustRate_ = core::sliderMapF(d, 0.03f, 2.0f);    // gusts a second
             amp_ = 0.12f + 2.88f * float(d - 1) / 99.0f;      // px of sway they cause
             // Flame height, px. Taller than 9 the flame slims to a stick.
             h0_ = 5.5f + 3.5f * float(h - 1) / 99.0f;
@@ -235,13 +239,13 @@ namespace
             for (uint8_t y = 0; y <= kWaxTop; ++y)
                 for (uint8_t x = kWaxLeft; x <= kWaxRight; ++x)
                 {
-                    uint8_t v = uint8_t(90 + y * 24);
+                    uint8_t v = uint8_t(40 + y * 24);
                     // The side away from the flame's lean is a touch darker:
                     // the column reads as round.
                     if (x == kWaxLeft || x == kWaxRight) v = scale8(v, 200);
                     v = scale8(v, energy);
-                    CRGB c = CRGB(255, 205, 140).nscale8(v);
-                    if (y == kWaxTop && x > kWaxLeft && x < kWaxRight) c = CRGB(255, 140, 30).nscale8(scale8(200, energy));
+                    CRGB c = CRGB(255, 168, 84).nscale8(v); // on the strip anything whiter turns lilac
+                    if (y == kWaxTop && x > kWaxLeft && x < kWaxRight) c = CRGB(255, 120, 20).nscale8(scale8(200, energy));
                     f.at(x, y) = c;
                 }
         }
@@ -318,6 +322,7 @@ namespace
             return blend(a, b, k);
         }
 
+        core::Drift air_;     // how restless the air is
         float sway_ = 0;      // tip offset, px
         float vel_ = 0;       // px/s
         float gustRate_ = 0;  // gusts a second
