@@ -1,6 +1,6 @@
 // A snake that plays itself: it chases apples, cuts corners when it is safe,
-// grows, never dies, and fills the whole matrix. Then the body runs with a
-// rainbow, bursts into confetti and a new snake hatches.
+// grows, never dies, and fills the whole matrix. Then a rainbow
+// runs along the body, it melts away cell by cell and a new snake hatches.
 //
 // Never dying comes from a Hamiltonian cycle - a closed path through every
 // cell. A snake that only moves forward along it can never bite itself; one
@@ -93,9 +93,9 @@ namespace
             if (int16_t(speed) != speedSeen_)
             {
                 speedSeen_ = speed;
-                stepMs_ = core::sliderMap(speedSeen_, 300, 22); // 3.3 .. 45 moves a second
+                stepMs_ = core::sliderMap(speedSeen_, 450, 30); // 2.2 .. 33 moves a second, 6 at the default
             }
-            const uint8_t hue = uint8_t(hue_.advance(dtMs, 40) >> 8);
+            const uint8_t hue = uint8_t(hue_.advance(dtMs, 9) >> 8);
 
             switch (stage_)
             {
@@ -113,12 +113,12 @@ namespace
             case Stage::Wave:
                 timer_ = uint16_t(timer_ + dtMs);
                 drawWave(f, hue);
-                if (timer_ > kWaveMs) startBurst(f);
+                if (timer_ > kWaveMs) startMelt();
                 break;
-            case Stage::Burst:
+            case Stage::Melt:
                 timer_ = uint16_t(timer_ + dtMs);
-                drawBurst(f, dtMs);
-                if (timer_ > kBurstMs) hatch();
+                drawMelt(f, dtMs);
+                if (timer_ > kMeltMs) hatch();
                 break;
             }
         }
@@ -126,16 +126,16 @@ namespace
     private:
         friend int ::snakeSelfTest(uint16_t games, uint32_t& crossings);
 
-        enum class Stage : uint8_t { Play, Wave, Burst };
+        enum class Stage : uint8_t { Play, Wave, Melt };
 
         static constexpr uint16_t kWaveMs = 3500;
-        static constexpr uint16_t kBurstMs = 2500;
+        static constexpr uint16_t kMeltMs = 2500;
         // A snake long enough to light the lamp from the first second.
         static constexpr uint8_t kStartLength = 12;
         // Cells per apple: one is the classic, but then filling the matrix
         // takes half an hour and the finale is never seen. Four, and two in
         // the endgame where every apple is a long tour: a game at the
-        // default speed is ~7 minutes.
+        // default speed is ~10 minutes.
         [[nodiscard]] uint8_t growth() const { return len_ < 224 ? 4 : 2; }
         // The background noise lives on a grid of 2-px cells, kGridW round
         // the lamp (the last one's right neighbour is the first) and kGridH
@@ -278,7 +278,8 @@ namespace
             const core::PaletteRef p = core::palette(uint8_t(palette));
             // A faint, slowly drifting field in the opposite colour: the
             // board reads as a place, and a young snake does not leave the
-            // lamp dark.
+            // lamp dark. Much dimmer than the snake, or behind the shade the two are
+            // one patchwork.
             const uint16_t z = field_.advance(dtMs, 2); // half a noise cell a second
             if (fieldTick_-- == 0)
             {
@@ -289,7 +290,7 @@ namespace
                 ring.setup(40);
                 for (uint8_t gx = 0; gx < kGridW; ++gx)
                     for (uint8_t gy = 0; gy < kGridH; ++gy)
-                        glow_[gy * kGridW + gx] = uint8_t(12 + (inoise8(ring.u(2 * gx), ring.v(2 * gx), uint16_t(gy * 80 + z)) >> 3)); // 12..43
+                        glow_[gy * kGridW + gx] = uint8_t(4 + (inoise8(ring.u(2 * gx), ring.v(2 * gx), uint16_t(gy * 80 + z)) >> 4)); // 4..19
             }
             for (uint8_t y = 0; y < kH; ++y)
             {
@@ -312,20 +313,21 @@ namespace
             const auto t = uint8_t((uint32_t(acc_) * 255) / stepMs_);
             const bool tailLeaves = grow_ == 0 && next_ != apple_;
 
-            // The apple pulses between red and white, about once a second:
+            // The apple glows from red to white and back every two seconds:
             // whatever the palette, it never looks like a piece of the body.
-            const uint8_t pulse = core::wave8(applePulse_.advance(dtMs, 900));
-            f.at(cellX(apple_), cellY(apple_)) = blend(CRGB(255, 20, 10), CRGB(255, 220, 200), pulse);
+            const uint8_t pulse = core::wave8(applePulse_.advance(dtMs, 450));
+            f.at(cellX(apple_), cellY(apple_)) = blend(CRGB(255, 20, 10), CRGB(255, 200, 130), pulse);
 
             // Q8 of 255 / (len - 1), once a frame rather than a division per cell.
             const uint32_t perCell = (uint32_t(255) << 8) / (len_ > 1 ? len_ - 1 : 1);
             for (uint16_t i = 0; i < len_; ++i)
             {
                 const uint8_t c = body_[uint8_t(head_ - i)];
-                // Head to tail through the palette, a little dimmer towards
-                // the end, so the direction of travel reads at a glance.
+                // Head to tail through a part of the palette - one creature, not
+                // a rainbow of stripes - and dimmer towards the end, so the
+                // direction of travel reads at a glance.
                 const auto along = uint8_t((i * perCell) >> 8);
-                CRGB col = p(uint8_t(hue + scale8(along, 160)), uint8_t(255 - scale8(along, 140)));
+                CRGB col = p(uint8_t(hue + scale8(along, 56)), uint8_t(255 - scale8(along, 190)));
                 if (i == len_ - 1 && tailLeaves && len_ > 1) col.nscale8(uint8_t(255 - t));
                 if (i == 0) col = blend(col, CRGB::White, 70);
                 f.at(cellX(c), cellY(c)) = col;
@@ -341,7 +343,7 @@ namespace
         {
             // The finished snake fills the matrix; a rainbow runs from its
             // tail to its head, faster and brighter as the moment builds.
-            const auto shift = uint8_t((uint32_t(timer_) * timer_) >> 14);
+            const auto shift = uint8_t((uint32_t(timer_) * timer_) >> 15);
             for (uint16_t i = 0; i < len_; ++i)
             {
                 const uint8_t c = body_[uint8_t(head_ - i)];
@@ -350,20 +352,16 @@ namespace
             }
         }
 
-        void startBurst(core::Frame& f)
+        void startMelt()
         {
-            // Every cell gets a random colour and a random fade rate; the
-            // ring buffer is free now and holds the rates.
-            for (uint16_t i = 0; i < kCells; ++i)
-            {
-                f[i] = CHSV(random8(), 200, 255);
-                body_[i] = uint8_t(2 + random8(6));
-            }
-            stage_ = Stage::Burst;
+            // Every cell goes out at its own rate; the ring buffer is free now
+            // and holds the rates.
+            for (uint8_t& b : body_) b = uint8_t(2 + random8(6));
+            stage_ = Stage::Melt;
             timer_ = 0;
         }
 
-        void drawBurst(core::Frame& f, uint16_t dtMs)
+        void drawMelt(core::Frame& f, uint16_t dtMs)
         {
             for (uint16_t i = 0; i < kCells; ++i) f[i].fadeToBlackBy(core::dtFade(dtMs, body_[i]));
         }
