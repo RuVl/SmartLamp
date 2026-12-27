@@ -101,7 +101,7 @@ namespace
             if (int16_t(speed) != speedSeen_)
             {
                 speedSeen_ = speed;
-                pxPerS_ = uint16_t(core::sliderMapF(speedSeen_, 0.3f, 6.0f) * 256.0f); // Q8 px/s
+                pxPerS_ = uint16_t(core::sliderMapF(speedSeen_, 0.12f, 5.0f) * 256.0f); // Q8 px/s, 0.8 in the middle
             }
             const uint8_t n = uint8_t(cells);
             move(n, dtMs);
@@ -295,7 +295,7 @@ namespace
     private:
         void move(uint8_t n, uint16_t dtMs)
         {
-            // Positions are Q16, so even 0.3 px/s moves a little every frame
+            // Positions are Q16, so even 0.12 px/s moves a little every frame
             // instead of in visible ticks. A stall moves them a pixel at most.
             const auto dt = int32_t(dtMs > 250 ? 250 : dtMs);
             constexpr int32_t kLo = 0;
