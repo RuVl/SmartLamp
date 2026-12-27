@@ -22,6 +22,7 @@
 #include "core/Env.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
 
@@ -109,7 +110,7 @@ namespace
         static int16_t ridge(uint32_t way, uint8_t x, uint8_t grain, uint16_t lane)
         {
             const uint32_t at = (way >> 8) + uint32_t(x) * 256;   // Q8 px
-            return int16_t(int16_t(inoise8(uint16_t((at * grain) >> 8), lane)) - 128);
+            return int16_t(int16_t(core::noise8(uint16_t((at * grain) >> 8), lane)) - 128);
         }
 
         static CRGB cover(CRGB under, CRGB c, Q8 top, uint8_t y)
@@ -121,14 +122,14 @@ namespace
 
         // The tree line over the wood at a place: firs three pixels apart, each
         // of its own height, on a long wave of forest and clearing.
-        static Q8 firs(uint32_t way, uint8_t x)
+        static Q8 firs(uint64_t way, uint8_t x)
         {
-            const uint32_t at = (way >> 8) + uint32_t(x) * 256;
-            const uint32_t n = at / kFir;
-            const Q8 off = abs(Q8(at % kFir) - kFir / 2);
+            const uint64_t at = (way >> 8) + uint32_t(x) * 256;
+            const auto n = uint32_t(at / kFir);
+            const Q8 off = abs(Q8(at - uint64_t(n) * kFir) - kFir / 2);
             uint16_t h = uint16_t(n * 40503u);
             h = uint16_t((h ^ (h >> 7)) * 2053u);
-            return core::q8(6.6) + ridge(way, x, 10, 40000) * 9 + Q8(h >> 7) - off * 3 / 2;
+            return core::q8(6.6) + ridge(uint32_t(way), x, 10, 40000) * 9 + Q8(h >> 7) - off * 3 / 2;
         }
 
         void land(core::Frame& f) const
@@ -148,11 +149,11 @@ namespace
             for (uint8_t x = kLeft; x <= kRight; ++x)
             {
                 const uint8_t wet = now_ == kTree ? 0 : open(x);
-                const Q8 hillTop = core::q8(8.4) + ridge(way_ / 16, x, 50, 1000) * 7;
+                const Q8 hillTop = core::q8(8.4) + ridge(uint32_t(way_ / 16), x, 50, 1000) * 7;
                 // The wood stops at the river, where only the far bank is left
                 // of it, and stands back from a lone tree.
                 const Q8 woodTop = rock + core::q8Lerp(firs(way_ / 4, x), core::q8(5.2), open(x));
-                const Q8 fieldTop = rock + core::q8(3.5) + ridge((way_ / 8) * 5, x, 30, 20000) * 3;
+                const Q8 fieldTop = rock + core::q8(3.5) + ridge(uint32_t(way_ * 5 / 8), x, 30, 20000) * 3;
                 for (uint8_t y = kSill; y < 13; ++y)
                 {
                     CRGB& px = f.at(x, y);
@@ -329,7 +330,7 @@ namespace
             for (uint8_t x = kLeft; x <= kRight; ++x)
             {
                 const Q8 at = core::q8(int(x)) - from;
-                const uint16_t on = at < -128 || at > length + 128 ? 0 : 256;
+                const uint16_t on = strip(at - length / 2, length / 2);
                 if (on == 0) continue;
                 const Q8 bay = at < 0 ? 0 : at % core::q8(10);
                 const Q8 slant = core::q8(3) + (bay < core::q8(5) ? bay : core::q8(10) - bay) * 2;
@@ -339,7 +340,7 @@ namespace
                     uint16_t a = strip(h - slant, core::q8(1.4));
                     const uint16_t chord = strip(h - core::q8(13.5), core::q8(0.7));
                     if (chord > a) a = chord;
-                    core::plot(f, x, y, iron, core::Blend::Over, a);
+                    core::plot(f, x, y, iron, core::Blend::Over, uint16_t(uint32_t(a) * on >> 8));
                 }
             }
         }
@@ -441,7 +442,9 @@ namespace
 
         static constexpr int32_t kFir = 3 * 256;
 
-        uint32_t way_ = 0;    // Q16 px of the track side
+        // Q16 px of the track side. 64 bits: every layer takes its own share of
+        // it, and a wrap in 32 would swap the whole landscape at once.
+        uint64_t way_ = 0;
         uint32_t rock_ = 0;   // ms
         uint32_t gone_ = 0;   // Q16 px what goes past has gone
         int32_t glowAt_ = 0;  // Q8 x of the light outside

@@ -21,6 +21,7 @@
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Flash.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
@@ -97,6 +98,8 @@ namespace
                 flakes_[i].y = int16_t(random16(16 * 256));
             }
             flakes_[0].y = -1;
+            if (uint8_t(outside) != 0)
+                for (Flake& k : flakes_) k.y = -1;
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
@@ -172,7 +175,8 @@ namespace
                 if (k.y < 0)
                 {
                     // The big one waits its turn; behave() sends it.
-                    if (i == 0 || !snowing) continue;
+                    // The rest come one by one when the snow is switched on.
+                    if (i == 0 || !snowing || random8(80) != 0) continue;
                     launch(i);
                 }
                 // 0.7..1.4 px/s, the big one slowly.
@@ -192,7 +196,7 @@ namespace
         {
             for (uint8_t x = 0; x < f.width(); ++x)
             {
-                const uint8_t n = inoise8(uint16_t(clock_ >> 10), uint16_t(core::isin8(uint8_t(x * 16)) * 2));
+                const uint8_t n = core::noise8(uint16_t(clock_ >> 10), uint16_t(core::isin8(uint8_t(x * 16)) * 2));
                 f.at(x, kSill) = CRGB(66, 26, 6).nscale8_video(uint8_t(190 + n / 4));
                 for (uint8_t y = 0; y < kSill; ++y)
                     f.at(x, y) = CRGB(20, 6, 1).nscale8_video(uint8_t(120 + n / 2));
@@ -307,10 +311,14 @@ namespace
                 }
         }
 
-        // How much of its own cell (i, j) the head covers.
-        static uint8_t fur(int8_t i, int8_t j)
+        // How much of its own cell (i, j) the head covers. The tip of a
+        // flicking ear is taken off here, in the sprite: the head breathes
+        // across rows, and a row of pixels would cut into the ear below.
+        [[nodiscard]] uint8_t fur(int8_t i, int8_t j, uint8_t flick) const
         {
-            return i >= 0 && j >= 0 && i < kHeadW && j < kHeadH ? CORE_READ_BYTE(&kHead[j][i]) : 0;
+            if (i < 0 || j < 0 || i >= kHeadW || j >= kHeadH) return 0;
+            const uint8_t c = CORE_READ_BYTE(&kHead[j][i]);
+            return flick != 0 && j == kHeadH - 1 && (i < kHeadW / 2) == earLeft_ ? uint8_t(c * (256 - flick) >> 8) : c;
         }
 
         void head(const core::Frame& f, uint8_t breath, CRGB eye) const
@@ -329,11 +337,10 @@ namespace
                     // The four cells of the sprite this pixel looks at.
                     const auto i = int8_t(x - wx);
                     const auto j = int8_t(y - wy);
-                    uint32_t cover = fur(i, j) * (256 - fx) * (256 - fy) + fur(int8_t(i - 1), j) * fx * (256 - fy) +
-                                     fur(i, int8_t(j - 1)) * (256 - fx) * fy + fur(int8_t(i - 1), int8_t(j - 1)) * fx * fy;
+                    uint32_t cover = fur(i, j, flick) * (256 - fx) * (256 - fy) + fur(int8_t(i - 1), j, flick) * fx * (256 - fy) +
+                                     fur(i, int8_t(j - 1), flick) * (256 - fx) * fy + fur(int8_t(i - 1), int8_t(j - 1), flick) * fx * fy;
                     cover >>= 16;
                     cover += cover >> 7;   // 255 is all of the pixel
-                    if (flick != 0 && j >= kHeadH - 1 && (i < kHeadW / 2) == earLeft_) cover = cover * (256 - flick) >> 8;
                     core::plot(f, kHeadX + x, kHeadY + y, coat_, core::Blend::Over, uint16_t(cover));
                 }
             // The flicked ear goes out sideways while its tip folds.

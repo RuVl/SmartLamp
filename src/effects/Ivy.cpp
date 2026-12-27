@@ -213,9 +213,18 @@ namespace
                 // uneven ends.
                 CRGB d = c;
                 d.nscale8(uint8_t(255 - gone));
+                // The shoot comes up out of the ground, and at the top it stops
+                // growing: neither is there at once.
+                CRGB tip = tone(uint8_t(mood), 2);
+                if (i == 0)
+                {
+                    d.nscale8(uint8_t(k > 255 ? 255 : k));
+                    tip.nscale8(uint8_t(k > 255 ? 255 : k));
+                }
+                if (i + 2 == v.n) tip.nscale8(uint8_t(k > 255 ? 0 : 255 - k));
                 core::pointWu(f, x0, y0, d, core::Blend::Max);
                 core::pointWu(f, (x0 + x1) / 2, (y0 + y1) / 2, d, core::Blend::Max);
-                if (k < 256) core::pointWu(f, x1, y1, tone(uint8_t(mood), 2), core::Blend::Max);
+                if (k < 256) core::pointWu(f, x1, y1, tip, core::Blend::Max);
             }
         }
 

@@ -132,8 +132,9 @@ def metrics(shade, frames, fps):
     a, b = d[:-1], d[1:]
     trembling = (a * b < 0) & (np.abs(a) >= 3) & (np.abs(b) >= 3)
     slow = look[::int(rate)].reshape(len(look[::int(rate)]), -1, 3)  # one a second
-    dist = np.sqrt(((slow[:, None] - slow[None]) ** 2).sum(-1)).mean(-1)
     n = len(slow)
+    # Row by row: all pairs at once take gigabytes on a ten-minute run.
+    dist = np.stack([np.sqrt(((slow - s) ** 2).sum(-1)).mean(-1) for s in slow])
     lag = min(60, n // 2)
     novelty = float(np.mean([dist[i, i + lag] for i in range(n - lag)]))
     back = [dist[i, : i - 20].min() for i in range(21, n)]
@@ -144,7 +145,7 @@ def metrics(shade, frames, fps):
         "jolt": round(float(np.abs(d).mean(1).max()), 2),
         "flicker": round(float(trembling.sum() / (len(d) / rate)), 2),
         "novelty": round(novelty, 1),
-        "loop": round(float(np.median(back)) / novelty, 2) if back and novelty > 0.5 else 0.0,
+        "loop": round(float(np.median(back)) / novelty, 2) if back and novelty > 0.5 else "-",
     }
 
 

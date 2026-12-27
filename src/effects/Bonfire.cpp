@@ -19,6 +19,7 @@
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 
 namespace
@@ -114,7 +115,7 @@ namespace
             // back over kFlareMs.
             const auto flare = uint8_t((uint32_t(flareMs_) * 255) / kFlareMs);
             // The fire swells and sinks by itself, over ten seconds or so.
-            const uint8_t draught = inoise8(uint16_t(clock_ / 40), 3000);
+            const uint8_t draught = core::noise8(uint16_t(clock_ / 40), 3000);
             const auto loss = uint8_t(loss_ + (int16_t(128 - draught) >> 4) - ((uint16_t(loss_) * flare) >> 9));
             const auto rise = uint16_t(rise_ >> 8);
             const auto z = uint16_t(z_ >> 8);
@@ -128,7 +129,7 @@ namespace
 
             // The wall glow flickers with the fire; drawn first, the flame
             // goes on top of it.
-            const uint8_t flick = inoise8(uint16_t(clock_), 777);
+            const uint8_t flick = core::noise8(uint16_t(clock_), 777);
             int16_t energy = int16_t(150 + (flick >> 1) - loss + (flare >> 2));
             if (energy > 255) energy = 255;
             const uint8_t wall = glow.on() ? uint8_t(energy / 6) : 0;
@@ -137,7 +138,7 @@ namespace
             {
                 // The flame's centre line bends with the wind, more towards the
                 // top; and a slow sway of its own on top of that.
-                const int32_t sway = (int32_t(inoise8(uint16_t(y * 30), uint16_t(clock_ >> 2))) - 128) * y / 4;
+                const int32_t sway = (int32_t(core::noise8(uint16_t(y * 30), uint16_t(clock_ >> 2))) - 128) * y / 4;
                 const int32_t cx = core::q8(7.5) + (lean_ * y) / 12 + sway;
                 const int16_t lift = int16_t(y <= 2 ? 0 : (y - 2) * loss);
                 const int16_t bed = int16_t((y <= 2 ? 70 : (y == 3 ? 40 : (y == 4 ? 15 : 0))) + (y < 6 ? flare / 4 : 0));
@@ -162,7 +163,7 @@ namespace
                             // Noise is read along the bent centre line too, so the
                             // tongues lean with the flame instead of sliding through it.
                             const auto nx = uint16_t((dx * 40) >> 8);
-                            int16_t n = int16_t(inoise8(uint16_t(nx + 1000), uint16_t(y * 15 - rise), z));
+                            int16_t n = int16_t(core::noise8(uint16_t(nx + 1000), uint16_t(y * 15 - rise), z));
                             n = int16_t(((n - 128) * 3) / 2 + 128);
                             target = int16_t(target + n);
                         }
@@ -201,7 +202,7 @@ namespace
                 {
                     const int16_t up = int16_t(int16_t(CORE_READ_BYTE(&kHeap[x])) - y * 16);
                     if (up <= 0) continue;
-                    const uint8_t n = inoise8(uint16_t(x * 70), uint16_t(y * 90), t);
+                    const uint8_t n = core::noise8(uint16_t(x * 70), uint16_t(y * 90), t);
                     const uint8_t g = n < 70 ? 0 : (n > 190 ? 255 : uint8_t((n - 70) * 17 / 8));
                     const CRGB coal = blend(CRGB(70, 6, 0), CRGB(255, 70, 4), g);
                     CRGB& px = f.at(x, y);
@@ -228,7 +229,7 @@ namespace
                 if (e.heat == 0) continue;
                 // Turbulent air: the sideways speed follows a noise field, plus
                 // the wind, so an ember spirals rather than jitters.
-                const int16_t turb = int16_t(inoise8(uint16_t(e.x >> 3), uint16_t(e.y >> 3), t)) - 128;
+                const int16_t turb = int16_t(core::noise8(uint16_t(e.x >> 3), uint16_t(e.y >> 3), t)) - 128;
                 int16_t vx = int16_t(e.vx + ((turb * int16_t(dtMs)) >> 8) + ((lean_ * int16_t(dtMs)) >> 11));
                 vx = int16_t(vx - vx * int16_t(dtMs) / 128);
                 e.vx = int8_t(vx > 100 ? 100 : (vx < -100 ? -100 : vx));

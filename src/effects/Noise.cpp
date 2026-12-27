@@ -20,6 +20,7 @@
 #include "core/Cylinder.h"
 #include "core/Flash.h"
 #include "core/FrameOps.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 
@@ -159,8 +160,10 @@ namespace
 
             const uint32_t d = uint32_t(rate_) * dtMs;
             // The centre's path bends slowly: along a straight one two sides
-            // of the lamp would drift sideways for ever.
-            const uint16_t heading = heading_.advance(dtMs, 9); // a turn in ~2 min
+            // of the lamp would drift sideways for ever, and an even bend is
+            // a circle, the same clouds again every lap. So it wanders, as
+            // fast as the clouds do: a new direction every five cells or so.
+            const uint16_t heading = heading_.advance(dtMs, rate_ / 5u);
             cu_ += uint32_t(int32_t(d >> 6) * (core::icos16(heading) >> 9));
             cv_ += uint32_t(int32_t(d >> 6) * (core::isin16(heading) >> 9));
             // The ring's turn: 65536 is once round; as noise units it is
@@ -182,7 +185,7 @@ namespace
                 {
                     // Perlin noise keeps to the middle, ~50..205: stretched so
                     // the valleys reach the dark and the peaks the light.
-                    int32_t n = (int32_t(inoise8(ring.u(x), ring.v(x), ny)) - cut) * 2;
+                    int32_t n = (int32_t(core::noise8(ring.u(x), ring.v(x), ny)) - cut) * 2;
                     n = n < 0 ? 0 : n > 255 ? 255 : n;
                     uint16_t& cell = field_[y][x];
                     cell = uint16_t(cell + (((n << 8) - int32_t(cell)) * pull >> 8));
@@ -215,7 +218,7 @@ namespace
         CRGB pal_[16];
         uint32_t turn_ = 0, y_ = 0, cu_ = 0, cv_ = 0; // Q12
         uint32_t walk_ = 0;                           // ms since the last change began
-        core::Phase heading_;
+        core::Drift heading_;
         uint16_t rate_ = 0, zoom_ = 128;
         int16_t speedSeen_ = -1, sizeSeen_ = -1;
         uint8_t trait_[kTraits] = {};

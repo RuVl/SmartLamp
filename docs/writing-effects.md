@@ -390,7 +390,8 @@ static assertion failed: MyEffect does not fit into EFFECT_ARENA_SIZE
 ## Что доступно из FastLED
 
 Вся цветовая математика: `CRGB`, `CHSV`, палитры (`HeatColor`, `ColorFromPalette`,
-`LavaColors_p`), шум (`inoise8`, `inoise16`), `random8`, `qadd8`, `qsub8`, `blend`,
+`LavaColors_p`), шум (`core::noise8` из `core/Noise.h` — тот же `inoise8`, но самая тёмная
+точка поля не вспыхивает белым; `inoise16`), `random8`, `qadd8`, `qsub8`, `blend`,
 `fadeToBlackBy`, `nscale8`. Это ровно тот инструментарий, из которого собираются
 красивые эффекты в двадцать строк.
 
@@ -418,7 +419,7 @@ newlib в DRAM.
   свечения вокруг точки, отталкивания и поиска ближайшей ячейки, иначе стык станет
   стеной.
 - `core::CylNoise` — шум, замкнутый в кольцо. Столбцы лежат на окружности в плоскости
-  шума, высота идёт по третьей оси: `inoise8(ring.u(x), ring.v(x), y * step + t)`.
+  шума, высота идёт по третьей оси: `core::noise8(ring.u(x), ring.v(x), y * step + t)`.
   Время сдвигает центр окружности или поворачивает её (`setup`).
 - Частицы и спрайты проходят через стык, а не отражаются: `x = core::wrapQ8(x + vx)`.
 - Узоры с центром (радар, тоннель, калейдоскоп) можно сделать двумя способами. Первый —
@@ -603,7 +604,7 @@ f.at(x, y) = p(index, bri);                                // index 0..255 — �
 
 ```cpp
 nu, nv = кольцо(x), повёрнутое на sway, + центр (cu, cv);      // точка столбца на кольце
-int16_t n = inoise8(nu, nv, y * stepY_ - rise);                 // шум, едущий вверх
+int16_t n = core::noise8(nu, nv, y * stepY_ - rise);                 // шум, едущий вверх
 n = (n - 128) * 3 / 2 + 128;                                    // контраст
 target = n + bed - lift - kTrim;                                // угли, остывание
 ```

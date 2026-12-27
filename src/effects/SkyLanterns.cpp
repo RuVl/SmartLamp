@@ -16,6 +16,7 @@
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
 
@@ -232,14 +233,14 @@ namespace
 
             const Q8 y = Q8(l.y >> 8);
             // The breeze: read lower down later, so a gust climbs.
-            const auto gust = int16_t(int16_t(inoise8(uint16_t(air_ >> 9), uint16_t(y / 8 + 4096))) - 128);
+            const auto gust = int16_t(int16_t(core::noise8(uint16_t(air_ >> 9), uint16_t(y / 8 + 4096))) - 128);
             const Q8 x = l.x + (int32_t(gust) * 5 * (64 + (pace >> 1))) / 192;
 
             // A candle: breathes deep and slow, trembles faint and fast.
             const auto t = uint16_t(air_ >> 6);
             const auto own8 = uint16_t(l.seed * 251);
-            int16_t glow = int16_t(215 + (int16_t(inoise8(own8, t)) - 128) * 3 / 4 +
-                                   (int16_t(inoise8(uint16_t(own8 + 9000), uint16_t(t * 5))) - 128) / 6);
+            int16_t glow = int16_t(215 + (int16_t(core::noise8(own8, t)) - 128) * 3 / 4 +
+                                   (int16_t(core::noise8(uint16_t(own8 + 9000), uint16_t(t * 5))) - 128) / 6);
             if (glow > 255) glow = 255;
             if (glow < 120) glow = 120;
             bag(f, x, y, d, scale8(uint8_t(glow), CORE_READ_BYTE(&kDepth[d].light)));

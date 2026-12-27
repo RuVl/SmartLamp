@@ -11,6 +11,7 @@
 #include "core/Curve.h"
 #include "core/Cylinder.h"
 #include "core/Fixed.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 
 namespace
@@ -136,7 +137,7 @@ namespace
                 // liquid is thick, so velocity follows buoyancy closely.
                 b.vy += ((b.heat - 0.5f) * 2.4f - b.vy * 1.5f) * dt;
                 // A slow sideways meander, different for every blob.
-                const float wander = (float(inoise8(uint16_t(i * 900), uint16_t(clock_ / 25))) - 128.0f) * (1.0f / 128.0f);
+                const float wander = (float(core::noise8(uint16_t(i * 900), uint16_t(clock_ / 25))) - 128.0f) * (1.0f / 128.0f);
                 b.vx += (wander * 0.6f - b.vx * 1.2f) * dt;
 
                 // Blobs push each other aside rather than piling into one.
@@ -194,7 +195,7 @@ namespace
                 const auto a = uint16_t(uint32_t(x) * 65536u / kW);
                 const auto u = uint16_t(32768 + ((kRing * core::icos16(a)) >> 15));
                 const auto v = uint16_t(32768 + ((kRing * core::isin16(a)) >> 15));
-                const uint16_t pool = uint16_t(330 + (inoise8(u, v, t8) >> 1)); // rows x 256
+                const uint16_t pool = uint16_t(330 + (core::noise8(u, v, t8) >> 1)); // rows x 256
                 // A blob's distance across the lamp is the same in the whole
                 // column: worked out (the short way round) once per column.
                 int32_t dxs[kMaxBlobs];

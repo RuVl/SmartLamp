@@ -25,6 +25,7 @@
 #include "core/Draw.h"
 #include "core/Font.h"
 #include "core/FrameOps.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
 
@@ -176,7 +177,7 @@ namespace
             const CRGB c1 = color.rgb();
             const CRGB c2 = color2.rgb();
             // A slow, faint hum of the whole sign: alive, not static.
-            const uint8_t hum = uint8_t(235 + scale8(inoise8(uint16_t(hum_ / 3), 7), 20));
+            const uint8_t hum = uint8_t(235 + scale8(core::noise8(uint16_t(hum_ / 3), 7), 20));
             Q8 x = x0;
             do
             {

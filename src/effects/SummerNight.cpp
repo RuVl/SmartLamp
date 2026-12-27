@@ -137,6 +137,7 @@ namespace
                 meteorWait_ -= dtMs;
                 return;
             }
+            meteorWait_ = 0;
             if (meteorAt_ == 0)
             {
                 meteorX_ = random8();

@@ -62,11 +62,11 @@ namespace core
     // Noise that closes round the lamp. Column x is put on a circle in the
     // noise plane, so column width-1 and column 0 are neighbours there too;
     // the height is the third noise axis. Feed u(x), v(x) and your y to
-    // inoise8/inoise16:
+    // noise8 (core/Noise.h) or inoise16:
     //
     //   core::CylNoise ring;                         // effect state, 64 B
     //   ring.setup(40, zoomAngle, t >> 4, t >> 5);   // per frame or on change
-    //   inoise8(ring.u(x), ring.v(x), y * 40 + rise);
+    //   core::noise8(ring.u(x), ring.v(x), y * 40 + rise);
     //
     // `step` is the noise distance between neighbouring columns (what an
     // effect multiplied x by for flat noise). `turn` (65536 = once round)

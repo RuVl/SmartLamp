@@ -321,7 +321,9 @@ namespace
             // What the gust does to it, eased in and out.
             const int32_t wantCarry = int32_t(gustDir_) * gust_ * (4 + (l.own & 3));
             l.carry = int16_t(l.carry + (wantCarry - l.carry) * int32_t(dt) / 900);
-            l.lift = int16_t(l.lift - int32_t(l.lift) * dt / 1800);
+            // Rounded up: truncated, the last of the lift would never go, and
+            // a leaf that is still lifted does not land.
+            if (l.lift > 0) l.lift = int16_t(l.lift - (int32_t(l.lift) * dt + 1799) / 1800);
 
             const int32_t vx = ((glide * 760) >> 15) + l.carry;
             const int32_t vy = -(130 + fast) + l.lift + gust_;
@@ -340,7 +342,10 @@ namespace
                 l.wait = random16(300, 3000);
                 return;
             }
-            draw(f, l, glide);
+            // Goes out as it sinks: the heap is lower next door, and there the
+            // leaf would still show when it is let go.
+            const Q8 sunk = Q8(heap_[col]) - l.y;
+            draw(f, l, glide, uint16_t(sunk <= 0 ? 256 : sunk >= kSunk ? 0 : 256 - sunk * 256 / kSunk));
         }
 
         void bump(uint8_t x, uint16_t by)
@@ -348,7 +353,7 @@ namespace
             if (heap_[x] + due_[x] < 1000) due_[x] = int16_t(due_[x] + by);
         }
 
-        void draw(const core::Frame& f, const Leaf& l, int32_t glide) const
+        void draw(const core::Frame& f, const Leaf& l, int32_t glide, uint16_t cover) const
         {
             const uint8_t m = uint8_t(mood);
             CRGB c = leafColour(m, l.hue);
@@ -360,7 +365,7 @@ namespace
             const Q8 len = 480;
             // Tilted along the path: up to 40 degrees either way.
             const auto angle = uint8_t(-(glide * 28 >> 15));
-            core::leafWu(f, l.x, l.y, angle, len, wid, c, core::LeafTip::Pointed);
+            core::leafWu(f, l.x, l.y, angle, len, wid, c, core::LeafTip::Pointed, core::Blend::Over, cover);
         }
 
         // Dithered, so a crawl of a fraction of a unit a frame still moves.

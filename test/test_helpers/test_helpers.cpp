@@ -13,6 +13,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "core/Noise.h"
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/FrameOps.h"
@@ -494,6 +495,17 @@ namespace {
     }
 }
 
+// FastLED's own answer here is 255 between two neighbours at 0.
+static void test_noise_does_not_wrap_at_its_darkest() {
+    TEST_ASSERT_EQUAL_UINT8(0, core::noise8(7553, 2183));
+    TEST_ASSERT_EQUAL_UINT8(0, core::noise8(7554, 2183));
+    for (uint32_t i = 0; i < 200000; ++i) {
+        const auto x = uint16_t(i * 7919), y = uint16_t(i * 104729 >> 3);
+        const uint8_t a = core::noise8(x, y), b = core::noise8(uint16_t(x + 1), y);
+        TEST_ASSERT_TRUE(a > b ? a - b < 40 : b - a < 40);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_isqrt_is_floor_sqrt);
@@ -514,6 +526,7 @@ int main() {
     RUN_TEST(test_shift_moves_and_wraps);
     RUN_TEST(test_shift_row_subpixel);
     RUN_TEST(test_mirrors);
+    RUN_TEST(test_noise_does_not_wrap_at_its_darkest);
     RUN_TEST(test_dt_fade_matches_frame_rate);
     RUN_TEST(test_polar_table_is_symmetric);
     RUN_TEST(test_palette_catalogue_matches_options);

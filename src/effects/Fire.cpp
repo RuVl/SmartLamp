@@ -15,6 +15,7 @@
 #include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Flash.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 
 namespace
@@ -184,7 +185,7 @@ namespace
                 // units, as a sideways shift; one column is stepX_ of them and
                 // the whole ring 65536 of turn.
                 const int16_t sway =
-                    int16_t((int16_t(inoise8(uint16_t(y * 40), uint16_t(drift_ >> 8))) - 128) * y / 8);
+                    int16_t((int16_t(core::noise8(uint16_t(y * 40), uint16_t(drift_ >> 8))) - 128) * y / 8);
                 const auto turn = uint16_t((int32_t(sway) * turnPerUnit_) >> 8);
                 const int32_t ct = core::icos16(turn);
                 const int32_t st = core::isin16(turn);
@@ -207,7 +208,7 @@ namespace
                     const uint16_t ny = uint16_t(y * stepY_ - rise);
                     // inoise8 hugs the middle of its range; stretch it so a
                     // tongue is either clearly burning or clearly gone.
-                    int16_t n = int16_t(inoise8(nu, nv, ny));
+                    int16_t n = int16_t(core::noise8(nu, nv, ny));
                     n = int16_t(((n - 128) * 3) / 2 + 128);
 
                     // No taper towards the sides: a cylinder has none. The
@@ -256,7 +257,7 @@ namespace
                 s.y = int16_t(s.y + int16_t((uint32_t(sparkRise_) * s.vy * dtMs) >> 16));
                 // Sideways along a slow noise curve per spark: a random step
                 // every frame would make it jitter instead of drift.
-                const int16_t wob = int16_t(inoise8(uint16_t(i * 97), uint16_t(s.y)) - 128);
+                const int16_t wob = int16_t(core::noise8(uint16_t(i * 97), uint16_t(s.y)) - 128);
                 // Round the lamp, not off its side.
                 s.x = int16_t(core::wrapQ8(s.x + ((wob * int16_t(dtMs)) >> 7)));
                 const uint8_t decay = uint8_t(1 + (dtMs * 3 >> 4));

@@ -193,7 +193,7 @@ namespace
         }
 
         // A ship far out: its light creeps half way round the horizon, passes
-        // behind the tower and is gone for a minute or two.
+        // behind the tower and is gone for half a minute or so.
         void ship(core::Frame& f, uint16_t dtMs)
         {
             if (shipWait_ > dtMs)

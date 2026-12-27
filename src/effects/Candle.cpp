@@ -19,6 +19,7 @@
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 
@@ -95,7 +96,7 @@ namespace
             const float mood = 0.3f + float(air_.advance(dtMs, 60)) / 65536.0f; // 0.3 .. 1.3
             clock_ += uint32_t(dtMs) * 4; // a noise cell a second: the pace of air
             const uint16_t tc = uint16_t(clock_ >> 4);
-            const float turb = float(int16_t(inoise8(tc, 1000)) - 128) / 128.0f;
+            const float turb = float(int16_t(core::noise8(tc, 1000)) - 128) / 128.0f;
             float force = turb * amp_ * mood * 110.0f;
             if (float(random16()) < gustRate_ * mood * dt * 65535.0f)
                 vel_ += (float(random8()) - 127.5f) / 127.5f * amp_ * 10.0f;
@@ -117,7 +118,7 @@ namespace
 
             // Height breathes with a faster noise and shrinks when the flame is
             // bent over, as a guttering flame does; brightness follows.
-            const uint8_t breath = inoise8(uint16_t(tc * 5 / 2), 5000);
+            const uint8_t breath = core::noise8(uint16_t(tc * 5 / 2), 5000);
             const float bend = sway_ < 0 ? -sway_ : sway_;
             float hpx = h0_ + (float(breath) - 128.0f) / 128.0f * (0.4f + amp_ * 0.35f) - bend * 0.45f;
             if (hpx < 3.0f) hpx = 3.0f;
@@ -192,7 +193,7 @@ namespace
                 if (age < 0 || age > 2400) continue;
                 const int32_t born = int32_t(out) - age;           // when it left
                 const auto y = core::Q8(core::q8(kWaxTop + 1) + (age * 256 * 4) / 1000); // 4 px/s
-                const int32_t sw = int32_t(inoise8(uint16_t(y >> 1), uint16_t(clock_ >> 5))) - 128;
+                const int32_t sw = int32_t(core::noise8(uint16_t(y >> 1), uint16_t(clock_ >> 5))) - 128;
                 const auto x = core::Q8(kCx + ((sw * (age + 200)) >> 8));
                 // Older dots and later wisps are fainter.
                 const int32_t fade = (2400 - age) * (4000 - (born > 4000 ? 4000 : born)) / 4000;

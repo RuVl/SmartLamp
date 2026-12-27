@@ -7,6 +7,7 @@
 #include "core/Env.h"
 #include "core/Fixed.h"
 #include "core/Flash.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 
 namespace
@@ -187,7 +188,7 @@ namespace
                 const uint8_t at = CORE_READ_BYTE(&kStars[i]);
                 const auto x = uint8_t(at >> 4);
                 const auto y = uint8_t(f.height() - 1 - (at & 15));
-                const uint8_t n = inoise8(uint16_t(i * 1000), t);
+                const uint8_t n = core::noise8(uint16_t(i * 1000), t);
                 const uint8_t b = scale8(qsub8(n, 60), fade);
                 f.at(x, y) += CRGB(scale8(b, 120), scale8(b, 120), scale8(b, 150));
             }

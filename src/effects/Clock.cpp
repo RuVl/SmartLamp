@@ -25,6 +25,7 @@
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Font.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 
@@ -162,7 +163,7 @@ namespace
                 return CHSV(uint8_t((x + y) * 6 + (hue_ >> 8)), 230, 255);
             case 2:   // the two picked colours flowing into each other
             {
-                const uint8_t n = inoise8(uint16_t(x * 45), uint16_t(y * 45), uint16_t(noise_ >> 4));
+                const uint8_t n = core::noise8(uint16_t(x * 45), uint16_t(y * 45), uint16_t(noise_ >> 4));
                 // inoise8 rarely leaves 50..200: stretch that to the full mix.
                 const uint8_t t = qsub8(n, 50);
                 return blend(digits_, accent_, qadd8(t, t));

@@ -19,6 +19,7 @@
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Flash.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
@@ -98,7 +99,7 @@ namespace
             const uint32_t moved = uint32_t(rate_) * dtMs;   // Q8 ms
             clock_ += moved;
 
-            colours(now);
+            colours(now, dtMs);
             lights(now, dtMs);
             storm(dtMs);
 
@@ -133,27 +134,43 @@ namespace
         {
             const core::Clock& c = core::env().clock;
             const auto w = uint8_t(when);
-            day_ = c.valid ? c.day : 0;
+            day_ = c.valid && w == 0 ? c.day : ownDay_;
             if (w == 1) return at(20, 0);
             if (w == 0 && c.valid) return at(c.hour, c.minute) + c.second;
             // A day in about twelve minutes. The evening is what one looks
             // at: the small hours and the noon pass three times as fast.
             const uint32_t s = dayMs_ / 1000;
             const bool dull = (s > at(1, 30) && s < at(6, 30)) || (s > at(10, 0) && s < at(15, 0));
-            dayMs_ = (dayMs_ + uint32_t(dtMs) * (dull ? 240 : 80)) % (kDayS * 1000UL);
+            dayMs_ += uint32_t(dtMs) * (dull ? 240 : 80);
+            if (dayMs_ >= kDayS * 1000UL)
+            {
+                dayMs_ %= kDayS * 1000UL;
+                ++ownDay_;
+            }
             return dayMs_ / 1000;
         }
 
-        void colours(uint32_t now)
+        static void toward(CRGB& c, CRGB want, uint8_t by)
+        {
+            for (uint8_t k = 0; k < 3; ++k)
+                c.raw[k] = c.raw[k] < want.raw[k] ? (want.raw[k] - c.raw[k] > by ? uint8_t(c.raw[k] + by) : want.raw[k])
+                                                  : (c.raw[k] - want.raw[k] > by ? uint8_t(c.raw[k] - by) : want.raw[k]);
+        }
+
+        void colours(uint32_t now, uint16_t dtMs)
         {
             uint8_t i = 0;
             while (i + 2 < kKeys && now >= CORE_READ_BYTE(&kSkyKeys[i + 1][0]) * 360UL) ++i;
             const uint32_t t0 = CORE_READ_BYTE(&kSkyKeys[i][0]) * 360UL;
             const uint32_t t1 = CORE_READ_BYTE(&kSkyKeys[i + 1][0]) * 360UL;
             const auto t = uint8_t((now - t0) * 255 / (t1 - t0));
-            top_ = blend(key(i, 0), key(uint8_t(i + 1), 0), t);
-            low_ = blend(key(i, 1), key(uint8_t(i + 1), 1), t);
-            snow_ = blend(key(i, 2), key(uint8_t(i + 1), 2), t);
+            // The time itself may jump - the clock syncs, the setting changes -
+            // and the sky then takes a few seconds to get there.
+            slew_ += dtMs;
+            const auto by = uint8_t(settled_ ? (slew_ / 25 > 255 ? 255 : slew_ / 25) : 255);
+            slew_ %= 25;
+            CRGB* const now3[3] = {&top_, &low_, &snow_};
+            for (uint8_t k = 0; k < 3; ++k) toward(*now3[k], blend(key(i, k), key(uint8_t(i + 1), k), t), by);
             // Stars and the moon need a dark sky; its blue tells how dark.
             night_ = top_.b >= 41 ? 0 : (top_.b <= 9 ? 255 : uint8_t((41 - top_.b) * 8 - 1));
         }
@@ -340,7 +357,7 @@ namespace
         {
             const uint8_t on = ease8InOutCubic(uint8_t(lit_[which] >> 8));
             // A lamp and a stove behind the curtain: the light breathes.
-            const uint8_t n = inoise8(uint16_t(clock_ >> 10), uint16_t(which * 1000));
+            const uint8_t n = core::noise8(uint16_t(clock_ >> 10), uint16_t(which * 1000));
             const uint8_t live = uint8_t(200 + scale8(n, 55));
             const CRGB glass = CRGB(low_).nscale8_video(90);
             // The stove shows once the sky is dark: by day the pane is a pane.
@@ -375,9 +392,10 @@ namespace
                 const uint32_t fall = k.sub + moved * (256u + k.depth) / 1000u;
                 k.sub = uint8_t(fall);
                 k.y = int16_t(k.y - int32_t(fall >> 8));
-                if (k.y < 0)
+                // A whole pixel below the ground: at 0 it is still in full view.
+                if (k.y < -256)
                 {
-                    k.y = int16_t(k.y + 16 * 256);
+                    k.y = int16_t(k.y + 17 * 256);
                     k.x = int16_t(random16(16 * 256));
                     k.depth = random8();
                 }
@@ -413,6 +431,8 @@ namespace
         uint8_t day_ = 0;
         bool walkLeft_ = false;
         bool settled_ = false;
+        uint8_t ownDay_ = 0;       // counts the days of its own, for the bedtimes
+        uint32_t slew_ = 0;
     };
 }
 

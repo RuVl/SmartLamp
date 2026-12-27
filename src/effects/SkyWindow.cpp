@@ -19,6 +19,7 @@
 #include "core/Cylinder.h"
 #include "core/Draw.h"
 #include "core/Env.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
@@ -173,7 +174,7 @@ namespace
                 const auto y = uint8_t(kHorizon + 3 + hash8(uint16_t(i * 57 + 3)) % (f.height() - kHorizon - 3));
                 const Q8 dx = core::dxWrapQ8(core::q8(x) - moonX), dy = core::q8(y) - moonY;
                 if (dx < 1000 && dx > -1000 && dy < 1000 && dy > -1000) continue;
-                const uint8_t tw = inoise8(uint16_t(i * 400), uint16_t(twinkle_ / 12));
+                const uint8_t tw = core::noise8(uint16_t(i * 400), uint16_t(twinkle_ / 12));
                 const uint8_t b = scale8(night, uint8_t(14 + i * 4 + scale8(tw, 80)));
                 f.at(x, y) += CRGB(b, b, uint8_t(b * 7 / 8));
             }
@@ -293,7 +294,7 @@ namespace
                 const uint8_t band = y < 11 ? uint8_t((y - 7) * 70) : uint8_t((15 - y) * 60);
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    const uint8_t n = inoise8(ring.u(x), ring.v(x), uint16_t(y * 60));
+                    const uint8_t n = core::noise8(ring.u(x), ring.v(x), uint16_t(y * 60));
                     const uint8_t a = scale8(qsub8(n, 100), band);
                     if (a == 0) continue;
                     CRGB& px = f.at(x, y);
@@ -316,7 +317,7 @@ namespace
                 for (uint8_t y = 0; y < kHorizon; ++y)
                     for (uint8_t x = 0; x < f.width(); ++x)
                     {
-                        const uint8_t wave = inoise8(ring.u(x), ring.v(x), uint16_t(y * 90 + t));
+                        const uint8_t wave = core::noise8(ring.u(x), ring.v(x), uint16_t(y * 90 + t));
                         CRGB w = blend(horizon_, top_, uint8_t((kHorizon - y) * 50));
                         w.nscale8_video(uint8_t(70 + scale8(wave, 60)));
                         if (dayP >= 0)
