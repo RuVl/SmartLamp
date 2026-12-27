@@ -131,7 +131,7 @@ namespace
             const Q8 side = (i & 2) != 0 ? core::q8(4.3) : core::q8(8);
             for (uint8_t attempt = 0; attempt < 6; ++attempt)
             {
-                l.x = front ? int16_t(side + random16(core::q8(2.7))) : int16_t(random16(core::q8(16)));
+                l.x = front && (d == 2 || attempt < 3) ? int16_t(side + random16(core::q8(2.7))) : int16_t(random16(core::q8(16)));
                 bool clear = true;
                 for (uint8_t j = kFar; j < kAll; ++j)
                 {
