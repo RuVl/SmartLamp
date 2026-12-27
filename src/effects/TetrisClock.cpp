@@ -7,8 +7,7 @@
 // time since the digit began, so a late frame or a jump of the clock cannot
 // leave a piece astray.
 //
-// Digits are 3x7 with one dark column between them: see NixieClock.cpp for
-// why this is what reads through the shade.
+// The digits and their places are the front clock of core/Font.h.
 
 #include <FastLED.h>
 
@@ -17,6 +16,7 @@
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Flash.h"
+#include "core/Font.h"
 #include "core/Registry.h"
 
 namespace
@@ -24,18 +24,18 @@ namespace
     using core::Q8;
 
     constexpr uint8_t kBlank = 0xFF;
-    constexpr uint8_t kDash = 10;
-    constexpr uint8_t kW = 3;
-    constexpr uint8_t kH = 7;
+    constexpr uint8_t kW = core::kDigits3x7.width;
+    constexpr uint8_t kH = core::kDigits3x7.height;
+    constexpr uint8_t kGlyphs = core::kDigits3x7.glyphs;
     constexpr uint8_t kPieces = 5;      // at most, in one digit
 
-    // Which piece each pixel of a digit belongs to, row by row from the top,
-    // three bits a pixel, two bytes a row: 0 is empty, 1.. is the order the
-    // pieces come down in. A piece may only land when nothing it has to
+    // Which piece each pixel of a kDigits3x7 glyph belongs to, row by row from
+    // the top, three bits a pixel, two bytes a row: 0 is empty, 1.. is the
+    // order the pieces come down in. A piece may only land when nothing it has to
     // pass is already there, so the numbers grow upwards in every column.
     constexpr uint16_t row(uint8_t a, uint8_t b, uint8_t c) { return uint16_t(a << 6 | b << 3 | c); }
 #define ROW(a, b, c) uint8_t(row(a, b, c) >> 8), uint8_t(row(a, b, c))
-    const uint8_t kBuild[14][kH * 2] CORE_PROGMEM = {
+    const uint8_t kBuild[kGlyphs][kH * 2] CORE_PROGMEM = {
         {ROW(4, 4, 4), ROW(3, 0, 4), ROW(3, 0, 2), ROW(3, 0, 2), ROW(3, 0, 2), ROW(1, 0, 2), ROW(1, 1, 1)},  // 0
         {ROW(0, 3, 0), ROW(3, 3, 0), ROW(0, 2, 0), ROW(0, 2, 0), ROW(0, 2, 0), ROW(0, 1, 0), ROW(1, 1, 1)},  // 1
         {ROW(4, 4, 4), ROW(0, 0, 3), ROW(0, 0, 3), ROW(2, 2, 3), ROW(2, 0, 0), ROW(1, 0, 0), ROW(1, 1, 1)},  // 2
@@ -52,11 +52,6 @@ namespace
         {ROW(3, 3, 3), ROW(0, 3, 0), ROW(0, 2, 0), ROW(0, 2, 2), ROW(0, 0, 2), ROW(0, 0, 1), ROW(1, 1, 1)},  // 5, tens
     };
 #undef ROW
-
-    // The tens stand at the edge of what is seen from the front, where their
-    // left column all but disappears. 1, 2 and 5 have a form of their own
-    // there, told from the other digits by the two columns that remain.
-    constexpr uint8_t tens(uint8_t d) { return d == 1 ? 11 : d == 2 ? 12 : d == 5 ? 13 : d; }
 
     // Piece of pixel (x, r) of a digit, r from the top; 0 for none.
     uint8_t pieceAt(uint8_t glyph, uint8_t x, uint8_t r)
@@ -78,9 +73,6 @@ namespace
             }
         return n;
     }
-
-    constexpr uint8_t slotX(uint8_t i) { return (i & 1) ? 8 : 4; }
-    constexpr uint8_t slotTop(uint8_t i) { return i < 2 ? 15 : 6; }
 
     // Columns 4..10 evened out: those in front are seen square on, those at
     // the sides edge on, and equal light there would drown the holes of the
@@ -221,14 +213,14 @@ namespace
         {
             if (!c.valid)
             {
-                for (uint8_t i = 0; i < 4; ++i) out[i] = kDash;
+                for (uint8_t i = 0; i < 4; ++i) out[i] = core::kDigitDash;
                 return;
             }
             uint8_t h = c.hour;
             if (h12.on()) h = uint8_t(h % 12 == 0 ? 12 : h % 12);
-            out[0] = h12.on() && h < 10 ? kBlank : tens(uint8_t(h / 10));
+            out[0] = h12.on() && h < 10 ? kBlank : core::frontGlyph(0, uint8_t(h / 10));
             out[1] = uint8_t(h % 10);
-            out[2] = tens(uint8_t(c.minute / 10));
+            out[2] = core::frontGlyph(2, uint8_t(c.minute / 10));
             out[3] = uint8_t(c.minute % 10);
         }
 
@@ -236,7 +228,7 @@ namespace
         // wholly above the lamp.
         static uint32_t fallMs(uint8_t i)
         {
-            const uint32_t rows = uint32_t(MATRIX_HEIGHT - slotTop(i) + kH);
+            const uint32_t rows = uint32_t(MATRIX_HEIGHT - core::frontSlotTop(i) + kH);
             return rows * 256u * 1000u / kFall + kBrakeMs / 2;
         }
 
@@ -328,16 +320,16 @@ namespace
             const CRGB c = pieceColour(i, g, p, lean);
             for (uint8_t x = 0; x < kW; ++x)
             {
-                const uint8_t even = CORE_READ_BYTE(&kEven[slotX(i) - 4 + x]);
+                const uint8_t even = CORE_READ_BYTE(&kEven[core::frontSlotX(i) - 4 + x]);
                 for (uint8_t r = 0; r < kH; ++r)
                 {
                     if (pieceAt(g, x, r) != p) continue;
-                    const Q8 y = core::q8(slotTop(i) - r) + up;
+                    const Q8 y = core::q8(core::frontSlotTop(i) - r) + up;
                     const int32_t yi = core::q8Floor(y);
                     const uint8_t fr = core::q8Frac(y);
                     const auto mode = up == 0 ? core::Blend::Over : core::Blend::Add;
-                    core::plot(f, slotX(i) + x, yi, CRGB(c).nscale8(scale8(even, depth(i, yi))), mode, uint16_t(256 - fr));
-                    if (fr != 0) core::plot(f, slotX(i) + x, yi + 1, CRGB(c).nscale8(scale8(even, depth(i, yi + 1))), mode, fr);
+                    core::plot(f, core::frontSlotX(i) + x, yi, CRGB(c).nscale8(scale8(even, depth(i, yi))), mode, uint16_t(256 - fr));
+                    if (fr != 0) core::plot(f, core::frontSlotX(i) + x, yi + 1, CRGB(c).nscale8(scale8(even, depth(i, yi + 1))), mode, fr);
                 }
             }
         }

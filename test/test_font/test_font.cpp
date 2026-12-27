@@ -138,7 +138,7 @@ namespace {
         TEST_ASSERT_FALSE(digitPixel(kDigits3x5, 8, 3, 0));   // outside
         TEST_ASSERT_FALSE(digitPixel(kDigits3x5, 11, 0, 0));  // no such glyph
         // The dash is one row across the middle in every size.
-        for (const DigitFont* d : {&kDigits3x5, &kDigits4x5, &kDigits5x7}) {
+        for (const DigitFont* d : {&kDigits3x5, &kDigits4x5, &kDigits5x7, &kDigits3x7}) {
             for (uint8_t x = 0; x < d->width; ++x)
                 TEST_ASSERT_TRUE(digitPixel(*d, kDigitDash, x, uint8_t(d->height / 2)));
         }
@@ -147,6 +147,40 @@ namespace {
         TEST_ASSERT_EQUAL_UINT8(255, f.at(4, 15).r);   // top of the stem
         TEST_ASSERT_EQUAL_UINT8(255, f.at(2 + 1, 9).r); // the foot
         TEST_ASSERT_EQUAL_UINT8(0, f.at(2, 15).r);
+    }
+
+    // What the viewer has left of a glyph once its first column is gone.
+    uint16_t withoutLeft(uint8_t glyph) {
+        uint16_t bits = 0;
+        for (uint8_t y = 0; y < kDigits3x7.height; ++y)
+            for (uint8_t x = 1; x < kDigits3x7.width; ++x)
+                bits = uint16_t(bits << 1 | digitPixel(kDigits3x7, glyph, x, y));
+        return bits;
+    }
+
+    void test_front_clock() {
+        // Four slots that neither touch nor leave the matrix: a dark column
+        // between tens and units, two dark rows between hours and minutes.
+        TEST_ASSERT_EQUAL_UINT8(kFrontMid - 1, frontSlotX(0) + kDigits3x7.width - 1);
+        TEST_ASSERT_EQUAL_UINT8(kFrontMid + 1, frontSlotX(1));
+        TEST_ASSERT_EQUAL_UINT8(15, frontSlotTop(1));
+        TEST_ASSERT_EQUAL_UINT8(9, frontSlotTop(1) - kDigits3x7.height + 1);
+        TEST_ASSERT_EQUAL_UINT8(0, frontSlotTop(2) - kDigits3x7.height + 1);
+
+        // Units are plain digits; the dash and a blank marker pass anywhere.
+        for (uint8_t d = 0; d <= kDigitDash; ++d) TEST_ASSERT_EQUAL_UINT8(d, frontGlyph(3, d));
+        TEST_ASSERT_EQUAL_UINT8(kDigitDash, frontGlyph(0, kDigitDash));
+        TEST_ASSERT_EQUAL_UINT8(0xFF, frontGlyph(2, 0xFF));
+
+        // The point of the second forms: tens (0..5) stay six different
+        // digits without their left column.
+        for (uint8_t a = 0; a <= 5; ++a) {
+            const uint8_t ga = frontGlyph(0, a);
+            TEST_ASSERT_TRUE(ga < kDigits3x7.glyphs);
+            for (uint8_t b = uint8_t(a + 1); b <= 5; ++b)
+                TEST_ASSERT_TRUE(withoutLeft(ga) != withoutLeft(frontGlyph(0, b)));
+        }
+        TEST_ASSERT_FALSE(digitPixel(kDigits3x7, kDigits3x7.glyphs, 0, 0));
     }
 }
 
@@ -161,5 +195,6 @@ int main() {
     RUN_TEST(test_widths);
     RUN_TEST(test_draw_glyph_places_and_clips);
     RUN_TEST(test_digits);
+    RUN_TEST(test_front_clock);
     return UNITY_END();
 }

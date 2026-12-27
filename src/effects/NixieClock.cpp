@@ -5,10 +5,7 @@
 // light back as a dim warmth. When a digit changes, its cathode does not
 // switch off, it cools through deep red while the next one warms up behind it.
 //
-// The digits are 3x7, not the shared 3x5: a row is 10 mm on the shade while
-// the columns away from the front are foreshortened, so height is where the
-// legibility is. One dark column between them, not two, for the same reason:
-// a second one pushes the outer strokes past the visible edge of the lamp.
+// The digits and their places are the front clock of core/Font.h.
 
 #include <FastLED.h>
 
@@ -16,54 +13,28 @@
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Flash.h"
+#include "core/Font.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 
 namespace
 {
     constexpr uint8_t kBlank = 0xFF;
-    constexpr uint8_t kDash = 10;
     constexpr uint16_t kDissolveMs = 2600;
     constexpr uint16_t kStaggerMs = 450;
 
-    const uint8_t kDigits3x7Rows[] CORE_PROGMEM = {
-        0b111, 0b101, 0b101, 0b101, 0b101, 0b101, 0b111,  // 0
-        0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111,  // 1
-        0b111, 0b001, 0b001, 0b111, 0b100, 0b100, 0b111,  // 2
-        0b111, 0b001, 0b001, 0b111, 0b001, 0b001, 0b111,  // 3
-        0b101, 0b101, 0b101, 0b111, 0b001, 0b001, 0b001,  // 4
-        0b111, 0b100, 0b100, 0b111, 0b001, 0b001, 0b111,  // 5
-        0b111, 0b100, 0b100, 0b111, 0b101, 0b101, 0b111,  // 6
-        0b111, 0b001, 0b001, 0b010, 0b010, 0b010, 0b010,  // 7
-        0b111, 0b101, 0b101, 0b111, 0b101, 0b101, 0b111,  // 8
-        0b111, 0b101, 0b101, 0b111, 0b001, 0b001, 0b111,  // 9
-        0b000, 0b000, 0b000, 0b111, 0b000, 0b000, 0b000,  // -
-        0b001, 0b011, 0b001, 0b001, 0b001, 0b001, 0b001,  // 1, tens
-        0b111, 0b001, 0b001, 0b011, 0b010, 0b010, 0b111,  // 2, tens
-        0b111, 0b010, 0b010, 0b011, 0b001, 0b001, 0b111,  // 5, tens
-    };
-
-    // The tens stand at the edge of what is seen from the front, where their
-    // left column all but disappears. 1, 2 and 5 have a form of their own
-    // there, told from the other digits by the two columns that remain.
-    constexpr uint8_t tens(uint8_t d) { return d == 1 ? 11 : d == 2 ? 12 : d == 5 ? 13 : d; }
-
-    constexpr uint8_t kW = 3;
-    constexpr uint8_t kH = 7;
-
-    // Corners a bent wire rounds off: top left, top right, bottom left, bottom
-    // right from the high bit. They glow at a little over half.
-    const uint8_t kRound[14] CORE_PROGMEM = {0b1111, 0, 0b0100, 0b0101, 0, 0b0001, 0b1011, 0, 0b1111, 0b1101, 0,
-                                             0, 0b0100, 0b0001};
+    // Corners a bent wire rounds off, by glyph of kDigits3x7: top left, top
+    // right, bottom left, bottom right from the high bit. They glow at a
+    // little over half.
+    const uint8_t kRound[core::kDigits3x7.glyphs] CORE_PROGMEM = {
+        0b1111, 0, 0b0100, 0b0101, 0, 0b0001, 0b1011, 0, 0b1111, 0b1101, 0, 0, 0b0100, 0b0001};
     constexpr uint8_t kCorner = 140;
 
     // The columns in front are seen square on, those at the sides edge on:
     // evened out a little, or the outer strokes of a digit fade first.
     const uint8_t kEven[MATRIX_WIDTH / 2] CORE_PROGMEM = {190, 205, 235, 255, 255, 255, 255, 255};
 
-    constexpr uint8_t kMid = 7;   // the dark column between the digits
-    constexpr uint8_t slotX(uint8_t i) { return (i & 1) ? kMid + 1 : kMid - 3; }
-    constexpr uint8_t slotTop(uint8_t i) { return i < 2 ? 15 : 6; }
+    constexpr uint8_t kMid = core::kFrontMid;
 
     // Per kind of tube: the lit cathode, the same cathode cooling, the haze
     // of the gas, the warmth behind.
@@ -133,14 +104,14 @@ namespace
         {
             if (!c.valid)
             {
-                for (uint8_t i = 0; i < 4; ++i) out[i] = kDash;
+                for (uint8_t i = 0; i < 4; ++i) out[i] = core::kDigitDash;
                 return;
             }
             uint8_t h = c.hour;
             if (h12.on()) h = uint8_t(h % 12 == 0 ? 12 : h % 12);
-            out[0] = h12.on() && h < 10 ? kBlank : tens(uint8_t(h / 10));
+            out[0] = h12.on() && h < 10 ? kBlank : core::frontGlyph(0, uint8_t(h / 10));
             out[1] = uint8_t(h % 10);
-            out[2] = tens(uint8_t(c.minute / 10));
+            out[2] = core::frontGlyph(2, uint8_t(c.minute / 10));
             out[3] = uint8_t(c.minute % 10);
         }
 
@@ -183,21 +154,19 @@ namespace
             // Colour does most of the cooling; the light goes only at the end.
             const CRGB c = blend(tone(uint8_t(tube), kCool), tone(uint8_t(tube), kLit), heat).nscale8(scale8(level, qadd8(heat, heat)));
             const uint8_t round = CORE_READ_BYTE(&kRound[glyph]);
-            for (uint8_t r = 0; r < kH; ++r)
-            {
-                const uint8_t row = CORE_READ_BYTE(&kDigits3x7Rows[glyph * kH + r]);
-                for (uint8_t cx = 0; cx < kW; ++cx)
+            const core::DigitFont& font = core::kDigits3x7;
+            for (uint8_t r = 0; r < font.height; ++r)
+                for (uint8_t cx = 0; cx < font.width; ++cx)
                 {
-                    if ((row >> (kW - 1 - cx) & 1) == 0) continue;
-                    const auto x = uint8_t(slotX(i) + cx);
+                    if (!core::digitPixel(font, glyph, cx, r)) continue;
+                    const auto x = uint8_t(core::frontSlotX(i) + cx);
                     uint8_t v = CORE_READ_BYTE(&kEven[x < kMid ? kMid - 1 - x : x - kMid - 1]);
                     const bool topRow = r == 0;
-                    if ((topRow || r == kH - 1) && cx != 1 &&
+                    if ((topRow || r == font.height - 1) && cx != 1 &&
                         (round >> ((topRow ? 2 : 0) + (cx == 0 ? 1 : 0)) & 1) != 0)
                         v = scale8(v, kCorner);
-                    core::plot(f, x, slotTop(i) - r, CRGB(c).nscale8(v), core::Blend::Max);
+                    core::plot(f, x, core::frontSlotTop(i) - r, CRGB(c).nscale8(v), core::Blend::Max);
                 }
-            }
         }
 
         core::Drift life_[4];
