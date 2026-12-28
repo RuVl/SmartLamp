@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "Defaults.h"
 #include "Keys.h"
 #include "core/PostFX.h"
 #include "hal/Clock.h"
@@ -25,6 +26,7 @@ namespace app
         // filesystem takes long enough for that to be visible.
         hal::ledDriver().begin(pixels_, kPixelCount);
         hal::storage().begin();
+        refreshDefaults();
         hal::button().begin();
 
         hal::storage().initInt(app::keys::kPower, 1);

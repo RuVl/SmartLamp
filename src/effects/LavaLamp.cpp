@@ -11,6 +11,7 @@
 #include "core/Curve.h"
 #include "core/Cylinder.h"
 #include "core/Fixed.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 
 namespace
@@ -54,7 +55,7 @@ namespace
     struct LavaLamp final : core::Effect
     {
         PARAM(wax, "Воск", core::Color{0xFF6000});
-        PARAM(liquid, "Жидкость", core::Color{0x300018});
+        PARAM(liquid, "Жидкость", core::Color{0x2C0014});
         PARAM(speed, "Скорость", 1, 100, 40);
         PARAM(count, "Капли", 3, kMaxBlobs, 5);
         PARAM(size, "Размер", core::Range{12, 26, 15, 21});
@@ -74,7 +75,9 @@ namespace
             // about ten times quicker. On 16 LEDs real-lamp pace looks paused,
             // so the default runs about twice as fast as a real one.
             float dt = float(dtMs) * 0.001f * core::sliderMapF(speed, 0.6f, 6.0f);
-            clock_ += uint32_t(dt * 1000.0f + 0.5f);
+            // Read divided by 25 and by 33 as noise coordinates: where both
+            // come round.
+            clock_ = (clock_ + uint32_t(dt * 1000.0f + 0.5f)) % (825u << 16);
             // Small steps keep the springs and drag stable after a long frame.
             while (dt > 0.0f)
             {
@@ -136,7 +139,7 @@ namespace
                 // liquid is thick, so velocity follows buoyancy closely.
                 b.vy += ((b.heat - 0.5f) * 2.4f - b.vy * 1.5f) * dt;
                 // A slow sideways meander, different for every blob.
-                const float wander = (float(inoise8(uint16_t(i * 900), uint16_t(clock_ / 25))) - 128.0f) * (1.0f / 128.0f);
+                const float wander = (float(core::noise8(uint16_t(i * 900), uint16_t(clock_ / 25))) - 128.0f) * (1.0f / 128.0f);
                 b.vx += (wander * 0.6f - b.vx * 1.2f) * dt;
 
                 // Blobs push each other aside rather than piling into one.
@@ -194,7 +197,7 @@ namespace
                 const auto a = uint16_t(uint32_t(x) * 65536u / kW);
                 const auto u = uint16_t(32768 + ((kRing * core::icos16(a)) >> 15));
                 const auto v = uint16_t(32768 + ((kRing * core::isin16(a)) >> 15));
-                const uint16_t pool = uint16_t(330 + (inoise8(u, v, t8) >> 1)); // rows x 256
+                const uint16_t pool = uint16_t(330 + (core::noise8(u, v, t8) >> 1)); // rows x 256
                 // A blob's distance across the lamp is the same in the whole
                 // column: worked out (the short way round) once per column.
                 int32_t dxs[kMaxBlobs];
@@ -233,7 +236,7 @@ namespace
         {
             // The liquid is lit from below by the coil.
             CRGB liq = liqC;
-            liq.nscale8_video(uint8_t(110 + (kH - 1 - y) * 9));
+            liq.nscale8_video(uint8_t(60 + (kH - 1 - y) * 11));
             if (field <= kEdgeLo) return liq;
 
             const uint8_t hot = uint8_t(warm / field);
@@ -242,8 +245,9 @@ namespace
             const uint32_t depth = field >= kCore ? 255 : ((field - kEdgeLo) * 255) / (kCore - kEdgeLo);
             CRGB w = waxC;
             w.nscale8_video(uint8_t(60 + (depth * 195 >> 8)));
-            // Hot wax glows towards yellow-white; cold wax keeps its colour.
-            w = blend(w, CRGB(255, 200, 120), uint8_t(hot / 3));
+            // Hot wax glows towards yellow; cold wax keeps its colour. Any
+            // whiter, and the puddle behind the shade is a pale peach.
+            w = blend(w, CRGB(255, 165, 45), uint8_t(hot / 3));
             if (field >= kEdgeHi) return w;
             const auto a = uint8_t(((field - kEdgeLo) * 255) / (kEdgeHi - kEdgeLo));
             return blend(liq, w, ease8InOutQuad(a));

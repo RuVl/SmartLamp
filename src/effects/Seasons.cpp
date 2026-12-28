@@ -26,6 +26,8 @@ namespace
     constexpr uint8_t kLeaves = 40;
     constexpr uint8_t kFlakes = 16;
     constexpr uint16_t kGrowMs = 6000;
+    constexpr uint16_t kLeafMs = 120;      // then the leaves open one after another
+    constexpr uint16_t kGrownMs = kGrowMs + kLeaves * kLeafMs;
     constexpr uint8_t kDepth = 4;
 
     enum Season : uint8_t { Winter, Spring, Summer, Autumn };
@@ -96,7 +98,7 @@ namespace
         void render(core::Frame& f, uint16_t dtMs) override
         {
             if (reseed.pressed()) grow();
-            if (growMs_ < kGrowMs) growMs_ = uint16_t(growMs_ + dtMs > kGrowMs ? kGrowMs : growMs_ + dtMs);
+            if (growMs_ < kGrownMs) growMs_ = uint16_t(growMs_ + dtMs > kGrownMs ? kGrownMs : growMs_ + dtMs);
 
             const uint16_t t = yearPhase(dtMs);   // 0 = 1 December
             const auto season = uint8_t(t >> 14);
@@ -160,7 +162,7 @@ namespace
                     const uint8_t parent = uint8_t((i - 1) / 2);
                     x0 = seg_[parent].x1;
                     y0 = seg_[parent].y1;
-                    const uint16_t turn = uint16_t(3650 + uint16_t(random8(40)) * 104);   // 0.35..0.75 rad
+                    const uint16_t turn = uint16_t(2600 + uint16_t(random8(40)) * 80);   // 0.25..0.55 rad: a crown that stays on the front
                     ang[i] = (i & 1) ? uint16_t(ang[parent] - turn) : uint16_t(ang[parent] + turn);
                     len[i] = len[parent] * (158 + random8(52)) / 256;                     // x0.62..0.82
                 }
@@ -191,7 +193,7 @@ namespace
             const CRGB ground = blend(seasonRgb(season, 2), seasonRgb(next, 2), mix);
             for (uint8_t y = 0; y < f.height(); ++y)
             {
-                const CRGB row = y <= 1 ? ground : blend(low, top, uint8_t((y - 2) * 255 / (f.height() - 3))).nscale8_video(110);
+                const CRGB row = y <= 1 ? ground : blend(low, top, uint8_t((y - 2) * 255 / (f.height() - 3))).nscale8_video(uint8_t(120 - y * 4));
                 for (uint8_t x = 0; x < f.width(); ++x)
                 {
                     CRGB c = row;
@@ -215,7 +217,7 @@ namespace
 
         void tree(const core::Frame& f, uint8_t season, uint8_t frac, int16_t windQ)
         {
-            const CRGB bark = CRGB(95, 55, 22);
+            const CRGB bark = CRGB(88, 40, 9);
             // Growth: each level of branches appears in its turn.
             const uint32_t grown = uint32_t(growMs_) * kDepth * 256 / kGrowMs;   // Q8 levels
             for (uint8_t i = 0; i < kSegments; ++i)
@@ -232,12 +234,15 @@ namespace
                 core::lineWu(f, x0, s.y0, x1, ey, bark, core::Blend::Over);
                 if (level == 0)   // a trunk is thicker than a twig
                     core::lineWu(f, x0 + 200, s.y0, x1 + 140, ey, bark, core::Blend::Over);
-                if (season == Winter && level > 0)
-                    core::lineWu(f, x0, s.y0 + 150, x1, ey + 150, CRGB(70, 74, 82), core::Blend::Max);
+                // Snow on the boughs, not on every twig: there it turned the
+                // whole crown into grey mush.
+                if (season == Winter && (level == 1 || level == 2))
+                    core::lineWu(f, x0, s.y0 + 220, x1, ey + 220, CRGB(70, 78, 100), core::Blend::Max);
             }
             if (growMs_ < kGrowMs) return;
 
-            for (uint8_t i = 0; i < kLeaves; ++i)
+            const auto open = uint8_t((growMs_ - kGrowMs) / kLeafMs);
+            for (uint8_t i = 0; i < open; ++i)
             {
                 const LeafAt& l = leaves_[i];
                 CRGB c;
@@ -266,6 +271,8 @@ namespace
 
         // The colour of a leaf of character h at this point of the year;
         // false when the branch is bare there.
+        static CRGB summerLeaf(uint8_t h) { return CRGB(uint8_t(20 + (h & 31)), uint8_t(110 + (h & 63)), uint8_t(8 + (h & 7))); }
+
         static bool leaf(uint8_t h, uint8_t season, uint8_t frac, CRGB& c)
         {
             switch (season)
@@ -281,17 +288,20 @@ namespace
                 }
                 c = blend(CRGB(140, 220, 40), CRGB(40, 150, 20), scale8(age, 200));
                 c.nscale8_video(qadd8(110, age));
+                // Darkens into summer's green over the last weeks.
+                if (frac > 192) c = blend(c, summerLeaf(h), uint8_t((frac - 192) * 4));
                 return true;
             }
             case Summer:
-                c = CRGB(uint8_t(20 + (h & 31)), uint8_t(110 + (h & 63)), uint8_t(8 + (h & 7)));
+                c = summerLeaf(h);
                 return true;
             case Autumn:
             {
                 const uint8_t fall = uint8_t(110 + scale8(h, 140));
                 if (frac >= fall) return false;
                 const uint8_t turn = scale8(h, 90);
-                const uint8_t a = frac > turn ? uint8_t(qadd8(uint8_t((frac - turn) * 2), 0)) : 0;
+                const int16_t past = int16_t((int16_t(frac) - turn) * 2);
+                const uint8_t a = past < 0 ? 0 : past > 255 ? 255 : uint8_t(past);
                 const CRGB green = CRGB(40, 120, 12);
                 const CRGB gold = CRGB(230, 170, 0);
                 const CRGB red = (h & 1) ? CRGB(220, 60, 0) : CRGB(170, 20, 10);
@@ -321,8 +331,8 @@ namespace
             if (season == Winter) every = 160;
             else if (season == Spring && frac < 170) every = 900;
             else if (season == Autumn) every = 1400;
-            else if (season == Summer) every = 1600;   // fluff drifting off the crown
-            if (every != 0 && spawnMs_ >= every && growMs_ >= kGrowMs)
+            else if (season == Summer) every = 7000;   // fluff drifting off the crown
+            if (every != 0 && spawnMs_ >= every && growMs_ >= (season == Winter ? kGrowMs : kGrownMs))
             {
                 spawnMs_ = 0;
                 if (season == Winter)
@@ -332,7 +342,7 @@ namespace
                     const LeafAt& l = leaves_[random8(kLeaves)];
                     CRGB c;
                     if (season == Summer)
-                        spawn(Petal, core::q8(l.x), core::q8(l.y), CRGB(150, 160, 110));
+                        spawn(Petal, core::q8(l.x), core::q8(l.y), CRGB(120, 110, 50));
                     else if (leaf(l.h, season, frac, c) && (season == Autumn || (l.h & 3) == 0))
                         spawn(season == Spring ? Petal : Leaf, core::q8(l.x), core::q8(l.y), c);
                 }

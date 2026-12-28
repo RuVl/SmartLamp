@@ -11,7 +11,8 @@
 // searching; the first sync then morphs the dashes into the time.
 //
 // The lamp is a cylinder and only about eight columns face a viewer, so every
-// layout keeps what must be read within columns 3..12. The seconds ring is
+// layout keeps what must be read within columns 3..12 («Крупные» closer
+// still: the front clock of core/Font.h). The seconds ring is
 // the matrix border: its top and bottom rows go round the lamp and its two
 // sides stand together at the back, so from the front it reads as a dial -
 // twelve at the top, six at the bottom - and the comet goes round behind for
@@ -24,6 +25,7 @@
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Font.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 
@@ -38,24 +40,6 @@ namespace
     // eased glide, so the digits are crisp almost all the time.
     constexpr uint16_t kLineStepMs = 1500;
     constexpr uint16_t kLineGlideMs = 250;
-
-    // Tall digits for «Крупные», narrow enough that two of them and a gap
-    // fit the front (columns 3..12). One byte per row, leftmost column in
-    // the highest bit, like the shared digit fonts.
-    const uint8_t kDigits4x7Rows[] CORE_PROGMEM = {
-        0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110,  // 0
-        0b0010, 0b0110, 0b0010, 0b0010, 0b0010, 0b0010, 0b0111,  // 1
-        0b0110, 0b1001, 0b0001, 0b0010, 0b0100, 0b1000, 0b1111,  // 2
-        0b1110, 0b0001, 0b0001, 0b0110, 0b0001, 0b0001, 0b1110,  // 3
-        0b1001, 0b1001, 0b1001, 0b1111, 0b0001, 0b0001, 0b0001,  // 4 (open top, as in 4x5)
-        0b1111, 0b1000, 0b1110, 0b0001, 0b0001, 0b1001, 0b0110,  // 5
-        0b0110, 0b1000, 0b1000, 0b1110, 0b1001, 0b1001, 0b0110,  // 6
-        0b1111, 0b0001, 0b0001, 0b0010, 0b0100, 0b0100, 0b0100,  // 7
-        0b0110, 0b1001, 0b1001, 0b0110, 0b1001, 0b1001, 0b0110,  // 8
-        0b0110, 0b1001, 0b1001, 0b0111, 0b0001, 0b0001, 0b0110,  // 9
-        0b0000, 0b0000, 0b0000, 0b1111, 0b0000, 0b0000, 0b0000,  // -
-    };
-    constexpr core::DigitFont kDigits4x7{kDigits4x7Rows, 4, 7};
 
     // The 60 border pixels of the 16x16 matrix, clockwise from the top
     // centre: a minute has exactly one pixel per second.
@@ -78,12 +62,12 @@ namespace
 
     struct Clock final : core::Effect
     {
-        PARAM(layout, "Вид", core::Select{FSTR("Кольцо;Крупные;Строка;Двоичные"), 0});
+        PARAM(layout, "Вид", core::Select{FSTR("Кольцо;Крупные;Строка"), 1});
         PARAM(transition, "Смена цифр", core::Select{FSTR("Плавно;Барабан;Морф"), 2});
         PARAM(fill, "Заливка", core::Select{FSTR("Цвет;Радуга;Переливы"), 0});
         PARAM(h12, "12 часов", core::Switch{false});
         PARAM(color, "Цифры", core::Color{0xFFC060});
-        PARAM(ring, "Секунды", core::Color{0x2080FF});
+        PARAM(ring, "Секунды", core::Color{0xED333B});
 
         void begin(core::Frame& f) override
         {
@@ -130,15 +114,12 @@ namespace
             switch (uint8_t(layout))
             {
             case 1:
-                drawSlots(f, kDigits4x7, 3, 9, 15, 6);
+                drawFront(f);
                 drawSecondsDot(f, c);
                 break;
             case 2:
                 turnLine(dtMs);
                 drawLine(f, c);
-                break;
-            case 3:
-                drawBinary(f, c, dtMs);
                 break;
             default:
                 drawRing(f, c);
@@ -179,7 +160,7 @@ namespace
                 return CHSV(uint8_t((x + y) * 6 + (hue_ >> 8)), 230, 255);
             case 2:   // the two picked colours flowing into each other
             {
-                const uint8_t n = inoise8(uint16_t(x * 45), uint16_t(y * 45), uint16_t(noise_ >> 4));
+                const uint8_t n = core::noise8(uint16_t(x * 45), uint16_t(y * 45), uint16_t(noise_ >> 4));
                 // inoise8 rarely leaves 50..200: stretch that to the full mix.
                 const uint8_t t = qsub8(n, 50);
                 return blend(digits_, accent_, qadd8(t, t));
@@ -210,11 +191,23 @@ namespace
             for (uint8_t i = 0; i < 4; ++i) drawSlot(f, font, i, xs[i], tops[i]);
         }
 
+        // «Крупные»: the front clock of core/Font.h.
+        void drawFront(const core::Frame& f)
+        {
+            for (uint8_t i = 0; i < 4; ++i)
+                drawSlot(f, core::kDigits3x7, i, core::frontSlotX(i), core::frontSlotTop(i));
+        }
+
         void drawSlot(const core::Frame& f, const core::DigitFont& font, uint8_t i, int16_t x0, int16_t top)
         {
             const uint16_t p = ease(uint16_t((uint32_t(age_[i]) * 256) / kTransitionMs));
-            const uint8_t from = from_[i];
-            const uint8_t to = cur_[i];
+            uint8_t from = from_[i];
+            uint8_t to = cur_[i];
+            if (font.rows == core::kDigits3x7.rows)
+            {
+                from = core::frontGlyph(i, from);
+                to = core::frontGlyph(i, to);
+            }
             if (p >= 256 || from == to)
             {
                 glyph(f, font, to, x0, top, 0, level_, top);
@@ -452,43 +445,6 @@ namespace
             return mode_ == 1 ? paint(x, y) : accent_;
         }
 
-        // Binary: six columns (tens and units of hours, minutes, seconds),
-        // four bits each from the bottom. All three pairs face the front:
-        // columns 3-4, 7-8 and 11-12, two dark columns between pairs. Within
-        // a pair the tens are dimmer than the units, so two lit bits side by
-        // side still read as two. Unlit bits stay faintly visible so the
-        // grid reads; bits ease on and off instead of blinking.
-        void drawBinary(const core::Frame& f, const core::Clock& c, uint16_t dtMs)
-        {
-            uint8_t hour = c.hour;
-            if (h12.on()) hour = uint8_t(hour % 12 == 0 ? 12 : hour % 12);
-            const uint8_t v[6] = {uint8_t(hour / 10), uint8_t(hour % 10), uint8_t(c.minute / 10),
-                                  uint8_t(c.minute % 10), uint8_t(c.second / 10), uint8_t(c.second % 10)};
-            const uint8_t step = uint8_t(dtMs > 127 ? 255 : dtMs * 2);   // ~130 ms on or off
-            for (uint8_t col = 0; col < 6; ++col)
-            {
-                const uint8_t x = uint8_t(3 + (col / 2) * 4 + col % 2);
-                for (uint8_t b = 0; b < 4; ++b)
-                {
-                    uint8_t& lv = bits_[col * 4 + b];
-                    const uint8_t want = c.valid ? ((v[col] >> b & 1) ? 255 : 0) : 0;
-                    if (want > lv) lv = qadd8(lv, step);
-                    else if (want < lv) lv = qsub8(lv, step);
-                    const uint8_t y0 = uint8_t(1 + b * 4);
-                    // Tens dimmer than units: they stand right next to them.
-                    const uint8_t peak = col % 2 == 0 ? 140 : 255;
-                    const uint8_t floor = c.valid ? 10 : scale8(level_, 40);
-                    const uint8_t bri = uint8_t(floor + scale8(lv, uint8_t(peak - floor)));
-                    for (uint8_t dy = 0; dy < 3; ++dy)
-                    {
-                        const uint8_t y = uint8_t(y0 + dy);
-                        const CRGB base = col >= 4 ? accent(x, y) : paint(x, y);
-                        core::plot(f, x, y, dim(base, bri), core::Blend::Over);
-                    }
-                }
-            }
-        }
-
         core::Phase breath_;
         uint32_t noise_ = 0;
         uint16_t hue_ = 0;
@@ -498,7 +454,6 @@ namespace
         uint16_t age_[4] = {};
         uint8_t from_[4] = {};
         uint8_t cur_[4] = {};
-        uint8_t bits_[24] = {};
         CRGB digits_;
         CRGB accent_;
         uint8_t level_ = 255;

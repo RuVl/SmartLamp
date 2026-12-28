@@ -22,4 +22,7 @@ namespace app::keys
     // What firmware before the UTC offsets stored: an index, offset from Moscow
     // + 1 (МСК-1..МСК+9). Read once, to carry the owner's zone over.
     constexpr uint32_t kTimeZoneLegacy = 0x747a6f6e; // 'tzon'
+    // Which set of effect defaults the saved values were last brought up to
+    // (app/Defaults.cpp).
+    constexpr uint32_t kDefaults = 0x64656676; // 'defv'
 }

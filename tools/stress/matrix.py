@@ -131,7 +131,7 @@ async def mqtt_soak(seconds, stop):
 
 async def c_both(p):
     stop = asyncio.Event(); t = asyncio.create_task(mqtt_soak(600, stop))
-    await c_sliders(p, effects=["Огонь", "Шум 3D", "Конфетти", "Метель"])
+    await c_sliders(p, effects=["Огонь", "Шум 3D", "Витраж", "Метель"])
     stop.set(); await t; await p.mem("both", "after")
 
 async def c_logspam(p):
@@ -140,8 +140,9 @@ async def c_logspam(p):
     for i in range(5): await p.mem("logspam", f"load{i}")
 
 async def c_pair(p):
-    # Тест pattern spam -> switch to Конфетти -> load -> speed spam: the sequence that crashed twice.
-    a, b = os.environ.get("PAIR", f"{EFF.index('Тест')},{EFF.index('Конфетти')}").split(",")
+    # Тест pattern spam -> switch to an effect -> load -> spam its first slider: the sequence that
+    # crashed twice (with «Конфетти», since removed).
+    a, b = os.environ.get("PAIR", f"{EFF.index('Тест')},{EFF.index('Витраж')}").split(",")
     a, b = int(a), int(b)
     for r in range(int(os.environ.get("REPS", "4"))):
         await p.effect(a); await asyncio.sleep(0.6); await p.load()
@@ -164,13 +165,13 @@ async def c_spamlong(p):
     await c_sliders(p, steps=250, effects=["Огонь"])
 
 async def c_konf(p):
-    await c_sliders(p, effects=["Конфетти"])
+    await c_sliders(p, effects=["Витраж"])
 
 async def c_one(p):
     await c_sliders(p, effects=[os.environ["EFFECT"]])
 
 async def c_fastsliders(p):
-    await c_sliders(p, delay=0.05, steps=60, effects=["Огонь", "Шум 3D", "Радуга"])
+    await c_sliders(p, delay=0.05, steps=60, effects=["Огонь", "Шум 3D", "Смена цвета"])
 
 async def c_soak(p, minutes=30):
     stop = asyncio.Event(); t = asyncio.create_task(mqtt_soak(minutes * 60, stop))

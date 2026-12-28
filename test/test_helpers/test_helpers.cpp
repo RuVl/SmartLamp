@@ -13,6 +13,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "core/Noise.h"
 #include "core/Draw.h"
 #include "core/Fixed.h"
 #include "core/FrameOps.h"
@@ -290,6 +291,37 @@ namespace {
             }
     }
 
+    void test_leaf_turns_and_wraps() {
+        for (const LeafTip tip : {LeafTip::Round, LeafTip::Pointed}) {
+            // Lying flat it is longer than tall, stood up the other way round.
+            Canvas cv;
+            leafWu(cv.frame(), q8(7), q8(7), 0, q8(3), q8(1), CRGB(200, 0, 0), tip);
+            TEST_ASSERT_EQUAL_UINT8(200, cv.frame().at(7, 7).r);
+            TEST_ASSERT_GREATER_THAN_UINT8(0, cv.frame().at(9, 7).r);
+            TEST_ASSERT_EQUAL_UINT8(0, cv.frame().at(7, 9).r);
+            Canvas up;
+            leafWu(up.frame(), q8(7), q8(7), 64, q8(3), q8(1), CRGB(200, 0, 0), tip);
+            TEST_ASSERT_EQUAL_UINT8(0, up.frame().at(9, 7).r);
+            TEST_ASSERT_GREATER_THAN_UINT8(0, up.frame().at(7, 9).r);
+
+            // Across the joint it is the same leaf.
+            Canvas joint;
+            leafWu(joint.frame(), q8(16), q8(7), 0, q8(3), q8(1), CRGB(200, 0, 0), tip);
+            for (uint8_t y = 0; y < 16; ++y)
+                for (uint8_t x = 0; x < 16; ++x)
+                    TEST_ASSERT_TRUE(joint.frame().at(uint8_t((x + 9) & 15), y) == cv.frame().at(x, y));
+
+            // Faded out it leaves the picture alone; any size and place stays
+            // in the buffer.
+            Canvas wild;
+            leafWu(wild.frame(), q8(7), q8(7), 0, q8(3), q8(1), CRGB::White, tip, Blend::Over, 0);
+            TEST_ASSERT_EQUAL_UINT16(0, wild.lit());
+            for (int v = -40; v <= 40; v += 5)
+                leafWu(wild.frame(), q8(v), q8(-v), uint8_t(v * 3), q8(v), q8(40 - v), CRGB::White, tip);
+            TEST_ASSERT_TRUE(wild.guardsIntact());
+        }
+    }
+
     void test_blend_modes() {
         Canvas cv;
         Frame f = cv.frame();
@@ -448,18 +480,36 @@ namespace {
         for (const char* p = kPaletteOptions; *p != 0; ++p)
             if (*p == ';') ++names;
         TEST_ASSERT_EQUAL_UINT8(kPaletteCount, names);
-        // Linear palettes reach both ends: fire runs black to near-white.
-        const PaletteRef fire = palette(6);
-        TEST_ASSERT_FALSE(fire.cyclic);
-        TEST_ASSERT_TRUE(fire(0) == CRGB(CRGB::Black));
-        TEST_ASSERT_TRUE(fire(255).r > 200 && fire(255).g > 200);
-        // Ours: the ice gradient starts black and ends almost white.
-        const PaletteRef ice = palette(7);
-        TEST_ASSERT_TRUE(ice(0) == CRGB(CRGB::Black));
-        TEST_ASSERT_TRUE(ice(255).b > 200 && ice(255).r > 150);
+        // Rings of colours of much the same light: no hole and no flash from
+        // one index to the next. Light as the strip gives it, per mille.
+        for (uint8_t i = 0; i < kPaletteCount; ++i) {
+            const PaletteRef p = palette(i);
+            TEST_ASSERT_TRUE(p.cyclic);
+            uint32_t lo = 1000, hi = 0;
+            for (uint16_t k = 0; k < 256; ++k) {
+                const CRGB c = p(uint8_t(k));
+                const uint32_t light = (250u * c.r + 636u * c.g + 114u * c.b) / 255;
+                if (light < lo) lo = light;
+                if (light > hi) hi = light;
+            }
+            if (i == 1) continue; // «Вечеринка» is FastLED's, kept as it is
+            TEST_ASSERT_GREATER_THAN_UINT32(110, lo);
+            TEST_ASSERT_LESS_THAN_UINT32(5 * lo, hi);
+        }
         // Out of range falls back to the first.
         TEST_ASSERT_EQUAL_PTR(palette(0).entries, palette(200).entries);
         for (uint8_t i = 0; i < kPaletteCount; ++i) TEST_ASSERT_NOT_NULL(palette(i).entries);
+    }
+}
+
+// FastLED's own answer here is 255 between two neighbours at 0.
+static void test_noise_does_not_wrap_at_its_darkest() {
+    TEST_ASSERT_EQUAL_UINT8(0, core::noise8(7553, 2183));
+    TEST_ASSERT_EQUAL_UINT8(0, core::noise8(7554, 2183));
+    for (uint32_t i = 0; i < 200000; ++i) {
+        const auto x = uint16_t(i * 7919), y = uint16_t(i * 104729 >> 3);
+        const uint8_t a = core::noise8(x, y), b = core::noise8(uint16_t(x + 1), y);
+        TEST_ASSERT_TRUE(a > b ? a - b < 40 : b - a < 40);
     }
 }
 
@@ -477,11 +527,13 @@ int main() {
     RUN_TEST(test_drawing_clips_at_every_edge);
     RUN_TEST(test_line_wu_lights_its_length);
     RUN_TEST(test_disc_and_circle_shapes);
+    RUN_TEST(test_leaf_turns_and_wraps);
     RUN_TEST(test_blend_modes);
     RUN_TEST(test_blur_spreads_but_stays_in_buffer);
     RUN_TEST(test_shift_moves_and_wraps);
     RUN_TEST(test_shift_row_subpixel);
     RUN_TEST(test_mirrors);
+    RUN_TEST(test_noise_does_not_wrap_at_its_darkest);
     RUN_TEST(test_dt_fade_matches_frame_rate);
     RUN_TEST(test_polar_table_is_symmetric);
     RUN_TEST(test_palette_catalogue_matches_options);

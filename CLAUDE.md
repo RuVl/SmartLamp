@@ -67,6 +67,10 @@ Read `docs/architecture.md` first. The rules that matter when editing:
 `src/effects/Fire.cpp` is the reference effect and is documented line by line in
 `docs/writing-effects.md`. Keep the two in sync when the effect API changes.
 
+`docs/effect-design.md` says what makes an effect worth leaving on - pace, colour, what the
+frosted shade lets through. Read it before adding or retuning one, and judge the result by
+`uv run tools/evening.py "Имя"` (three minutes on the shade), not by a six-second sheet.
+
 ## Hardware constraints worth knowing
 
 - The strip is driven from I2S DMA on `GPIO3` (NeoPixelBus), not from FastLED's

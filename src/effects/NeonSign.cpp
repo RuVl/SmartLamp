@@ -1,12 +1,14 @@
 // Neon sign: the lamp's text bent from glass tubes on a dark brick wall.
 //
 // The tubes are drawn twice: once in their pure colour and blurred - the glow
-// they throw on the bricks around them - and once on top with nearly white
-// cores. The glow is kept faint and a scrolling text gets 2-px letter gaps:
-// a 5x8 letter has 1-px counters, and a strong glow fills them in. On start
-// the letters strike one after another with the stutter of a cold tube;
-// later, now and then, one letter misbehaves: it buzzes, flickers or dies for
-// a moment. Text that fits the front stands still, longer text creeps past.
+// they throw on the bricks around them - and once on top a little
+// hotter. Not white ones, as in a photograph of neon: behind the shade
+// a white core is all one sees, and the sign loses its colour. The glow is
+// kept faint and a scrolling text gets 2-px letter gaps: a 5x8 letter has 1-px
+// counters, and a strong glow fills them in. On start the letters strike one
+// after another with the stutter of a cold tube; later, now and then, one
+// letter misbehaves: it buzzes, flickers or dies for a moment. Text that fits
+// the front stands still, longer text creeps past.
 // «Размер» picks the letters; «Авто» is 5x8 for a text that fits and 6x10
 // for one that scrolls. There is no bold 7x13: in the glow its counters fill
 // in and the letters turn into blocks.
@@ -23,6 +25,7 @@
 #include "core/Draw.h"
 #include "core/Font.h"
 #include "core/FrameOps.h"
+#include "core/Noise.h"
 #include "core/Registry.h"
 #include "core/Trig.h"
 
@@ -107,7 +110,7 @@ namespace
             }
             else
             {
-                const float pxPerS = core::sliderMapF(speed, 1.5f, 15.0f);
+                const float pxPerS = core::sliderMapF(speed, 1.2f, 12.0f);
                 carry_ += uint32_t(pxPerS * 65536.0f * float(dtMs) / 1000.0f);   // 1/65536 px
                 scroll_ += carry_ >> 8;
                 carry_ &= 0xFF;
@@ -122,7 +125,7 @@ namespace
             core::blur2d(f, 172);
             f.scale(60);    // light on bricks, well below the tube, so gaps stay dark
             if (wall.on()) bricks(f);
-            // The tubes themselves, cores nearly white.
+            // The tubes themselves.
             visible_ = 0;
             tubes(f, s, x0, period, true);
         }
@@ -174,7 +177,7 @@ namespace
             const CRGB c1 = color.rgb();
             const CRGB c2 = color2.rgb();
             // A slow, faint hum of the whole sign: alive, not static.
-            const uint8_t hum = uint8_t(235 + scale8(inoise8(uint16_t(hum_ / 3), 7), 20));
+            const uint8_t hum = uint8_t(235 + scale8(core::noise8(uint16_t(hum_ / 3), 7), 20));
             Q8 x = x0;
             do
             {
@@ -195,7 +198,7 @@ namespace
                         if (lv > 0)
                         {
                             CRGB c = (word & 1) ? c2 : c1;
-                            if (cores) c = blend(c, CRGB::White, 170);
+                            if (cores) c = blend(c, CRGB(255, 190, 120), 80);
                             c.nscale8_video(lv);
                             core::drawGlyph(f, font, g, gx, top_, c, 1, core::Blend::Add);
                         }

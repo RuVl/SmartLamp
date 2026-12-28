@@ -48,6 +48,23 @@ namespace core
         0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,  // -
     };
 
+    const uint8_t kDigits3x7Rows[] CORE_PROGMEM = {
+        0b111, 0b101, 0b101, 0b101, 0b101, 0b101, 0b111,  // 0
+        0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111,  // 1
+        0b111, 0b001, 0b001, 0b111, 0b100, 0b100, 0b111,  // 2
+        0b111, 0b001, 0b001, 0b111, 0b001, 0b001, 0b111,  // 3
+        0b101, 0b101, 0b101, 0b111, 0b001, 0b001, 0b001,  // 4
+        0b111, 0b100, 0b100, 0b111, 0b001, 0b001, 0b111,  // 5
+        0b111, 0b100, 0b100, 0b111, 0b101, 0b101, 0b111,  // 6
+        0b111, 0b001, 0b001, 0b010, 0b010, 0b010, 0b010,  // 7
+        0b111, 0b101, 0b101, 0b111, 0b101, 0b101, 0b111,  // 8
+        0b111, 0b101, 0b101, 0b111, 0b001, 0b001, 0b111,  // 9
+        0b000, 0b000, 0b000, 0b111, 0b000, 0b000, 0b000,  // -
+        0b001, 0b011, 0b001, 0b001, 0b001, 0b001, 0b001,  // 1, tens
+        0b111, 0b001, 0b001, 0b011, 0b010, 0b010, 0b111,  // 2, tens
+        0b111, 0b010, 0b010, 0b011, 0b001, 0b001, 0b111,  // 5, tens
+    };
+
     // ---- UTF-8 ----------------------------------------------------------
 
     uint32_t utf8Next(const char*& s)
@@ -216,7 +233,7 @@ namespace core
 
     bool digitPixel(const DigitFont& font, uint8_t glyph, uint8_t x, uint8_t y)
     {
-        if (glyph > kDigitDash || x >= font.width || y >= font.height) return false;
+        if (glyph >= font.glyphs || x >= font.width || y >= font.height) return false;
         const uint8_t row = CORE_READ_BYTE(font.rows + uint16_t(glyph) * font.height + y);
         return (row >> (font.width - 1 - x) & 1) != 0;
     }

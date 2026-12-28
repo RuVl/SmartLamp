@@ -20,11 +20,8 @@ namespace core
         case Category::Flame: return FSTR("Пламя");
         case Category::Water: return FSTR("Вода");
         case Category::Sky: return FSTR("Небо");
-        case Category::Space: return FSTR("Космос");
-        case Category::Patterns: return FSTR("Узоры");
+        case Category::Scenes: return FSTR("Сцены");
         case Category::Blends: return FSTR("Переливы");
-        case Category::Geometry: return FSTR("Геометрия");
-        case Category::Particles: return FSTR("Частицы");
         case Category::Simulation: return FSTR("Симуляции");
         case Category::Text: return FSTR("Текст и время");
         case Category::System: return FSTR("Система");

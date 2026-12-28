@@ -61,4 +61,18 @@ namespace core
     // Filled disc of radius r with a soft one-pixel edge. A disc below half a
     // pixel is just a faint dot; use pointWu() for those.
     void discWu(const Frame& f, Q8 cx, Q8 cy, Q8 r, CRGB c, Blend mode = Blend::Add);
+
+    enum class LeafTip : uint8_t
+    {
+        Round, // an oval
+        Pointed, // a lens: |v| < 1 - u^2
+    };
+
+    // A tilted leaf with a soft edge: `len` and `wid` are half-axes, `angle`
+    // the direction of the long one (core::angle8: 0 right, 64 up). The edge
+    // softens in proportion to the size, not over a fixed pixel, so a leaf
+    // that turns edge on thins out smoothly instead of losing its rows one by
+    // one. `cover`, 0..256, fades the whole of it.
+    void leafWu(const Frame& f, Q8 cx, Q8 cy, uint8_t angle, Q8 len, Q8 wid, CRGB c, LeafTip tip,
+                Blend mode = Blend::Over, uint16_t cover = 256);
 }

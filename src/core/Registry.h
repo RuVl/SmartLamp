@@ -37,16 +37,13 @@ namespace core
     // past ~12.
     enum class Category : uint8_t
     {
-        Light,      // Свет: solid colour, white, rainbow, night lights
+        Light,      // Свет: white, one colour, night lights, the lava lamp
         Flame,      // Пламя: fire, bonfire, candle
-        Water,      // Вода: ocean, ripples, rain, aquarium, liquids
-        Sky,        // Небо: snow, storm, aurora, landscapes, sunrise
-        Space,      // Космос: stars, galaxies, planets, comets
-        Patterns,   // Узоры: repeating figures - kaleidoscopes, glass, tiles, formulas
-        Blends,     // Переливы: colour flowing and smearing - noise, soap, ribbons
-        Geometry,   // Геометрия: polar shapes, tunnels, spirals, figures
-        Particles,  // Частицы: fireworks, confetti, flocks, sparks
-        Simulation, // Симуляции: cellular automata, sand, mazes, physics
+        Water,      // Вода: ocean, rain, aquarium
+        Sky,        // Небо: snow, aurora, sunrise, the seasons
+        Scenes,     // Сцены: places and stories to look into
+        Blends,     // Переливы: colour flowing - noise, stained glass
+        Simulation, // Симуляции: life, sand
         Text,       // Текст и время: running text, clocks, timers
         System,     // Система: diagnostics, test patterns
     };

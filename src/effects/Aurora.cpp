@@ -4,7 +4,7 @@
 // faster, the hem flushes pink. «Вспышка» calls one up at once.
 //
 // Per column, not per pixel: the hem height and the ray brightness are one
-// noise sample each per column (32 inoise8 a frame); every pixel is then a
+// noise sample each per column (32 inoise16 a frame); every pixel is then a
 // table lookup by its distance above the hem. Both are CylNoise rings, so
 // the curtain closes round the lamp (the lamp is a cylinder); the rays
 // scroll by turning their ring.
@@ -26,15 +26,11 @@ namespace
     const uint8_t kProfile[24] CORE_PROGMEM = {255, 200, 160, 135, 118, 105, 95, 86, 78, 70, 63, 56,
                                                50,  44,  38,  33,  28,  23,  18, 14, 10, 6,  3,  0};
 
-    // Spruce silhouettes standing on the snow: one bit per column, rows 1..4
-    // from the bottom, so they stand black under the hem rather than chop it
-    // into speckle. x = 0 is the left.
-    //   4 .#....#.......#.
-    //   3 .#...###.....###
-    //   2 ###..###..#...#.
-    //   1 ###.#####.#..###
-    constexpr uint8_t kForestRows = 4;
-    const uint16_t kForest[kForestRows] CORE_PROGMEM = {0xE5F7, 0x44E7, 0xE0E2, 0x4042};
+    // Spruces on the snow, how many rows tall in each column. Through the
+    // shade a one-column gap in a silhouette fills with light, so it is one
+    // solid treeline, high at the sides of the front view and low in the
+    // middle, where the curtain comes down to the snow.
+    const uint8_t kForest[16] CORE_PROGMEM = {3, 2, 3, 5, 3, 2, 1, 1, 2, 1, 2, 4, 6, 4, 2, 2};
 
     // Colours as hues: the hem, and the top the curtain turns to from 2 px
     // above the hem to 8 px. Interpolating the hue rather than RGB keeps the
@@ -85,19 +81,18 @@ namespace
             // A storm speeds the rays up 2.5x and the hem 1.5x.
             const uint32_t boost = 256 + ((uint32_t(storm_) * 384) >> 8);
             // The ray scroll is the ring's turn: kept within one turn round
-            // the lamp (70 noise units a column, 1/256 units) so it never
-            // jumps.
-            constexpr uint32_t kRayTurn = 70u * MATRIX_WIDTH * 256u;
+            // the lamp (kRayStep noise units a column, 1/256 units) so it
+            // never jumps.
+            constexpr uint32_t kRayTurn = uint32_t(kRayStep) * MATRIX_WIDTH * 256u;
             fast_ = (fast_ + ((uint32_t(rate_) * dtMs * boost) >> 8)) % kRayTurn;
             slow_ += (uint32_t(rate_) * dtMs * (256 + (boost - 256) / 3)) >> 10;
             twinkle_ += dtMs;
 
             const uint8_t w = f.width();
             const uint8_t h = f.height();
-            const auto slow = uint16_t(slow_ >> 8);
             core::CylNoise hemRing, rayRing;
-            hemRing.setup(22);
-            rayRing.setup(70, uint16_t(fast_ * 8 / 35), 9000); // fast_ * 65536 / kRayTurn
+            hemRing.setup(44);
+            rayRing.setup(kRayStep, uint16_t(fast_ / (kRayTurn >> 16)), 9000);
 
             const uint8_t gain = uint8_t(floor_ + ((uint16_t(255 - floor_) * storm_) >> 8));
             const uint8_t pal = uint8_t(palette) < 3 ? uint8_t(palette) : 0;
@@ -114,21 +109,23 @@ namespace
             for (uint8_t x = 0; x < w; ++x)
             {
                 // Per column: where the hem is and how bright the ray. The hem
-                // waves slowly around row 4-5, just above the tree tops; the
+                // waves slowly between rows 4 and 8, above the tree tops; the
                 // rays are finer noise scrolling sideways, contrast-stretched
                 // so dark gaps open between folds.
-                const int32_t hem = core::q8(4.5) + (int16_t(inoise8(hemRing.u(x), hemRing.v(x), slow)) - 128) * 4;
-                int16_t r = int16_t(inoise8(rayRing.u(x), rayRing.v(x), uint16_t(slow * 2)));
-                r = int16_t((r - 90) * 3);
-                if (r < 0) r = 0;
-                if (r > 255) r = 255;
-                const auto ray = uint8_t(r);
+                const int32_t hem = core::q8(5.8) + (((int32_t(inoise16(uint32_t(hemRing.u(x)) << 8, uint32_t(hemRing.v(x)) << 8, slow_)) - 32768) * 9) >> 8);
+                // 16-bit noise: at this pace the 8-bit one, stretched three
+                // times, would step the whole column.
+                int32_t r = int32_t(inoise16(uint32_t(rayRing.u(x)) << 8, uint32_t(rayRing.v(x)) << 8, slow_ * 2) >> 4);
+                r = ((r - (90 << 4)) * 3) >> 4;
+                const auto ray = uint8_t(r < 0 ? 0 : (r > 255 ? 255 : r));
                 // The hem never quite goes out: rays only modulate it, so it
                 // stays one continuous waving line.
                 const uint8_t level = scale8(uint8_t(80 + scale8(ray, 175)), gain);
                 // A bright ray reaches higher: its height above the hem counts
-                // for up to 2.5x less.
-                const int32_t stretch = 96 + ray;
+                // for up to 5x less.
+                const int32_t stretch = 56 + ray;
+
+                const uint8_t tree = CORE_READ_BYTE(&kForest[x & 15]);
 
                 CRGB glow = CRGB::Black; // aurora light near the horizon, for the snow
                 for (uint8_t y = h; y-- > 0;)
@@ -171,7 +168,10 @@ namespace
                             const int32_t mid = up < core::q8(3) ? up : core::q8(6) - up;
                             lit = scale8(lit, uint8_t(255 - (gap * mid) / core::q8(3)));
                         }
-                        c = CRGB(CHSV(hue, 230, 255)).nscale8(lit);
+                        // The top is a veil over the sky, not a second band as
+                        // bright as the hem.
+                        lit = scale8(lit, uint8_t(255 - (110 * up) / core::q8(6)));
+                        c = CRGB(CHSV(hue, 225, 255)).nscale8(lit);
                     }
                     else
                         c = CRGB(glow).nscale8(110); // the sky under the hem, lit by it: the trees' backdrop
@@ -179,13 +179,13 @@ namespace
 
                     // Stars: a fixed hashed sky, each twinkling at its own pace,
                     // washed out where the aurora is bright.
-                    if (y >= 3)
+                    if (y >= 8)
                     {
                         const uint8_t hsh = hash8(x, y);
                         if (hsh < 14)
                         {
                             const uint8_t tw = core::isin8(uint8_t((twinkle_ * (3 + (hsh & 3))) >> 5) + uint8_t(hsh * 37));
-                            const uint8_t sv = scale8(uint8_t(20 + scale8(tw, 90)), uint8_t(255 - lit));
+                            const uint8_t sv = lit > 63 ? 0 : scale8(uint8_t(14 + scale8(tw, 60)), uint8_t(255 - lit * 4));
                             c += CRGB(sv, sv, qadd8(sv, sv >> 3));
                         }
                     }
@@ -195,8 +195,7 @@ namespace
 
                     if (trees)
                     {
-                        if (y >= 1 && y <= kForestRows && x < 16 && (pgmWord(&kForest[y - 1]) >> x & 1) != 0)
-                            c = CRGB::Black;
+                        if (y >= 1 && y <= tree) c = CRGB::Black;
                         else if (y == 0) c = CRGB(6, 8, 12) + glow; // snow, lit by the sky
                     }
                     f.at(x, y) = c;
@@ -205,13 +204,6 @@ namespace
         }
 
     private:
-        // TODO(helpers): replace with a shared pgm word reader if one lands.
-        static uint16_t pgmWord(const uint16_t* p)
-        {
-            const auto* b = reinterpret_cast<const uint8_t*>(p);
-            return uint16_t(CORE_READ_BYTE(b) | (CORE_READ_BYTE(b + 1) << 8));
-        }
-
         static uint8_t hash8(uint8_t x, uint8_t y)
         {
             uint16_t v = uint16_t(x * 131 + y * 251 + 7);
@@ -227,31 +219,36 @@ namespace
             if (s == speedSeen_ && a == activitySeen_) return;
             speedSeen_ = s;
             activitySeen_ = a;
-            // Noise units x256 per ms: speed 1 drifts, 100 ripples quickly
-            // but stays a curtain (~10 noise units a frame for the rays).
-            rate_ = uint16_t(core::sliderMapF(s, 0.3f, 3.0f) * 200.0f);
+            // Noise units x256 per ms: a ray crosses a column in 2 s at 1, in
+            // 0.5 s at the middle, in 0.15 s at 100.
+            rate_ = uint16_t(core::sliderMapF(s, 8.0f, 108.0f) + 0.5f);
             floor_ = uint8_t(100 + (155 * (a - 1)) / 99);
             meanStormS_ = uint16_t(core::sliderMapF(a, 600.0f, 30.0f));
+            nextStorm();
         }
 
+        // 0.3 .. 1.7 of the mean.
+        void nextStorm() { untilStorm_ = uint32_t(meanStormS_) * random16(300, 1700); }
+
         // The button: a storm that swells in 1.5 s rather than 5, or, if
-        // one is already fading, back to full from where it is now.
+        // one is already on, to full from where it is now.
         void callStorm()
         {
             rise_ = 1500;
-            if (stormClock_ == 0 || stormClock_ >= rise_ + kHoldMs)
-                stormClock_ = uint32_t(storm_) * rise_ / 255 + 1;
+            stormClock_ = uint32_t(storm_) * rise_ / 255 + 1;
         }
 
-        // Substorms arrive at random (Poisson, mean `meanStormS_`), swell for
-        // 5 s, hold 8 s and fade over 7 s.
+        // Substorms arrive at random, `meanStormS_` apart on average, swell for
+        // 5 s, hold 8 s and fade over 7 s. The wait is drawn once: a draw a
+        // frame runs random16 through its short period, and the storms repeat.
         void substorm(uint16_t dtMs)
         {
             if (stormClock_ == 0)
             {
-                // P(start this frame) = dt / mean.
-                if (uint32_t(random16()) * meanStormS_ < uint32_t(dtMs) * 65)
+                if (untilStorm_ > dtMs) untilStorm_ -= dtMs;
+                else
                 {
+                    nextStorm();
                     stormClock_ = 1;
                     rise_ = 5000;
                 }
@@ -269,6 +266,7 @@ namespace
                 stormClock_ = 0;
         }
 
+        static constexpr uint16_t kRayStep = 64;
         static constexpr uint32_t kHoldMs = 8000;
         static constexpr uint32_t kFadeMs = 7000;
 
@@ -276,6 +274,7 @@ namespace
         uint32_t fast_ = 0;
         uint32_t twinkle_ = 0;
         uint32_t stormClock_ = 0;
+        uint32_t untilStorm_ = 0;
         uint16_t rate_ = 50;
         uint16_t meanStormS_ = 120;
         uint16_t rise_ = 5000;

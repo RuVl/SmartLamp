@@ -23,7 +23,7 @@ namespace
         PARAM(saturation, "Насыщенность", 0, 100, 100);
         PARAM(mode, "Режим", core::Select{FSTR("Смена оттенков;Свой цвет;Градиент"), 0});
         PARAM(color, "Цвет", core::Color{0xFF8000});
-        PARAM(color2, "Второй цвет", core::Color{0x2040FF});
+        PARAM(color2, "Второй цвет", core::Color{0xFF1800});
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
@@ -31,9 +31,10 @@ namespace
             if (sp != speedSeen_)
             {
                 speedSeen_ = sp;
-                // One turn of the wheel in ~100 s at 1, ~47 s at the default
-                // 20, 2 s at 100: a lamp that changes colour, not a disco.
-                rate_ = int32_t(core::sliderMapF(sp, 10.0f, 500.0f) + 0.5f);
+                // One turn of the wheel in ~5 min at 1, ~2.5 min at the default
+                // 20, 40 s in the middle, 4 s at 100: a lamp that changes
+                // colour while nobody looks, not a disco.
+                rate_ = int32_t(core::sliderMapF(sp, 3.0f, 250.0f) + 0.5f);
             }
 
             switch (int(mode))
@@ -60,14 +61,14 @@ namespace
         }
 
         // Colour to second colour across the matrix, the axis turning once in
-        // ~1.5 min at the default speed.
+        // ~4 min at the default speed.
         void gradient(core::Frame& f, uint16_t dtMs)
         {
             const uint16_t a = turn_.advance(dtMs, rate_ / 2 + 1);
             const int32_t c = core::sinFull(uint16_t(a + 16384));
             const int32_t s = core::sinFull(a);
             // Blended in HSV, not RGB: a straight RGB line between two far
-            // hues (orange and blue by default) passes through grey. Hue goes
+            // hues (orange and blue, say) passes through grey. Hue goes
             // the short way round; 17 stops a frame, RGB-blended between.
             Hsv a0 = toHsv(color.rgb());
             Hsv a1 = toHsv(color2.rgb());

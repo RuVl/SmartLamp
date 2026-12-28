@@ -1,238 +1,230 @@
-// 3D Perlin noise through a palette: lava, clouds, ocean, plasma and the rest
-// of the classic FastLED NoisePlusPalette family. One engine, one Select.
+// Slow colour clouds: Perlin noise through a palette, one mood at a time.
 //
-// The picture must flow, not flicker. Two things make noise flicker on 16x16:
-// moving through z (which reshapes the field in place) by more than a few
-// percent of a lattice cell per frame, and a striped palette that turns a
-// small change of the noise value into a black/colour flip. So z moves at most
-// ~1/10 of a cell per frame, most of the motion is a sideways drift (which the
-// eye reads as movement), and the field is low-passed in time at every speed.
+// The old version offered a speed, a scale and nine stock palettes, and the
+// owner's verdict was fair: hard to tune, not every palette is good, and the
+// middle of the slider is still too fast. So the choice is a mood now -
+// colours, size of the clouds, how much of the lamp stays dark and which way
+// they drift, tuned together - and the default walks through all of them, a
+// few minutes each.
 //
 // The lamp is a cylinder, so the field is sampled on a ring (core::CylNoise):
-// the sideways drift turns the ring, and the morph that a flat panel took
-// from z comes from sliding the ring's centre - the third axis is the height.
+// turning the ring is the sideways drift, sliding its centre is the morph, and
+// the third noise axis is the height.
+//
+// The clouds are slow, so half of the rows are computed each frame and every
+// cell eases towards its new value: half the cost, and no step to be seen.
 
 #include <FastLED.h>
 
 #include "core/Curve.h"
 #include "core/Cylinder.h"
+#include "core/Flash.h"
 #include "core/FrameOps.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 
 namespace
 {
+    constexpr uint8_t kMoods = 8;
+    constexpr uint8_t kStops = 6;
+    constexpr uint32_t kStayMs = 210000; // a mood's turn, the change included
+    constexpr uint32_t kChangeMs = 20000;
+
+    // One entry a stop, dark to light: the field's valleys take the first
+    // colours, its peaks the last. The strip is linear, so these look darker
+    // on paper than on the lamp. Neighbouring stops stay in one family or
+    // pass through the dark: a straight mix of far hues is mud.
+    const uint32_t kColours[kMoods][kStops] CORE_PROGMEM = {
+        {0x060000, 0x140100, 0x480600, 0xB02000, 0xFF5A06, 0xFFA038}, // Камин
+        {0x040108, 0x140212, 0x500814, 0xC02010, 0xFF5A0C, 0xFFA840}, // Закат
+        {0x000206, 0x000812, 0x001C28, 0x043C40, 0x1C7C60, 0x90B060}, // Море
+        {0x030108, 0x0A0318, 0x280A3C, 0x642060, 0xC84C60, 0xFF9468}, // Сирень
+        {0x010300, 0x040A00, 0x142804, 0x445808, 0xB88414, 0xFFB440}, // Мох
+        {0x000104, 0x00030E, 0x020A28, 0x0A2458, 0x3C5C98, 0xC0A890}, // Полночь
+        {0x000806, 0x000A08, 0x080402, 0x401000, 0xC84408, 0xFF9838}, // Медь
+        {0x000304, 0x000C08, 0x003818, 0x188840, 0x305C70, 0x6C3488}, // Сияние
+    };
+
+    // Cloud size (noise units a pixel; a cell is 256), how much is cut off the
+    // bottom of the field (more = darker), drift round the lamp and up it.
+    enum Trait : uint8_t { Size, Cut, Turn, Rise, kTraits };
+    const uint8_t kTraitsOf[kMoods][kTraits] CORE_PROGMEM = {
+        {44, 86, 60, 200},  // heat climbs
+        {30, 70, 90, 20},   // broad bands lying down
+        {40, 74, 150, 30},  // a current round the lamp
+        {34, 76, 70, 60},
+        {42, 80, 40, 70},
+        {36, 92, 80, 20},   // mostly night
+        {38, 70, 60, 50},
+        {46, 88, 110, 110},
+    };
+
+    uint8_t traitOf(uint8_t mood, uint8_t t) { return CORE_READ_BYTE(&kTraitsOf[mood % kMoods][t]); }
+
+    CRGB colourOf(uint8_t mood, uint8_t entry)
+    {
+        // 16 palette entries over 6 stops: entry * 5 / 15.
+        const uint8_t k = entry / 3;
+        const CRGB a(uint32_t(kColours[mood % kMoods][k]));
+        if (k + 1 >= kStops) return a;
+        return blend(a, CRGB(uint32_t(kColours[mood % kMoods][k + 1])), uint8_t((entry % 3) * 85));
+    }
+
     struct Noise final : core::Effect
     {
-        PARAM(speed, "Скорость", 1, 100, 30);
-        PARAM(scale, "Масштаб", 1, 100, 25);
-        PARAM(palette, "Палитра", core::Select{
-            FSTR("Плазма;Лава;Облака;Океан;Лес;Радуга;Павлин;Зебра;Безумие"), 0});
+        // Not the old «palette» key: a stored index would name another mood.
+        PARAM(mood, "Настроение", core::Select{
+            FSTR("По очереди;Камин;Закат;Море;Сирень;Мох;Полночь;Медь;Сияние"), 0});
+        PARAM(speed, "Скорость", 1, 100, 40);
+        PARAM(size, "Размер", 1, 100, 50);
 
         void begin(core::Frame&) override
         {
-            turn_ = uint32_t(random16()) << 8;
-            y_ = uint32_t(random16()) << 8;
-            cu_ = uint32_t(random16()) << 8;
-            cv_ = uint32_t(random16()) << 8;
+            turn_ = uint32_t(random16()) << 12;
+            y_ = uint32_t(random16()) << 12;
+            cu_ = uint32_t(random16()) << 12;
+            cv_ = uint32_t(random16()) << 12;
+            from_ = to_ = mood == 0 ? 0 : uint8_t(mood - 1);
+            walk_ = kChangeMs;
             primed_ = false;
+            paint(255);
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            const int which = int(palette);
-            if (which != loaded_) load(which);
-            if (which == Madness) madness(dtMs);
-
+            if (dtMs > 100) dtMs = 100;
+            choose(dtMs);
             sample(f, dtMs);
-            draw(f, which, dtMs);
+            draw(f);
         }
 
     private:
-        enum Which : int { Plasma, Lava, Clouds, Ocean, Forest, RainbowP, Peacock, Zebra, Madness };
-        static constexpr uint16_t kMadBlendMs = 3000;
-        static constexpr uint16_t kMadCycleMs = 9000;
-        // Madness wanders between the saturated palettes only - Plasma, Lava,
-        // Ocean, Forest, Rainbow: clouds and zebra are near-grey and read as
-        // mud halfway through a blend, peacock's stripes as grain.
-        static int pickMad()
+        // Which mood shows, and how far the change into it has come. A mood
+        // picked by hand comes in two seconds, the walk takes its time.
+        void choose(uint16_t dtMs)
         {
-            const uint8_t r = random8(5);
-            return r < Clouds ? r : r + 1;
-        }
-
-        static void fillPalette(CRGBPalette16& p, int which)
-        {
-            switch (which)
+            const uint8_t pick = uint8_t(mood);
+            if (pick != 0 && uint8_t(pick - 1) != to_)
             {
-            case Lava: p = LavaColors_p; break;
-            case Clouds: p = CloudColors_p; break;
-            case Ocean: p = OceanColors_p; break;
-            case Forest: p = ForestColors_p; break;
-            case RainbowP: p = RainbowColors_p; break;
-            case Peacock: p = RainbowStripeColors_p; break;
-            case Zebra:
-                fill_solid(p.entries, 16, CRGB::Black);
-                p[0] = p[4] = p[8] = p[12] = CRGB::White;
-                break;
-            default: p = PartyColors_p; break;
+                settle();
+                to_ = uint8_t(pick - 1);
+                walk_ = 0;
+                quick_ = true;
             }
-        }
-
-        // Lava, clouds and the like are meant to sit still in hue; the rainbow
-        // family cycles through its palette over time.
-        static bool cycles(int which)
-        {
-            return which == RainbowP || which == Peacock || which == Zebra || which == Plasma || which == Madness;
-        }
-
-        // A striped palette flips black/colour every 32 (Peacock) or 64 (Zebra)
-        // index steps: the noise is spread over part of the wheel there so a
-        // stripe is a shape, not a shimmer. Madness does the same because its
-        // palettes change underneath and the hue keeps turning: half the
-        // wheel at a time is plenty of colour.
-        static uint8_t spread(int which)
-        {
-            return which == Peacock ? 96 : which == Zebra || which == Madness ? 128 : 255;
-        }
-
-        void load(int which)
-        {
-            if (which == Madness)
+            else if (pick == 0 && walk_ >= kStayMs)
             {
-                // Start from the palette on screen and blend away from it.
-                madFrom_ = uint8_t(loaded_ < 0 || loaded_ == Madness ? Plasma : loaded_);
-                madTo_ = uint8_t(pickMad());
-                madT_ = 0;
+                from_ = to_;
+                to_ = uint8_t((to_ + 1) % kMoods);
+                walk_ = 0;
+                quick_ = false;
             }
-            fillPalette(pal_, which == Madness ? madFrom_ : which);
-            loaded_ = which;
+            const uint32_t span = quick_ ? 2000 : kChangeMs;
+            const bool changing = walk_ < span;
+            walk_ += dtMs;
+            if (pick != 0 && walk_ > kStayMs) walk_ = kStayMs; // no overflow while one mood stays
+            if (!changing && done_) return;
+            done_ = walk_ >= span;
+            mix_ = done_ ? 255 : ease8InOutCubic(uint8_t(walk_ * 255 / span));
+            paint(mix_);
         }
 
-        // Madness: the scale breathes and the palette wanders on its own:
-        // a straight RGB cross-fade of two catalogue palettes over ~3 s, then
-        // ~6 s of rest on the new one.
-        void madness(uint16_t dtMs)
+        // A change interrupted half-way starts from whichever mood is nearer.
+        void settle()
         {
-            breath_.advance(dtMs, 50); // one breath in 20 s
-            madT_ = uint16_t(madT_ + dtMs);
-            if (madT_ >= kMadCycleMs)
-            {
-                madT_ = 0;
-                madFrom_ = madTo_;
-                do madTo_ = uint8_t(pickMad()); while (madTo_ == madFrom_);
-            }
-            const uint16_t t = madT_ < kMadBlendMs ? madT_ : kMadBlendMs;
-            const auto amount = uint8_t(ease8InOutCubic(uint8_t((uint32_t(t) * 255) / kMadBlendMs)));
-            CRGBPalette16 from;
-            CRGBPalette16 to;
-            fillPalette(from, madFrom_);
-            fillPalette(to, madTo_);
-            for (uint8_t k = 0; k < 16; ++k) pal_[k] = blend(from[k], to[k], amount);
+            if (mix_ >= 128) from_ = to_;
         }
 
-        void sample(core::Frame& f, uint16_t dtMs)
+        void paint(uint8_t amount)
         {
-            const int16_t sp = speed;
-            const int16_t sv = scale;
-            if (sp != speedSeen_ || sv != scaleSeen_)
-            {
-                speedSeen_ = sp;
-                scaleSeen_ = sv;
-                // z in 1/256 noise units per ms: 0.02..0.6 units, i.e. 0.3..9
-                // units (1/800..1/28 of a lattice cell) per 16 ms frame; faster
-                // than that the plasma no longer flows, it flickers.
-                zRate_ = uint16_t(core::sliderMapF(sp, 5.0f, 150.0f) + 0.5f);
-                // Noise units per pixel: 1 is one lattice cell across the
-                // lamp (a single slow blob), 100 eight cells (fine grain).
-                sc_ = core::sliderMap(sv, 16, 80);
-                // The rainbow family turns once in ~50 s at speed 1, ~13 s at
-                // the default and ~5 s at 100.
-                hueRate_ = uint16_t(core::sliderMapF(sp, 20.0f, 200.0f) + 0.5f);
-            }
-            uint16_t sc = sc_;
-            if (loaded_ == Madness)
-                sc = uint16_t((uint32_t(sc) * (128 + ((core::wave8(breath_.get()) * 3) >> 2))) >> 8); // 0.5x..1.25x: finer is grain
+            for (uint8_t i = 0; i < 16; ++i) pal_[i] = blend(colourOf(from_, i), colourOf(to_, i), amount);
+            for (uint8_t t = 0; t < kTraits; ++t) trait_[t] = lerp8by8(traitOf(from_, t), traitOf(to_, t), amount);
+        }
 
-            // Drift sideways at about the pace of the morph: in noise units,
-            // so a coarse field (small sc) slides by more pixels than a fine one.
-            const uint32_t dz = uint32_t(zRate_) * (dtMs > 1000 ? 1000 : dtMs);
-            // Stripes turn every change of shape into a black/colour edge
-            // sweeping past: they morph at half the pace and keep the drift.
-            const uint32_t dm = loaded_ == Peacock || loaded_ == Zebra ? dz / 2 : dz;
-            // The centre slides along a fixed direction: on two sides of the
-            // ring that moves the samples along it (a drift), on the other two
-            // through new noise (the morph). The turn below carries those
-            // sides round the lamp, so no side keeps the faster drift.
-            cu_ += dm * 7 / 8;
-            cv_ += dm / 2;
-            // 3/4 dz noise units sideways, sc of them a column, 4096 turn
-            // units a column; Q8.
-            turn_ += dz * (3 * 4096 / 4) / sc;
-            y_ -= dz / 2;
+        void sample(const core::Frame& f, uint16_t dtMs)
+        {
+            if (int16_t(speed) != speedSeen_)
+            {
+                speedSeen_ = speed;
+                // Noise units / 4096 a millisecond. At 50 a cloud takes ~8 s
+                // to become another one, at 1 a minute, at 100 a second.
+                rate_ = core::sliderMap(speedSeen_, 18, 900);
+            }
+            // The slider scales the mood's own size: x1.6 finer .. x1.6 coarser.
+            if (int16_t(size) != sizeSeen_)
+            {
+                sizeSeen_ = size;
+                zoom_ = core::sliderMap(sizeSeen_, 205, 80); // Q7
+            }
+            const auto step = uint16_t((uint32_t(trait_[Size]) * zoom_) >> 7);
+
+            const uint32_t d = uint32_t(rate_) * dtMs;
+            // The centre's path bends slowly: along a straight one two sides
+            // of the lamp would drift sideways for ever, and an even bend is
+            // a circle, the same clouds again every lap. So it wanders, as
+            // fast as the clouds do: a new direction every five cells or so.
+            const uint16_t heading = heading_.advance(dtMs, rate_ / 5u);
+            cu_ += uint32_t(int32_t(d >> 6) * (core::icos16(heading) >> 9));
+            cv_ += uint32_t(int32_t(d >> 6) * (core::isin16(heading) >> 9));
+            // The ring's turn: 65536 is once round; as noise units it is
+            // 16 columns of `step`.
+            turn_ += (d >> 7) * trait_[Turn] * (4096u / (step < 16 ? 16 : step)) / 2;
+            y_ -= (d >> 7) * trait_[Rise];
 
             core::CylNoise ring;
-            ring.setup(sc, uint16_t(turn_ >> 8), uint16_t(cu_ >> 8), uint16_t(cv_ >> 8));
-            const auto y0 = uint16_t(y_ >> 8);
-            // Temporal low-pass: what the eye would call motion blur. Keeps
-            // what remains of z flicker under the visible threshold at any speed.
-            const uint8_t keep = primed_ ? uint8_t(255 - core::dtFade(dtMs, 110)) : 0;
-            for (uint8_t i = 0; i < f.width(); ++i)
+            ring.setup(step, uint16_t(turn_ >> 12), uint16_t(cu_ >> 12), uint16_t(cv_ >> 12));
+            const auto y0 = uint16_t(y_ >> 12);
+            const uint8_t cut = trait_[Cut];
+            // Two frames' worth of easing: a row is visited every other one.
+            const auto pull = uint8_t(primed_ ? core::dtFade(uint16_t(dtMs * 2), 60) : 255);
+            for (uint8_t y = 0; y < f.height(); ++y)
             {
-                const uint16_t u = ring.u(i);
-                const uint16_t v = ring.v(i);
-                for (uint8_t j = 0; j < f.height(); ++j)
+                if (primed_ && ((y ^ odd_) & 1)) continue;
+                const auto ny = uint16_t(y0 + y * step);
+                for (uint8_t x = 0; x < f.width(); ++x)
                 {
-                    uint8_t data = inoise8(u, v, uint16_t(y0 + sc * j));
-                    // Stretch the middling noise range towards the ends.
-                    data = qsub8(data, 16);
-                    data = qadd8(data, scale8(data, 39));
-                    noise_[i][j] = uint8_t(blend8(data, noise_[i][j], keep));
+                    // Perlin noise keeps to the middle, ~50..205: stretched so
+                    // the valleys reach the dark and the peaks the light.
+                    int32_t n = (int32_t(core::noise8(ring.u(x), ring.v(x), ny)) - cut) * 2;
+                    n = n < 0 ? 0 : n > 255 ? 255 : n;
+                    uint16_t& cell = field_[y][x];
+                    cell = uint16_t(cell + (((n << 8) - int32_t(cell)) * pull >> 8));
                 }
             }
+            odd_ ^= 1;
             primed_ = true;
         }
 
-        void draw(core::Frame& f, int which, uint16_t dtMs)
+        void draw(const core::Frame& f) const
         {
-            const uint8_t hue = cycles(which) ? uint8_t(hue_.advance(dtMs, hueRate_) >> 8) : 0;
-            const uint8_t span = spread(which);
-            const uint8_t w = f.width();
-            const uint8_t h = f.height();
-            for (uint8_t x = 0; x < w; ++x)
-                for (uint8_t y = 0; y < h; ++y)
-                {
-                    // The hue is the same field turned half round the lamp
-                    // and upside down: a second field for free, so dark and
-                    // bright do not follow hue. It is as seamless as the
-                    // first, and it drifts the other way up.
-                    const uint8_t back = uint8_t(x + w / 2 < w ? x + w / 2 : x + w / 2 - w);
-                    const uint8_t index = uint8_t(scale8(noise_[back][h - 1 - y], span) + hue);
-                    uint8_t bri = noise_[x][y];
-                    // Palettes carry their own light/dark range; only dim the low half.
-                    bri = bri > 127 ? 255 : dim8_raw(uint8_t(bri * 2));
-                    f.at(x, y) = ColorFromPalette(pal_, index, bri);
-                }
+            for (uint8_t y = 0; y < f.height(); ++y)
+                for (uint8_t x = 0; x < f.width(); ++x)
+                    f.at(x, y) = shade(field_[y][x]);
         }
 
-        uint8_t noise_[MATRIX_WIDTH][MATRIX_HEIGHT] = {};
-        CRGBPalette16 pal_{PartyColors_p};
-        uint32_t turn_ = 0; // the ring's turn, Q8 (65536 << 8 = once round)
-        uint32_t y_ = 0; // noise coordinates, 1/256 units: the height axis
-        uint32_t cu_ = 0; // and the ring's centre
-        uint32_t cv_ = 0;
-        core::Phase hue_;
-        core::Phase breath_;
-        uint16_t zRate_ = 0;
-        uint16_t sc_ = 0;
-        uint16_t hueRate_ = 0;
-        uint16_t madT_ = 0; // ms into the current blend-and-rest cycle
-        uint8_t madFrom_ = Plasma;
-        uint8_t madTo_ = Plasma;
-        int16_t speedSeen_ = -1;
-        int16_t scaleSeen_ = -1;
-        int loaded_ = -1;
-        bool primed_ = false;
+        // Between palette entries by 8 bits, not ColorFromPalette's 4: at this
+        // pace a colour spends seconds between two entries, and a step shows.
+        [[nodiscard]] CRGB shade(uint16_t v) const
+        {
+            const uint32_t at = uint32_t(v) * 15; // 0..15 in Q16
+            const uint8_t i = uint8_t(at >> 16);
+            const auto t = uint8_t(at >> 8);
+            const CRGB& a = pal_[i];
+            const CRGB& b = pal_[i < 15 ? i + 1 : 15];
+            return CRGB(lerp8by8(a.r, b.r, t), lerp8by8(a.g, b.g, t), lerp8by8(a.b, b.b, t));
+        }
+
+        uint16_t field_[MATRIX_HEIGHT][MATRIX_WIDTH] = {}; // Q8
+        CRGB pal_[16];
+        uint32_t turn_ = 0, y_ = 0, cu_ = 0, cv_ = 0; // Q12
+        uint32_t walk_ = 0;                           // ms since the last change began
+        core::Drift heading_;
+        uint16_t rate_ = 0, zoom_ = 128;
+        int16_t speedSeen_ = -1, sizeSeen_ = -1;
+        uint8_t trait_[kTraits] = {};
+        uint8_t from_ = 0, to_ = 0, mix_ = 255;
+        uint8_t odd_ = 0;
+        bool quick_ = false, done_ = false, primed_ = false;
     };
 }
 

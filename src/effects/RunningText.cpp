@@ -26,6 +26,7 @@
 #include "core/Draw.h"
 #include "core/Env.h"
 #include "core/Font.h"
+#include "core/Noise.h"
 #include "core/Osc.h"
 #include "core/Registry.h"
 
@@ -391,7 +392,7 @@ namespace
             for (uint8_t j = 0; j < 5; ++j)
             {
                 for (uint8_t i = 0; i < kNodes; ++i)
-                    grid[j][i] = inoise8(ring.u(uint8_t(i * 4)), ring.v(uint8_t(i * 4)), uint16_t(j * 120 + z));
+                    grid[j][i] = core::noise8(ring.u(uint8_t(i * 4)), ring.v(uint8_t(i * 4)), uint16_t(j * 120 + z));
                 grid[j][kNodes] = grid[j][0];
             }
             for (uint8_t y = 0; y < f.height(); ++y)
@@ -448,7 +449,7 @@ namespace
                         for (uint8_t i = 0; i < (w + 1) / 2; ++i)
                         {
                             const auto c = uint8_t(i * 2);
-                            const uint8_t n = inoise8(ring.u(c), ring.v(c), uint16_t((y >> 1) * 100 - tick_ * 14));
+                            const uint8_t n = core::noise8(ring.u(c), ring.v(c), uint16_t((y >> 1) * 100 - tick_ * 14));
                             const uint8_t spread = qsub8(n, 64);
                             cool2[i] = uint8_t(8 + scale8(qadd8(spread, spread), 80));
                         }
