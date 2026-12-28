@@ -245,7 +245,7 @@ def request(args, method, path, body=None, **query):
                                  headers={"Content-Type": "application/octet-stream"} if body is not None else {})
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
-            return r.read().decode()
+            return r.read().decode(errors="replace")  # another firmware answers with its gzipped page
     except urllib.error.HTTPError as e:
         sys.exit(f"lamp: HTTP {e.code} {e.read().decode(errors='replace')}")
 
@@ -279,6 +279,20 @@ def wait(args, ready, seconds=5):
     sys.exit("the lamp does not answer in time")
 
 
+def after_restart(args, seconds=40):
+    """The state once the lamp is back: until it goes down it still answers "done"."""
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            s = state(args)
+            if not s["done"]:
+                return s
+        except OSError:
+            pass
+        time.sleep(0.5)
+    sys.exit("the lamp has not come back")
+
+
 def cmd_list(args):
     show(state(args))
 
@@ -293,13 +307,15 @@ def cmd_install(args):
         last = at + step >= len(data)
         s = wait(args, lambda s: s["done"] if last else s["next"] == at + step)
         print(f"\r{min((n + 1) * CHUNK, size)} / {size} B", end="", flush=True)
-    print("\ninstalled; the lamp restarts to pick it up")
+    print("\ninstalled, the lamp restarts")
+    show(after_restart(args))
 
 
 def cmd_remove(args):
     request(args, "POST", "/module/remove", b"", id=fnv1a(args.name.encode()))
     wait(args, lambda s: s["done"])
-    print("removed; the lamp restarts")
+    print("removed, the lamp restarts")
+    show(after_restart(args))
 
 
 def main():

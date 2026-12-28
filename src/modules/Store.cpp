@@ -43,7 +43,7 @@ namespace modules
         constexpr uint32_t kGuardSlot = 32;
         constexpr uint32_t kGuardMagic = 0x4D4F4400;
         constexpr uint8_t kMaxCrashes = 2;
-        constexpr uint32_t kStableMs = 30000;
+        constexpr uint32_t kStableMs = 300000; // a crash may take minutes to come round
         bool g_guardArmed = false;
 
         uint32_t sectorsUp(uint32_t bytes) { return (bytes + kSector - 1) & ~(kSector - 1); }
