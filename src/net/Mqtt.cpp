@@ -9,6 +9,7 @@
 #include <atomic>
 #include <string.h>
 
+#include "CommandQueue.h"
 #include "Config.h"
 #include "Log.h"
 #include "app/Lamp.h"
@@ -48,23 +49,7 @@ namespace net::mqtt
         hal::Mailbox<bool> g_connected; // an event, not a state: the value is always true
         String g_lastError;
 
-        // Inbound commands wait here for tick(). Fixed slots, not Strings: the
-        // callback must not allocate, and a command is a topic suffix plus a
-        // short value.
-        // Single producer (the callback), single consumer (tick()), so the two
-        // indices need no lock: each is written by one side only.
-        struct Command
-        {
-            char topic[32];
-            char value[64];
-        };
-        // One slot stays empty, so this holds 7: Home Assistant sends on +
-        // brightness + effect in one burst, and retained commands arrive in one
-        // segment on subscribe.
-        constexpr uint8_t kQueueSize = 8;
-        Command g_queue[kQueueSize];
-        std::atomic<uint8_t> g_queueHead{0};
-        std::atomic<uint8_t> g_queueTail{0};
+        CommandQueue g_commands;
         std::atomic<uint8_t> g_dropped{0}; // counted in the callback, reported from tick()
 
         const __FlashStringHelper* reasonText(AsyncMqttClientDisconnectReason r)
@@ -470,19 +455,9 @@ namespace net::mqtt
             const char* suffix = topic + g_cmdPrefix.length();
             if (strlen(suffix) >= sizeof(Command::topic)) return;
 
-            const uint8_t head = g_queueHead.load(std::memory_order_relaxed);
-            const uint8_t next = uint8_t((head + 1) % kQueueSize);
-            if (next == g_queueTail.load(std::memory_order_acquire))
-            {
-                g_dropped.store(uint8_t(g_dropped.load(std::memory_order_relaxed) + 1), std::memory_order_relaxed);
-                return; // full: loop() is behind
-            }
-
-            Command& c = g_queue[head];
-            strcpy(c.topic, suffix);
-            memcpy(c.value, payload, len);
-            c.value[len] = '\0';
-            g_queueHead.store(next, std::memory_order_release);
+            if (g_commands.push(suffix, payload, len)) return;
+            // full: loop() is behind
+            g_dropped.store(uint8_t(g_dropped.load(std::memory_order_relaxed) + 1), std::memory_order_relaxed);
         }
 
         void drainCommands()
@@ -493,15 +468,11 @@ namespace net::mqtt
                 g_dropped.store(0, std::memory_order_relaxed);
                 logWarn(String(F("MQTT: очередь команд переполнена, потеряно ")) + dropped);
             }
-            uint8_t tail = g_queueTail.load(std::memory_order_relaxed);
-            while (tail != g_queueHead.load(std::memory_order_acquire))
+            for (Command c; g_commands.pop(c);)
             {
-                Command& c = g_queue[tail];
                 String value(c.value);
                 value.trim();
                 handleCommand(c.topic, value);
-                tail = uint8_t((tail + 1) % kQueueSize);
-                g_queueTail.store(tail, std::memory_order_release);
             }
         }
 

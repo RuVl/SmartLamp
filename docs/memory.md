@@ -45,7 +45,7 @@
 | `g_cont` | 4 136 | стек `loop()`. Из-за `disable_extra4k_at_link_time()` лежит в `.bss`, а не отрезается от системного стека: минус 4 КБ кучи, зато полный sys-стек для колбэков панели |
 | `app::lamp()::instance` | 2 208 | арена эффекта 768 + `pixels_` 768 + `indexMap_` 512 + последний эффект каждой категории 8 × 4 + слот текста 65 |
 | `g_ic` | 1 704 | SDK |
-| `net::mqtt::g_queue` | 768 | очередь входящих MQTT-команд (8 × 96) |
+| `net::mqtt::g_commands` | 324 | очередь входящих MQTT-команд, вплотную одна за другой (`net/CommandQueue.h`); до 29.12.2026 — 768 Б, 8 × 96 |
 | `net::web::settings` | 616 | объект `SettingsAsyncWS` |
 | `wvfState`, `dns_table` | 512 / 432 | SDK, lwIP |
 | `net::mqtt::client` | 424 | `AsyncMqttClient` |
