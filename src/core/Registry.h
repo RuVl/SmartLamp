@@ -65,17 +65,6 @@ namespace core
         uint32_t size;                      // sizeof the effect, for the arena
     };
 
-    // A volatile 32-bit load: GCC must not narrow it to a byte or half-word
-    // load (it may for a plain one), which would fault on flash.
-    template <typename T>
-    T flashRead(const T& field)
-    {
-        // A pointer is 8 bytes on the host; on the board both are 4.
-        static_assert(sizeof(T) == sizeof(uint32_t) || sizeof(T) == sizeof(void*),
-                      "flash is read in aligned 32-bit words");
-        return *static_cast<const volatile T*>(&field);
-    }
-
     // A registry entry: one slot of the registry's sorted table, pointing at
     // the flash descriptor. The table is filled by REGISTER_EFFECT before
     // main() and never changes after, so a pointer to an entry stays valid.
@@ -89,6 +78,8 @@ namespace core
         [[nodiscard]] uint32_t id() const { return flashRead(desc_->id); }
         [[nodiscard]] Category category() const { return Category(flashRead(desc_->category)); }
         [[nodiscard]] uint16_t size() const { return uint16_t(flashRead(desc_->size)); }
+        // Tells where the effect came from: src/modules has its own.
+        [[nodiscard]] const EffectDesc& desc() const { return *desc_; }
         Effect* construct(void* storage) const { return flashRead(desc_->construct)(storage); }
 
         // The following entry in catalogue order; nullptr after the last.

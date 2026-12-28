@@ -90,6 +90,12 @@ namespace hal
                 touch();
             }
 
+            void remove(uint32_t key) override
+            {
+                ints_.erase(key);
+                strings_.erase(key);
+            }
+
         private:
             using Clock = std::chrono::steady_clock;
 
