@@ -822,6 +822,13 @@
     let n = 0, t = performance.now();
     const events = new EventSource('/events');
     events.addEventListener('state', load);
+    // Back after a restart, simulated or real: the catalogue may have changed.
+    let lost = false;
+    events.onerror = () => lost = true;
+    events.onopen = () => {
+        if (lost) load();
+        lost = false;
+    };
     events.onmessage = e => {
         const h = e.data;
         for (let i = 0; i < 256; i++) {

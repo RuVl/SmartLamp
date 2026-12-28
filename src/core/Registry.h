@@ -117,6 +117,12 @@ namespace core
         // Sorted insert of one descriptor. Only REGISTER_EFFECT calls it.
         static void add(const EffectDesc& desc) noexcept;
 
+        // Takes an effect out again and returns its descriptor, nullptr if
+        // there is none. For the simulator, which has every effect compiled in
+        // and shows the store's only while they are installed. Moves the
+        // entries after it: only before anything holds a pointer to one.
+        static const EffectDesc* remove(uint32_t id) noexcept;
+
         // True if an effect did not fit into kEffectCapacity (it is then
         // missing from the catalogue; the host tests check this).
         static bool overflowed();
