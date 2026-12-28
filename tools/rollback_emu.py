@@ -231,7 +231,7 @@ def crashes(args, good, symbols):
         flash, first = on_trial(good, crash(args, good, symbols, name, code))
         t = time.time()
         lamp = Lamp(args, flash)
-        lamp.until(ORDER, COPIED, ALIVE, RETURNED, seconds=240)
+        lamp.until(ORDER, COPIED, ALIVE, RETURNED, seconds=1200)  # five watchdogs, in a hang
         out, after = lamp.uart(), lamp.off()
         r = Record(after)
         expect(after[:IMAGE] == first, "the first megabyte is the previous one, module included")
@@ -326,9 +326,12 @@ def cuts(args, good, symbols):
     lamp.off()
     ops = [l.split() for l in open(lamp.ops)]
     copying = [int(n) for n, _, at, _ in ops if int(at, 16) < IMAGE]
-    print(f"  the return is {len(copying)} flash operations")
+    # A bootloader with a journal of its own keeps it among the SDK's sectors.
+    journal = [int(n) for n, _, at, _ in ops if int(at, 16) >= 0x3FC000 and int(n) < copying[-1]]
+    print(f"  the return is {len(copying)} flash operations and {len(journal)} in the bootloader's journal")
     result = {"previous": 0, "new": 0, "neither": 0}
-    points = [1] + copying[::max(1, len(copying) // args.cuts)] + copying[-2:]
+    some = lambda all: all[::max(1, len(all) // args.cuts)] + all[-2:]
+    points = [1] + some(copying) + (journal[:12] + some(journal) if journal else [])
     for n in points:
         for torn in (False, True):
             lamp = Lamp(args, flash, cut=n, torn=torn)
