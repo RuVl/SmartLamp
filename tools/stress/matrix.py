@@ -140,8 +140,9 @@ async def c_logspam(p):
     for i in range(5): await p.mem("logspam", f"load{i}")
 
 async def c_pair(p):
-    # Тест pattern spam -> switch to Конфетти -> load -> speed spam: the sequence that crashed twice.
-    a, b = os.environ.get("PAIR", f"{EFF.index('Тест')},{EFF.index('Конфетти')}").split(",")
+    # Тест pattern spam -> switch to an effect -> load -> spam its first slider: the sequence that
+    # crashed twice (with «Конфетти», since removed).
+    a, b = os.environ.get("PAIR", f"{EFF.index('Тест')},{EFF.index('Витраж')}").split(",")
     a, b = int(a), int(b)
     for r in range(int(os.environ.get("REPS", "4"))):
         await p.effect(a); await asyncio.sleep(0.6); await p.load()
