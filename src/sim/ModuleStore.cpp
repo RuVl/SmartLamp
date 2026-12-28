@@ -37,6 +37,10 @@ namespace sim
         constexpr uint32_t kStableMs = 300000;
         constexpr uint8_t kMaxCrashes = 2;
 
+        // A removed module may still be running, so its sectors are free only
+        // after the next start. kMagic with bits cleared, as flash can be.
+        constexpr uint32_t kLeaving = kMagic & 0xFFFF;
+
         // The lamp's arena, not this build's: host pointers are twice as long.
         constexpr uint32_t kLampArena = 768;
 
@@ -123,20 +127,22 @@ namespace sim
         save(at, len);
     }
 
-    bool ModuleStore::present(uint32_t at, Header& h) const
+    void ModuleStore::overwrite(uint32_t at, uint32_t value) { write(at, &value, 4); }
+
+    bool ModuleStore::present(uint32_t at, Header& h, bool leaving) const
     {
-        if (word(at) != kMagic) return false;
+        if (word(at) != kMagic && !(leaving && word(at) == kLeaving)) return false;
         h = header(at);
         return h.loadAddress == kFlashBase + at && h.size > kHeaderSize && h.size <= kMaxImage && at + h.size <= kTableOffset;
     }
 
-    uint32_t ModuleStore::next(uint32_t at) const
+    uint32_t ModuleStore::next(uint32_t at, bool leaving) const
     {
         Header h;
         if (at == 0) at = firmwareEnd_;
         else at += sectorsUp(word(at + offsetof(Header, size)));
         for (; at < kTableOffset; at += kSector)
-            if (present(at, h)) return at;
+            if (present(at, h, leaving)) return at;
         return 0;
     }
 
@@ -155,7 +161,7 @@ namespace sim
         while (true)
         {
             uint32_t start = firmwareEnd_, end = firmwareEnd_;
-            for (uint32_t m = next(0); m != 0 && m < top; m = next(m))
+            for (uint32_t m = next(0, true); m != 0 && m < top; m = next(m, true))
             {
                 start = m;
                 end = m + sectorsUp(word(m + offsetof(Header, size)));
@@ -224,7 +230,8 @@ namespace sim
     {
         alignas(16) uint8_t arena[EFFECT_ARENA_SIZE];
         core::Effect* e = descriptorOf(at, h)->construct(arena);
-        for (const core::Param* p = e->params(); p != nullptr; p = p->next()) hal::simErase(hal::paramKey(h.id, p->key()));
+        for (const core::Param* p = e->params(); p != nullptr; p = p->next())
+            if (p->persisted()) hal::simErase(hal::paramKey(h.id, p->key()));
         e->~Effect();
     }
 
@@ -257,8 +264,7 @@ namespace sim
         crashes_ = 0;
         const uint32_t m = find(crashedEffect_, 0);
         if (m == 0) return;
-        const uint32_t toggles = toggled(word(m + offsetof(Header, toggles)));
-        write(m + offsetof(Header, toggles), &toggles, 4);
+        overwrite(m + offsetof(Header, toggles), toggled(word(m + offsetof(Header, toggles))));
     }
 
     void ModuleStore::begin(StoreOptions options, Boot boot, std::function<void(Boot)> reboot)
@@ -275,6 +281,9 @@ namespace sim
         // A firmware that has grown lies over the lowest modules.
         std::fill_n(flash_.begin(), firmwareEnd_, uint8_t(0));
         save(0, firmwareEnd_);
+
+        for (uint32_t m = next(0, true); m != 0; m = next(m, true))
+            if (word(m) == kLeaving) overwrite(m, 0);
 
         loadState();
         if (boot != Boot::Crash) crashes_ = 0; // RTC memory, or a restart on purpose
@@ -311,10 +320,14 @@ namespace sim
 
     bool ModuleStore::feed(uint32_t at, const std::string& piece, bool more)
     {
-        if (step_ == Step::Ready || step_ == Step::Done) return false;
+        if (step_ == Step::Ready || step_ == Step::Done || request_ != Request::None) return false;
         if (piece.empty() || piece.size() > kChunkFile) return false;
         if (at != 0 && (step_ == Step::Idle || at != next_)) return false;
-        if (at == 0) error_ = "";
+        if (at == 0)
+        {
+            error_ = "";
+            next_ = 0;
+        }
         piece_ = piece;
         pieceAt_ = at;
         more_ = more;
@@ -340,6 +353,7 @@ namespace sim
         if (piece_.size() < kHeaderSize) return "файл слишком короткий";
         memcpy(&header_, piece_.data(), kHeaderSize);
         if (const char* why = reason(judge(header_, kExports, kLampArena))) return why;
+        if (builtin_.count(header_.id)) return "этот эффект уже есть в прошивке";
         target_ = options_.noSpace ? 0 : place(header_.size);
         if (target_ == 0) return "не хватает места";
         crc_ = kCrcStart;
@@ -383,40 +397,60 @@ namespace sim
         if (piece_.size() != kTrailer || crcEnd(crc_) != header_.fileCrc) return "файл повреждён";
         if (!developer_)
         {
+            if (piece_.find_first_not_of('\0') == std::string::npos) return "эффект без подписи магазина";
             const Digest digest = sha256(reinterpret_cast<const uint8_t*>(received_.data()), received_.size());
             const auto* signature = reinterpret_cast<const uint8_t*>(piece_.data());
             const bool good = std::any_of(options_.keys.begin(), options_.keys.end(), [&](const RsaKey& k)
             {
                 return verifySignature(k, digest, signature, kTrailer);
             });
-            if (!good) return "нет подписи магазина";
+            if (!good) return "подпись не от магазина, или файл изменён";
         }
         const uint32_t own[2] = {kFlashBase + target_, imageCrc(target_, header_.size)};
         write(target_ + offsetof(Header, loadAddress), own, sizeof(own));
-        write(target_, &kMagic, 4);
+        overwrite(target_, kMagic);
         // An older copy goes only now that the new one is complete.
-        if (const uint32_t old = find(header_.id, target_))
-        {
-            const uint32_t zero = 0;
-            write(old, &zero, 4);
-        }
+        if (const uint32_t old = find(header_.id, target_)) overwrite(old, kLeaving);
         printf("module: %s installed\n", nameOf(target_, header_).c_str());
         fflush(stdout);
         next_ = 0;
         return nullptr;
     }
 
-    void ModuleStore::requestRemove(uint32_t id, bool more)
+    bool ModuleStore::ask(Request request, uint32_t id, bool more)
     {
+        if (step_ != Step::Idle || request_ != Request::None) return false;
         error_ = "";
-        remove_ = id;
-        removeMore_ = more;
+        request_ = request;
+        requestId_ = id;
+        requestMore_ = more;
+        return true;
     }
 
-    void ModuleStore::requestEnable(uint32_t id)
+    bool ModuleStore::requestRemove(uint32_t id, bool more) { return ask(Request::Remove, id, more); }
+    bool ModuleStore::requestEnable(uint32_t id) { return ask(Request::Enable, id, false); }
+    bool ModuleStore::requestRestart() { return ask(Request::Restart, 0, false); }
+
+    const char* ModuleStore::carryOut(Request request)
     {
-        error_ = "";
-        enable_ = id;
+        if (request == Request::Restart) return nullptr;
+        const uint32_t m = find(requestId_, 0);
+        if (m == 0) return "такого эффекта нет";
+        const Header h = header(m);
+        if (request == Request::Enable)
+        {
+            if (!switchedOff(h.toggles)) return nullptr;
+            if (h.toggles == 0) return "не получилось включить, установите эффект заново";
+            overwrite(m + offsetof(Header, toggles), toggled(h.toggles));
+            return nullptr;
+        }
+        const std::string state = stateOf(m, h);
+        overwrite(m, kLeaving);
+        // Not a built-in effect's settings: that one goes on using them.
+        if (state == "ok" || state == "off") eraseSettings(m, h);
+        printf("module: %s removed\n", nameOf(m, h).c_str());
+        fflush(stdout);
+        return nullptr;
     }
 
     void ModuleStore::tick(uint32_t nowMs)
@@ -466,39 +500,11 @@ namespace sim
         case Step::Idle: break;
         }
 
-        if (const uint32_t id = remove_)
-        {
-            remove_ = 0;
-            const uint32_t m = find(id, 0);
-            if (m == 0) return fail("такого эффекта нет");
-            // The settings first: their keys come from the module itself.
-            const Header h = header(m);
-            if (!builtin_.count(id)) eraseSettings(m, h);
-            const uint32_t zero = 0;
-            write(m, &zero, 4);
-            printf("module: %u removed\n", id);
-            fflush(stdout);
-            if (!removeMore_) restartSoon(nowMs);
-            return;
-        }
-        if (const uint32_t id = enable_)
-        {
-            enable_ = 0;
-            const uint32_t m = find(id, 0);
-            if (m == 0) return fail("такого эффекта нет");
-            const uint32_t toggles = word(m + offsetof(Header, toggles));
-            if (switchedOff(toggles))
-            {
-                const uint32_t on = toggled(toggles);
-                write(m + offsetof(Header, toggles), &on, 4);
-            }
-            return restartSoon(nowMs);
-        }
-        if (restartWanted_)
-        {
-            restartWanted_ = false;
-            restartSoon(nowMs);
-        }
+        if (request_ == Request::None) return;
+        const Request request = request_;
+        request_ = Request::None;
+        if (const char* why = carryOut(request)) return fail(why);
+        if (request != Request::Remove || !requestMore_) restartSoon(nowMs);
     }
 
     std::string ModuleStore::stateJson() const
@@ -528,8 +534,8 @@ namespace sim
             o["version"] = h.version;
             o["name"] = nameOf(m, h);
             o["state"] = stateOf(m, h);
-            used += sectorsUp(h.size);
         }
+        for (uint32_t m = next(0, true); m != 0; m = next(m, true)) used += sectorsUp(header(m).size);
         doc["firmware"] = firmwareEnd_;
         doc["modules"] = used;
         doc["free"] = kTableOffset - firmwareEnd_ - used;

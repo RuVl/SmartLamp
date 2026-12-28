@@ -230,16 +230,17 @@ bool HttpServer::handleModules(int fd, const Request& r)
         reply(fd, taken ? "202 Accepted" : "409 Conflict", "text/plain", "");
         return true;
     }
-    if (r.path == "/module/remove") modules_->requestRemove(number(r.query, "id"), more);
-    else if (r.path == "/module/enable") modules_->requestEnable(number(r.query, "id"));
-    else if (r.path == "/module/restart") modules_->requestRestart();
+    bool taken = true;
+    if (r.path == "/module/remove") taken = modules_->requestRemove(number(r.query, "id"), more);
+    else if (r.path == "/module/enable") taken = modules_->requestEnable(number(r.query, "id"));
+    else if (r.path == "/module/restart") taken = modules_->requestRestart();
     else if (r.path == "/module/dev") modules_->setDeveloper(number(r.query, "on") != 0);
     else
     {
         reply(fd, "404 Not Found", "text/plain", "");
         return true;
     }
-    reply(fd, "202 Accepted", "text/plain", "");
+    reply(fd, taken ? "202 Accepted" : "409 Conflict", "text/plain", "");
     return true;
 }
 
@@ -275,6 +276,14 @@ void HttpServer::handleRequest(int fd, const Request& r)
     else if (path == "/")
     {
         reply(fd, "200 OK", "text/html", kPage);
+    }
+    else if (path == "/store" && sizeof(kStorePage) > 1)
+    {
+        // As the lamp serves it, the storefront's address filled in.
+        std::string page = kStorePage;
+        static const std::string kMark = "__STORE_URL__";
+        for (size_t at = 0; (at = page.find(kMark, at)) != std::string::npos;) page.replace(at, kMark.size(), storeUrl_);
+        reply(fd, "200 OK", "text/html", page);
     }
     else if (path == "/events")
     {

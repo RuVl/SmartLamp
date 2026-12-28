@@ -41,6 +41,7 @@ namespace
         "  --firmware BYTES    size of the firmware, 620 KB by default\n"
         "  --fw VERSION        its version, 2.1.0 by default\n"
         "  --key FILE          PEM with public keys of the store; may be repeated\n"
+        "  --store-url URL     the storefront the page /store shows\n"
         "  --new               a lamp fresh from the box: no settings, a random password\n"
         "\n"
         "failures, for tests:\n"
@@ -59,6 +60,7 @@ namespace
         bool fresh = false;
         long restartMs = 1500;
         HttpServer::Drop drop = HttpServer::Drop::Never;
+        std::string storeUrl = "https://ruvl.github.io/SmartLamp/";
         sim::StoreOptions store;
         // Set by a simulated restart for the process that follows it.
         std::string resume;
@@ -126,6 +128,7 @@ namespace
             else if (name == "--password") o.password = value, o.passwordGiven = true;
             else if (name == "--firmware") o.store.firmware = uint32_t(number(name, value));
             else if (name == "--fw") o.store.version = value;
+            else if (name == "--store-url") o.storeUrl = value;
             else if (name == "--key")
             {
                 std::ifstream in(value);
@@ -253,6 +256,7 @@ int main(int argc, char** argv)
     {
         http.setFrameGrabber([](uint8_t* out) { hal::simSnapshot(out, app::lamp().indexMap()); });
         http.setModules(&store, panel);
+        http.setStoreUrl(options.storeUrl);
         http.setDrop(options.drop);
     }
     else

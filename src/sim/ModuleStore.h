@@ -53,24 +53,30 @@ namespace sim
         bool feed(uint32_t at, const std::string& piece, bool more);
         // A piece broke off on the way: the install waits, then gives up.
         void brokenOff();
-        void requestRemove(uint32_t id, bool more);
-        void requestEnable(uint32_t id);
-        void requestRestart() { restartWanted_ = true; }
+        // Each is carried out by tick() and ends in a restart (a removal with
+        // `more` does not). False: busy with something else.
+        bool requestRemove(uint32_t id, bool more);
+        bool requestEnable(uint32_t id);
+        bool requestRestart();
         void setDeveloper(bool on);
 
         std::string stateJson() const;
 
     private:
         enum class Step : uint8_t { Idle, Waiting, Ready, Done };
+        enum class Request : uint8_t { None, Remove, Enable, Restart };
 
         // --- the first megabyte ---
         modules::Header header(uint32_t at) const;
         uint32_t word(uint32_t at) const;
         void eraseSector(uint32_t at);
         void write(uint32_t at, const void* data, size_t len);
+        void overwrite(uint32_t at, uint32_t value);
         void save(uint32_t at, size_t len);
-        bool present(uint32_t at, modules::Header& h) const;
-        uint32_t next(uint32_t at) const; // like modules::nextInstalled, in offsets
+        bool present(uint32_t at, modules::Header& h, bool leaving) const;
+        // The installed modules by offset: 0 first, then what came back. With
+        // `leaving`, also the removed ones whose sectors are not free yet.
+        uint32_t next(uint32_t at, bool leaving = false) const;
         uint32_t find(uint32_t id, uint32_t except) const;
         uint32_t place(uint32_t size) const;
         uint32_t imageCrc(uint32_t at, uint32_t size) const;
@@ -81,6 +87,8 @@ namespace sim
         const char* finish();
         void fail(const char* why);
         void restartSoon(uint32_t nowMs);
+        bool ask(Request request, uint32_t id, bool more);
+        const char* carryOut(Request request);
 
         // --- the catalogue ---
         void hideStoreEffects();
@@ -123,14 +131,12 @@ namespace sim
         uint32_t crc_ = 0;
         std::string received_; // the file so far, for the signature
 
-        uint32_t remove_ = 0;
-        bool removeMore_ = false;
-        uint32_t enable_ = 0;
-        bool restartWanted_ = false;
+        Request request_ = Request::None;
+        uint32_t requestId_ = 0;
+        bool requestMore_ = false;
 
         uint32_t shownId_ = 0;
         uint32_t shownSinceMs_ = 0;
-        uint32_t startedMs_ = 0;
         bool stable_ = false;
     };
 }

@@ -56,7 +56,7 @@ namespace hal
                     strings_[key(p.key().c_str())] = p.value().as<const char*>();
             }
 
-            void erase(uint32_t key)
+            void remove(uint32_t key)
             {
                 if (ints_.erase(key) + strings_.erase(key) != 0) touch();
             }
@@ -122,7 +122,7 @@ namespace hal
 
     void simStorageFile(const std::string& path) { instance().load(path); }
 
-    void simErase(uint32_t key) { instance().erase(key); }
+    void simErase(uint32_t key) { instance().remove(key); }
 
     // database is needed only for net
 }

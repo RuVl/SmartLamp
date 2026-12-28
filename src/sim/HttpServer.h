@@ -36,6 +36,9 @@ public:
     // the simulator's own /api stays open.
     void setModules(sim::ModuleStore* store, const std::string& password);
 
+    // Where the lamp's «Магазин» page finds the storefront.
+    void setStoreUrl(const std::string& url) { storeUrl_ = url; }
+
     // A lamp whose WiFi gives out: the connection is cut half way through the
     // second piece of every file, or of the first file only.
     enum class Drop : uint8_t { Never, Once, Always };
@@ -84,4 +87,5 @@ private:
     sim::ModuleStore* modules_ = nullptr;
     uint32_t passwordHash_ = 0; // 0: no password, everything is allowed
     Drop drop_ = Drop::Never;
+    std::string storeUrl_;
 };

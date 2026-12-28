@@ -16,6 +16,9 @@ def write(path, text):
 
 
 html = Path("src/sim/index.html").read_text("utf-8")
+# The lamp's own «Магазин» page, served as the lamp does.
+store = Path("src/net/StorePage.html")
+store = store.read_text("utf-8") if store.exists() else ""
 
 # Into the source tree (gitignored), not the build dir, so the IDE always
 # indexes it and `pio run -t clean` cannot take it away. Quoted #include
@@ -26,6 +29,7 @@ write(
     '// Generated from src/sim/index.html by src/sim/page.py — do not edit.\n'
     '#pragma once\n'
     'const char kPage[] = R"HTML(\n' + html + '\n)HTML";\n'
+    + ('const char kStorePage[] = R"HTML(' + store + ')HTML";\n')
 )
 print(f"sim page: {out} ({len(html)} chars)")
 
