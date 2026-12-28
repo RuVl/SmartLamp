@@ -496,7 +496,10 @@ namespace net::mqtt
 
         client.setServer(g_host.c_str(), g_port);
         client.setClientId(g_clientId.c_str());
-        if (!g_user.isEmpty()) client.setCredentials(g_user.c_str(), g_pass.c_str());
+        // Null rather than skipped: the client keeps what it was given before,
+        // and an erased login would go on being used until a restart.
+        const bool anonymous = g_user.isEmpty();
+        client.setCredentials(anonymous ? nullptr : g_user.c_str(), anonymous ? nullptr : g_pass.c_str());
         client.setWill(g_willTopic.c_str(), 1, true, "offline");
 
         logInfo(String(F("MQTT: подключаюсь к ")) + g_host + ':' + g_port);
