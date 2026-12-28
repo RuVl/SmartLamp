@@ -16,6 +16,7 @@
 #include "app/Lamp.h"
 #include "core/Env.h"
 #include "core/Registry.h"
+#include "sim/hal/SimTouch.h"
 
 // Generated from src/sim/index.html by src/sim/page.py (pre-build script).
 #include "page.h"
@@ -210,6 +211,14 @@ void HttpServer::handleRequest(int fd, const std::string& request)
         const size_t eq = body.find('=');
         if (eq != std::string::npos)
             lamp.setParam(body.substr(0, eq).c_str(), body.c_str() + eq + 1);
+        noContent(fd);
+    }
+    else if (post && path == "/api/touch")
+    {
+        // The number of taps: the pad's gestures without the pad.
+        const int taps = atoi(body.c_str());
+        if (taps >= 1 && taps <= 3)
+            hal::simTouch(taps == 1 ? hal::Gesture::Click : taps == 2 ? hal::Gesture::DoubleClick : hal::Gesture::TripleClick);
         noContent(fd);
     }
     else if (post && path == "/api/text")
