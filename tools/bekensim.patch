@@ -32,6 +32,21 @@ index 2c3e19a..60fc53b 100644
              if (offset == 0 || (offset == 0x1000 &&
                  (flash.images.empty() || flash.chip == CHIP_ESP8266)))
                  return fail(err, image_error);
+diff --git a/src/esp/esp_multicore.cpp b/src/esp/esp_multicore.cpp
+index 3c6b4c0..e1af44b 100644
+--- a/src/esp/esp_multicore.cpp
++++ b/src/esp/esp_multicore.cpp
+@@ -332,6 +332,10 @@ XtensaResult EspMachine::step_core()
+         }
+     }
+     result=current.step();
++    /* SmartLamp: ILL is what crashes jump into; let the guest's handler see it. */
++    if(result==XTENSA_INVALID && current.last_instruction()==0) {
++        current.set_special(XT_SR_EXCCAUSE,0);result=XTENSA_EXCEPTION;
++    }
+     if(result==XTENSA_EXCEPTION) {
+         const bool remap=chip_==esp::CHIP_ESP32 && (register_value(0x3ff00000+active_core_*4)&1);
+         const bool windowed=chip_==esp::CHIP_ESP32 || chip_==esp::CHIP_ESP32S3;
 diff --git a/src/esp/esp_spi.cpp b/src/esp/esp_spi.cpp
 index a548c8b..26510ac 100644
 --- a/src/esp/esp_spi.cpp

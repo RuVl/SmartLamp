@@ -9,7 +9,7 @@ image gets its own id, as any other build has.
     python3 tools/rollback_emu.py --emulator bekensim --rom bootrom.bin [scenario ...]
 
 bekensim: https://github.com/openshwprojects/BekenEmulator at 8b46268 with
-tools/bekensim.patch (I2S registers, a log of flash writes, a power cut at the
+tools/bekensim.patch (I2S registers, illegal instructions, a log of flash writes, a power cut at the
 n-th of them). bootrom.bin: the ESP8266 mask ROM, jcmvbkbc/esp-elf-rom.
 Neither is part of this repository. `--eboot FILE` puts another bootloader into
 the images. Needs the build of env d1_mini_guard; no network, no lamp.
