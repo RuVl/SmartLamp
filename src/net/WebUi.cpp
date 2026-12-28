@@ -286,6 +286,17 @@ namespace net::web
             if (b.Switch(kIdShuffle, F("Вперемешку"), &shuffle)) lamp.setShuffle(shuffle);
         }
 
+        // Nothing for a lamp without a pair: it has nobody to greet.
+        void buildBeacon(sets::Builder& b)
+        {
+            const bool called = app::lamp().beacon().calling();
+            if (!called && pairName().isEmpty()) return;
+            if (!called && !mqtt::connected())
+                b.Label(F("Привет не послать: нет связи с MQTT"));
+            else if (b.Button(kIdBeacon, called ? F("Ответить на привет") : F("Послать привет")))
+                app::lamp().pressBeacon();
+        }
+
         void buildLampMenu(sets::Builder& b)
         {
             app::Lamp& lamp = app::lamp();
@@ -300,6 +311,7 @@ namespace net::web
 
             buildEffectSelects(b);
             buildFavourites(b);
+            buildBeacon(b);
 
             // Everything below comes from the effect's Param declarations. The keys
             // are the same ones Lamp reads the parameters back from at boot.
