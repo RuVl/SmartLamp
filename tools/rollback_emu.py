@@ -196,10 +196,28 @@ def crash(args, good, symbols, name, code):
     return stamp(bad)
 
 
+def constructor(symbols):
+    """An object of ours with a constructor: which one does not matter."""
+    return next(n for n in sorted(symbols) if n.startswith("_GLOBAL__sub_I__ZN3hal"))
+
+
+def images(args, good, symbols):
+    """Trial images for a real lamp (docs/rollback.md); needs no emulator."""
+    for name, image in {
+        "works": working(good),
+        "crash-constructor": crash(args, good, symbols, constructor(symbols), ILL),
+        "crash-setup": crash(args, good, symbols, "setup", ILL),
+        "crash-loop": crash(args, good, symbols, "loop", ILL),
+        "hang-setup": crash(args, good, symbols, "setup", HANG),
+    }.items():
+        path = os.path.join(args.work, name + ".bin")
+        open(path, "wb").write(image)
+        print(f"  {path}")
+
+
 def crashes(args, good, symbols):
     """Good firmware -> update that never works -> the good one is back, once."""
-    # An object of ours with a constructor: which one does not matter.
-    ctor = next(n for n in sorted(symbols) if n.startswith("_GLOBAL__sub_I__ZN3app"))
+    ctor = constructor(symbols)
     for what, name, code in [
         ("illegal instruction in the SDK's user_init()", "user_init", ILL),
         ("illegal instruction in a global constructor", ctor, ILL),
@@ -331,14 +349,14 @@ def cuts(args, good, symbols):
     return result
 
 
-SCENARIOS = {f.__name__: f for f in (crashes, switching, cuts, trial, update)}
+SCENARIOS = {f.__name__: f for f in (images, crashes, switching, cuts, trial, update)}
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
-    p.add_argument("--emulator", required=True)
-    p.add_argument("--rom", required=True)
+    p.add_argument("--emulator")
+    p.add_argument("--rom")
     p.add_argument("--build", default=os.path.join(ROOT, ".pio", "build", "d1_mini_guard"))
     p.add_argument("--symbols", help="nm's output for firmware.elf, if nm is not at hand")
     p.add_argument("--eboot", help="4096 bytes to put into the first sector")
@@ -365,7 +383,10 @@ def main():
         boot = open(args.eboot, "rb").read().ljust(SECTOR, b"\xff")
         good = stamp(boot[:SECTOR] + good[SECTOR:])
 
-    for name in args.scenario or SCENARIOS:
+    names = args.scenario or list(SCENARIOS)
+    if names != ["images"] and not (args.emulator and args.rom):
+        p.error("--emulator and --rom are needed for everything but images")
+    for name in names:
         print(f"== {name}: {SCENARIOS[name].__doc__.splitlines()[0]}")
         SCENARIOS[name](args, good, symbols)
 
