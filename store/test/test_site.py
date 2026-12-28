@@ -3,7 +3,8 @@
   uv run --with pytest --with playwright pytest store/test
 
 The catalogue is the sample of store/dev; the pictures are real and need
-`python3 tools/wasm.py build` first. `playwright install chromium` once if there is no browser.
+`python3 tools/wasm.py build` first. `playwright install chromium` once if there is no browser; BROWSER_KIND=firefox
+or webkit for the others.
 """
 import glob
 import os
@@ -27,9 +28,11 @@ def ports():
 
 @pytest.fixture(scope='session')
 def browser():
+    kind = os.environ.get('BROWSER_KIND', 'chromium') # or firefox, webkit
+    # Any chromium already here will do, whatever this playwright would rather have.
     shells = sorted(glob.glob(os.path.expanduser('~/.cache/ms-playwright/chromium_headless_shell-*/*/*headless*shell*')))
     with sync_playwright() as p:
-        b = p.chromium.launch(executable_path=shells[-1] if shells else None)
+        b = getattr(p, kind).launch(executable_path=shells[-1] if shells and kind == 'chromium' else None)
         yield b
         b.close()
 

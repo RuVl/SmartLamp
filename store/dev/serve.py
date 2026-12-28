@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The storefront and a make-believe lamp around it, to see every state by eye.
 
-  python3 store/dev/serve.py            # then open http://localhost:8270/
+  python3 store/dev/serve.py            # then open http://localhost:8280/
 
 Two addresses, as in life: the lamp's page on --port, the storefront on the next
 one. The storefront is taken from store/site; what the site build adds
@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def start(port=8270, sample=False):
+def start(port=8280, sample=False):
     """Both servers in the background; port 0 takes free ones. -> (lamp's port, shop's port)"""
     lamp = ThreadingHTTPServer(('127.0.0.1', port), partial(Handler, False, sample))
     shop = ThreadingHTTPServer(('127.0.0.1', port and port + 1), partial(Handler, True, sample))
@@ -101,7 +101,7 @@ def start(port=8270, sample=False):
 
 if __name__ == '__main__':
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    args.add_argument('--port', type=int, default=8270)
+    args.add_argument('--port', type=int, default=8280)
     args.add_argument('--sample', action='store_true')
     a = args.parse_args()
     lamp_port, shop_port = start(a.port, a.sample)
