@@ -190,6 +190,7 @@ namespace modules
             uint8_t digest[kHashSize];
             uint32_t target;           // address the module is being written to
             uint32_t crc;
+            uint32_t verifyMs = 0;
         };
 
         // The piece buffer has one owner at a time, told by the step: the
@@ -345,18 +346,24 @@ namespace modules
             brokenByte(s.target) &= uint8_t(~brokenBit(s.target));
             // An older copy goes only now that the new one is complete.
             if (const uint32_t old = find(s.header.id, s.target)) overwrite(old, kLeaving);
-            net::logInfo(String(F("Модуль «")) + net::fs(nameOf(s.target, h)) + F("» установлен"));
+            String line(F("Модуль «"));
+            line += net::fs(nameOf(s.target, h));
+            line += F("» установлен");
+            if (s.verifyMs != 0) line = line + F(", подпись проверена за ") + s.verifyMs + F(" мс");
+            net::logInfo(line);
             return nullptr;
         }
 
-        void restartSoon(uint32_t nowMs)
+        void restartSoon()
         {
             endSession();
-            g_doneMs = nowMs;
+            // Not the tick's own time: that was taken before the signature
+            // check, which may be longer than the whole wait.
+            g_doneMs = millis();
             g_step = Step::Done;
         }
 
-        void takePiece(uint32_t nowMs)
+        void takePiece()
         {
             Session& s = *g_session;
             if (g_at == 0 || g_at < trailerAt(s.header.size))
@@ -374,7 +381,7 @@ namespace modules
                 const uint32_t startMs = millis();
                 switch (checkSignature(s.digest, s.piece))
                 {
-                case Signature::Good: break;
+                case Signature::Good: s.verifyMs = millis() - startMs; break;
                 case Signature::Missing: return fail(PSTR("эффект без подписи магазина"));
                 case Signature::Bad: return fail(PSTR("подпись не от магазина, или файл изменён"));
                 case Signature::NoMemory:
@@ -383,12 +390,12 @@ namespace modules
                 }
             }
             if (const char* e = finish(s)) return fail(e);
-            if (!g_more) return restartSoon(nowMs);
+            if (!g_more) return restartSoon();
             endSession();
             g_step = Step::Idle;
         }
 
-        void carryOut(Request request, uint32_t nowMs)
+        void carryOut(Request request)
         {
             switch (request)
             {
@@ -406,7 +413,7 @@ namespace modules
             case Request::Restart: break;
             case Request::None: return;
             }
-            restartSoon(nowMs);
+            restartSoon();
         }
 
         bool ask(Request request, uint32_t id, bool more)
@@ -518,7 +525,7 @@ namespace modules
 
         switch (g_step.load())
         {
-        case Step::Ready: takePiece(nowMs); return;
+        case Step::Ready: takePiece(); return;
         case Step::Waiting:
         case Step::Filling:
             if (millis() - g_touchedMs > kSessionMs) fail(PSTR("загрузка прервалась"));
@@ -533,7 +540,7 @@ namespace modules
 
         const Request request = g_request;
         if (request == Request::None) return;
-        carryOut(request, nowMs);
+        carryOut(request);
         g_request = Request::None;
     }
 
