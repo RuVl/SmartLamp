@@ -1,9 +1,12 @@
-// Touch pad: ttp223 plus EncButton for the gestures.
+// Touch pad: ttp223, core::TouchPad to tell a finger from a fault on the line,
+// EncButton for the gestures.
 //
-// The pad holds its output high while a finger is on it, so hold and
+// The pad holds its output for as long as a finger is on it, so hold and
 // multi-click are both available. Gesture meanings live in app/, not here.
 
 #include "hal/Button.h"
+
+#include "core/TouchPad.h"
 
 #include <Arduino.h>
 #include <EncButton.h>
@@ -17,7 +20,10 @@ namespace hal
         public:
             void begin() override
             {
-                btn_.init();
+                // Pulled up although the touch is high: the module drives the
+                // line both ways, and one that has come off is then a steady
+                // level, which TouchPad ignores, and not an antenna.
+                pinMode(BUTTON_PIN, INPUT_PULLUP);
                 // Library defaults are 50 / 500 / 600 ms. A single click is only
                 // reported once the click window closes (it could still become a
                 // double), so the window is what the user feels as lag: 200 ms is
@@ -32,7 +38,10 @@ namespace hal
 
             Gesture poll() override
             {
-                btn_.tick();
+                const bool known = pad_.ready();
+                btn_.tick(pad_.touched(digitalRead(BUTTON_PIN) == HIGH, millis()));
+                if (!known && pad_.ready())
+                    Serial.printf("button: line rests %s\n", pad_.restsHigh() ? "HIGH (module inverted or wire off)" : "low");
 
                 // hold() with no argument: hold(n) means "held after n clicks"
                 // and never fires for a plain press-and-hold.
@@ -59,7 +68,8 @@ namespace hal
             static constexpr uint16_t kClickWindowMs = 200;
             static constexpr uint16_t kHoldStartMs = 300;
 
-            ButtonT<BUTTON_PIN> btn_{INPUT_PULLUP, HIGH};
+            core::TouchPad pad_;
+            VirtButton btn_;
             bool holding_ = false;
         };
     }
