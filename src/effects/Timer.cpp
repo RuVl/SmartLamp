@@ -45,7 +45,7 @@ namespace
     constexpr uint16_t kDoublePressMs = 600;
     constexpr uint16_t kChimeMs = 1600;     // the glow at a phase change
     constexpr uint16_t kPeekMs = 2000;      // a changed setting for the other phase
-    constexpr CRGB kRest = CRGB(40, 255, 90);
+    CRGB restColour() { return core::rgb(40, 255, 90); }
 
     // The ring, clockwise from twelve: top row 8..13, bottom row 13..2, top
     // row 2..7. Its sides would be at the back of the lamp, so it has none.
@@ -116,7 +116,7 @@ namespace
         }
 
     private:
-        [[nodiscard]] CRGB colourOf(uint8_t phase) const { return phase == 0 ? color.rgb() : kRest; }
+        [[nodiscard]] CRGB colourOf(uint8_t phase) const { return phase == 0 ? color.rgb() : restColour(); }
 
         [[nodiscard]] uint32_t duration(uint8_t phase) const
         {
@@ -275,7 +275,7 @@ namespace
             // column nearer the middle, like the front clock of core/Font.h, so
             // that their zero is not a bracket. A warm white: the strip's own
             // is lilac next to amber.
-            const CRGB white(255, 190, 110);
+            const CRGB white = core::rgb(255, 190, 110);
             const CRGB ink = blend(c, white, 170).nscale8_video(level);
             const CRGB dim = blend(c, white, 60).nscale8_video(scale8(level, 150));
             core::drawDigit(f, core::kDigits3x5, mm / 10, 4, 13, ink, core::Blend::Over);

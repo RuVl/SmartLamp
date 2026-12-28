@@ -244,7 +244,7 @@ def cmd_build(args):
         tc.tool("gcc", "-mlongcalls", "-mtext-section-literals", "-c", tmp / "stubs.S", "-o", tmp / "stubs.o")
         # Fonts and option lists are data, which cannot go through the table:
         # a module carries its own copy of the ones it uses.
-        for n in ("FontData", "Palettes"):
+        for n in ("Font", "FontData", "Palettes"):
             tc.compile(ROOT / f"src/core/{n}.cpp", tmp / f"const_{n}.o")
 
         def one(src):

@@ -222,7 +222,9 @@ namespace
         // a majority keeps them crisp and lets the border between them move.
         uint8_t inherit(uint8_t x, uint8_t y) const
         {
-            uint8_t h[3] = {};
+            // Three are used. Zeroing three bytes GCC copies them from a
+            // constant, zeroing four is one store.
+            uint8_t h[4] = {};
             uint8_t n = 0;
             for (int8_t dy = -1; dy <= 1 && n < 3; ++dy)
                 for (int8_t dx = -1; dx <= 1 && n < 3; ++dx)
@@ -279,7 +281,7 @@ namespace
                     if (!alive(x, y))
                     {
                         // The dead fade slowly: a ghost of where life was.
-                        nblend(px, CRGB::Black, death);
+                        px.nscale8(uint8_t(255 - death));
                         continue;
                     }
                     const uint8_t c = cell_[y * kN + x];
