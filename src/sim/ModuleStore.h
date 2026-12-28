@@ -23,12 +23,13 @@
 #include "Crypto.h"
 #include "core/Registry.h"
 #include "modules/Format.h"
+#include "modules/Guard.h"
 
 namespace sim
 {
     struct StoreOptions
     {
-        std::string dir;             // where flash.bin and store.json live
+        std::string dir;             // where flash.bin and rtc.json live
         uint32_t firmware = 0;       // bytes, rounded up to sectors
         std::string version;         // of the firmware
         std::vector<RsaKey> keys;    // either one is good
@@ -86,7 +87,7 @@ namespace sim
         const char* writePiece();
         const char* finish();
         void fail(const char* why);
-        void restartSoon(uint32_t nowMs);
+        void restartSoon();
         bool ask(Request request, uint32_t id, bool more);
         const char* carryOut(Request request);
 
@@ -99,10 +100,10 @@ namespace sim
         void eraseSettings(uint32_t at, const modules::Header& h);
 
         // --- crashes ---
-        void blameCrash();
+        // True if modules may be loaded this time.
+        bool guard(Boot boot);
+        void saveGuard() const;
         std::string note() const;
-        void saveState() const;
-        void loadState();
 
         StoreOptions options_;
         std::function<void(Boot)> reboot_;
@@ -110,9 +111,9 @@ namespace sim
         int file_ = -1;
         uint32_t firmwareEnd_ = 0;
 
-        bool developer_ = false;
-        uint8_t crashes_ = 0;         // in a row; the lamp keeps them in RTC memory
-        uint32_t crashedEffect_ = 0;  // the one on the matrix at the time
+        modules::GuardRecord guard_{};
+        bool guardArmed_ = false;
+        bool skipped_ = false; // no module loaded this time
 
         std::set<uint32_t> builtin_;
         std::map<uint32_t, const core::EffectDesc*> compiled_; // the store's effects this build has
@@ -125,7 +126,7 @@ namespace sim
         const char* error_ = "";
         uint32_t nowMs_ = 0;
         uint32_t touchedMs_ = 0;
-        uint32_t doneMs_ = 0;
+        uint32_t doneMs_ = 0; // 0 until the first tick in Step::Done
 
         modules::Header header_{};
         uint32_t target_ = 0;
@@ -138,6 +139,5 @@ namespace sim
 
         uint32_t shownId_ = 0;
         uint32_t shownSinceMs_ = 0;
-        bool stable_ = false;
     };
 }

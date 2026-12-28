@@ -163,10 +163,19 @@ class Lamp:
 
     def until(self, ready, what, seconds=20):
         end = time.time() + seconds
+        lost = 0
         while time.time() < end:
-            s = self.state()
-            if ready(s):
-                return s
+            try:
+                s = self.state()
+                lost = 0
+                if ready(s):
+                    return s
+            except (OSError, http.client.HTTPException) as e:
+                # WiFi may swallow an answer; three in a row is a lamp gone.
+                lost += 1
+                if lost == 3:
+                    raise Failed(f"the lamp went away before {what} could be read ({e})") from None
+                time.sleep(0.2)
             time.sleep(0.03)
         raise Failed(f"waited {seconds} s for {what}")
 

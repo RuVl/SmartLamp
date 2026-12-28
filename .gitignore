@@ -10,7 +10,7 @@ compile_commands.json
 
 # Generated from src/sim/index.html by src/sim/page.py (pre-build script).
 src/sim/page.h
-src/sim/store_effects.h
+src/sim/lamp.h
 
 # Local build secrets, see secrets.ini.example
 secrets.ini

@@ -33,26 +33,20 @@ write(
 )
 print(f"sim page: {out} ({len(html)} chars)")
 
-# Which effects are the store's is written in one place: the source filter of
-# the lamp's firmware, which leaves them out.
+# What the simulator says about the lamp is written in one place, platformio.ini:
+# the version of the firmware, and the effects its source filter leaves out for
+# the store.
 config = env.GetProjectConfig()  # type: ignore
-stems = []
-for name in ("env:d1_mini", "env:d1_mini_mod"):
-    if config.has_section(name):
-        lines = config.get(name, "build_src_filter")
-        stems = re.findall(r"-<effects/(\w+)\.cpp>", lines if isinstance(lines, str) else " ".join(lines))
-    if stems:
-        break
+sources = config.get("env:d1_mini", "build_src_filter")
 names = []
-for stem in stems:
-    path = Path(f"src/effects/{stem}.cpp")
-    m = re.search(r'^REGISTER_EFFECT\(\w+, *"([^"]+)"', path.read_text("utf-8"), re.M) if path.exists() else None
-    if m:
-        names.append(m.group(1))
+for stem in re.findall(r"-<effects/(\w+)\.cpp>", sources if isinstance(sources, str) else " ".join(sources)):
+    source = Path(f"src/effects/{stem}.cpp").read_text("utf-8")
+    names.append(re.search(r'^REGISTER_EFFECT\(\w+, *"([^"]+)"', source, re.M).group(1))
 write(
-    Path("src/sim/store_effects.h"),
+    Path("src/sim/lamp.h"),
     '// Generated from platformio.ini by src/sim/page.py — do not edit.\n'
     '#pragma once\n'
-    'const char* const kStoreEffects[] = {\n' + "".join(f'    "{n}",\n' for n in names) + '};\n'
+    f'constexpr const char* kLampVersion = "{config.get("lamp", "version")}";\n'
+    'constexpr const char* kStoreEffects[] = {\n' + "".join(f'    "{n}",\n' for n in names) + '};\n'
 )
 print(f"sim store: {len(names)} effects")

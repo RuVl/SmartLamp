@@ -56,7 +56,7 @@ namespace hal
                     strings_[key(p.key().c_str())] = p.value().as<const char*>();
             }
 
-            void remove(uint32_t key)
+            void remove(uint32_t key) override
             {
                 if (ints_.erase(key) + strings_.erase(key) != 0) touch();
             }
@@ -90,12 +90,6 @@ namespace hal
                 touch();
             }
 
-            void remove(uint32_t key) override
-            {
-                ints_.erase(key);
-                strings_.erase(key);
-            }
-
         private:
             using Clock = std::chrono::steady_clock;
 
@@ -127,8 +121,6 @@ namespace hal
     Storage& storage() { return instance(); }
 
     void simStorageFile(const std::string& path) { instance().load(path); }
-
-    void simErase(uint32_t key) { instance().remove(key); }
 
     // database is needed only for net
 }
