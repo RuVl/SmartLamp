@@ -31,10 +31,10 @@ namespace
         // 25: at 50 the tails merged into grey clumps that read as drifting
         // fog, not streaking flakes.
         PARAM(tail, "Шлейф", 0, 100, 25);
-        // Where the wind blows from, and stays: sideways drift and an up- or
-        // down-draft on top of the gusts. Centre leaves the wind to wander on its own.
-        // The default is a strong slanting wind with a downdraft: at a centred
-        // stick the blizzard reads as a plain snowfall half the time.
+        // Where the wind blows, and stays: sideways, and an up- or downdraft.
+        // Gusts grow with it, so a centred stick is a dead calm and the snow
+        // falls straight. The default is a strong slanting wind with a
+        // downdraft: that is what makes it a blizzard.
         PARAM(wind, "Ветер", core::Joystick{core::Joystick::Hold, 60, -20});
         PARAM(mode, "Режим", core::Select{FSTR("Метель;Звездопад"), 0});
 
@@ -44,8 +44,6 @@ namespace
             for (Flake& k : flakes_) spawn(k, f, true);
             for (Flake& s : flakes_) s.wait = random16(4000); // stars: staggered first launch, ms
             sky_ = random8();
-            // Start the wandering mean wind on one side, not at its calm centre.
-            mean_.from = mean_.to = random8() & 1 ? random16(45875, 65535) : random16(0, 19661); // lean >= 0.64
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
@@ -98,21 +96,18 @@ namespace
 
         void blizzard(core::Frame& f, uint16_t dtMs)
         {
-            // Wind, in proportion to the fall (a slow blizzard has slow wind):
-            // a mean that wanders over ~20 s up to 1.25 x the fall either way,
-            // so even a centred joystick blows the snow sideways for a while,
-            // gusts on top (a new target every ~0.8 s, up to half the fall),
-            // and whatever the joystick holds: at full tilt the snow flies
-            // sideways faster than it falls.
-            // The mean is pushed away from calm (m * (2 - |m|)): a blizzard
-            // mostly blows one way or the other, and only passes through still.
-            const int32_t m = int32_t(mean_.advance(dtMs, 50)) - 32768;
-            const int32_t lean = m * (65536 - (m < 0 ? -m : m)) / 32768; // -32768..32768
-            const int32_t mean = lean * int32_t(fall_) * 5 / 4 / 32768;
-            const int32_t gust = mean + (int32_t(gust_.advance(dtMs, 1200)) - 32768) * int32_t(fall_) / 2 / 32768;
-            const int8_t windX = wind.x();
+            // Wind, in proportion to the fall (a slow blizzard has slow wind)
+            // and to the stick: at full tilt the snow flies sideways faster
+            // than it falls. Its strength swells and drops over ~20 s and
+            // gusts on top (a new target every ~0.8 s), 0.35..2.15 of the
+            // mean together. It is a factor, not a push of its own: at a
+            // centred stick there is no wind at all, and it never turns
+            // against the stick.
+            const int32_t swell = (int32_t(swell_.advance(dtMs, 50)) - 32768) / 256;  // -128..127
+            const int32_t gust = (int32_t(gust_.advance(dtMs, 1200)) - 32768) / 256;
+            const int32_t force = 320 + swell * 100 / 128 + gust * 130 / 128;         // 256 = 1
             const int8_t windY = wind.y();
-            const int32_t blow = gust + int32_t(windX) * (int32_t(fall_) + 4 * 256) / 100; // Q8 px/s
+            const int32_t blow = int32_t(wind.x()) * (int32_t(fall_) + 4 * 256) / 100 * force / 256; // Q8 px/s
             // An updraft (stick up) slows the fall to a third, a downdraft
             // speeds it up by two thirds.
             const int32_t vy = int32_t(fall_) * (150 - windY) / 150;
@@ -244,7 +239,7 @@ namespace
 
         Flake flakes_[kFlakes] = {};
         core::Drift gust_;
-        core::Drift mean_;
+        core::Drift swell_;
         uint16_t fall_ = 0; // Q8 px/s
         int16_t speedSeen_ = -1;
         int16_t tailSeen_ = -1;

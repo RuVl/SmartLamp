@@ -76,7 +76,7 @@ namespace
         PARAM(cells, "Ячейки", 3, kMax, 7);
         PARAM(speed, "Скорость", 1, 100, 35);
         PARAM(seam, "Швы", 1, 100, 50);
-        PARAM(mode, "Режим", core::Select{FSTR("Витраж;Неон;Мягкий"), 0});
+        PARAM(mode, "Режим", core::Select{FSTR("Витраж;Неон;Мягкий"), 2});
         PARAM(palette, "Палитра", core::Select{core::paletteOptions(), 0});
 
         void begin(core::Frame& f) override

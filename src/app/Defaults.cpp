@@ -22,7 +22,7 @@ namespace app
 {
     namespace
     {
-        constexpr int32_t kSet = 2;
+        constexpr int32_t kSet = 3;
 
         struct Change
         {
@@ -47,6 +47,9 @@ namespace app
             {core::fnv1a("Шум 3D.speed"), 30, 40, 1},
             {core::fnv1a("Часы.layout"), 0, 1, 1},
             {core::fnv1a("Часы.layout"), 3, 1, 2}, // «Двоичные», removed
+            {core::fnv1a("Часы.ring"), rgb(0x2080FF), rgb(0xED333B), 3},
+            {core::fnv1a("Витраж.mode"), 0, 2, 3},
+            {core::fnv1a("Гирлянда.mood"), 2, 1, 3}, // «Бегущая волна», removed
         };
 
         void move(uint32_t key, int16_t was, int16_t now)

@@ -67,7 +67,7 @@ namespace
         PARAM(fill, "Заливка", core::Select{FSTR("Цвет;Радуга;Переливы"), 0});
         PARAM(h12, "12 часов", core::Switch{false});
         PARAM(color, "Цифры", core::Color{0xFFC060});
-        PARAM(ring, "Секунды", core::Color{0x2080FF});
+        PARAM(ring, "Секунды", core::Color{0xED333B});
 
         void begin(core::Frame& f) override
         {

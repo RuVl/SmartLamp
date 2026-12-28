@@ -7,7 +7,7 @@
 //
 // Moods: the painted bulbs of an old Soviet New Year tree, whose four colour
 // circuits swell and sink in turn as they did on its relay box, only slowly;
-// a plain warm string; and a wave of light running down the wire.
+// or a plain warm string.
 //
 // The string has an upper and a lower end and just passes the joint, so there
 // is nothing to close: each turn hangs a third of the lamp below the last.
@@ -38,7 +38,7 @@ namespace
 
     constexpr uint16_t kOutMs = 9000;   // a bulb going out, staying dark and coming back
 
-    enum Mood : uint8_t { Painted, Warm, Wave };
+    enum Mood : uint8_t { Painted, Warm };
 
     // Painted bulbs, each as its bead and its halo: brick, amber, moss, dusty
     // blue. The bead is the filament seen through the lacquer, paler and
@@ -75,7 +75,7 @@ namespace
 
     struct StringLights final : core::Effect
     {
-        PARAM(mood, "Настроение", core::Select{FSTR("Старые лампочки;Тёплая;Бегущая волна"), 0});
+        PARAM(mood, "Настроение", core::Select{FSTR("Старые лампочки;Тёплая"), 0});
         PARAM(speed, "Скорость", 1, 100, 40);
 
         void begin(core::Frame& f) override
@@ -143,17 +143,7 @@ namespace
             }
             else
             {
-                if (m == Wave)
-                {
-                    // Two waves of unrelated length and speed: the light
-                    // gathers and thins out as it runs, and never repeats.
-                    const uint8_t crest = core::wave8(uint16_t(cycle(every(14), 0) - i * (65536u / 9)));
-                    const uint8_t swell = core::wave8(uint16_t(cycle(every(37), 0) - i * (65536u / 21)));
-                    level = uint8_t(48 + scale8(scale8(crest, crest), uint8_t(110 + scale8(swell, 76))) + scale8(life, 20));
-                }
-                else
-                    level = uint8_t(60 + scale8(life, 195));
-                level = dimmed(i, level);
+                level = dimmed(i, uint8_t(60 + scale8(life, 195)));
                 c = filament(level);
                 halo = CRGB(c).nscale8_video(64);
             }

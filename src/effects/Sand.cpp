@@ -1,8 +1,6 @@
-// Sand: layered coloured grains in a tube. Gravity slowly turns, the pile
-// avalanches and the strata fold over each other; hold the joystick and you
-// are gravity. "Драже" pours bright grains from the top into a heap, opens the
-// floor when it is full and lets it run out. Poured full by the button, the
-// folding sand lets the surplus out the same way.
+// Sand: coloured grains pour from the top into a heap; when it is full the
+// floor opens and lets most of it run out. Hold the joystick and you are
+// gravity; the button pours a handful more.
 //
 // The lamp is a cylinder, and the sand is in it: a floor and a ceiling, but
 // no side walls. Gravity's sideways part tips the tube over towards one side:
@@ -17,9 +15,9 @@
 #include "core/Cylinder.h"
 #include "core/Fixed.h"
 #include "core/FrameOps.h"
-#include "core/Osc.h"
 #include "core/Palettes.h"
 #include "core/Registry.h"
+#include "core/Trig.h"
 
 namespace
 {
@@ -27,10 +25,10 @@ namespace
     constexpr uint8_t kH = MATRIX_HEIGHT;
     constexpr uint16_t kCells = uint16_t(kW) * kH;
 
-    // Strata colours for "Пустыня" and "Мрамор". 16 entries in flash, like the
-    // shared catalogue: neighbouring entries differ, so strata stay apart. Marble
-    // is warm stone with grey veins, not black on white. No cream in the desert: on the strip it is white, and once the strata have
-    // mixed the sand looks like static.
+    // Grain colours for "Пустыня" and "Мрамор". 16 entries in flash, like the
+    // shared catalogue: neighbouring entries differ, so grains stay apart. Marble
+    // is warm stone with grey veins, not black on white. No cream in the desert:
+    // on the strip it is white, and a mixed heap looks like static.
     const TProgmemRGBPalette16 kDesert FL_PROGMEM = {
         0xA03008, 0xF0A030, 0xD06810, 0x702004, 0xE88C20, 0xB84808, 0xFFB448, 0x883006,
         0xE07818, 0x982C06, 0xF8A838, 0xC05808, 0x782404, 0xF09828, 0xA83C08, 0xD87C1C,
@@ -70,7 +68,6 @@ namespace
     {
         PARAM(speed, "Скорость", 1, 100, 50);
         PARAM(amount, "Количество", 1, 100, 50);
-        PARAM(mode, "Режим", core::Select{FSTR("Кинетический;Драже"), 0});
         PARAM(palette, "Палитра", core::Select{FSTR("Пустыня;Радуга;Мрамор;Свой"), 0});
         PARAM(color, "Цвет для палитры «Свой»", core::Color{0x40A0FF});
         PARAM(tilt, "Наклон", core::Joystick{core::Joystick::Hold});
@@ -79,15 +76,12 @@ namespace
         void begin(core::Frame& f) override
         {
             f.clear();
-            // Gravity starts a little past the floor, so the first avalanche comes
-            // within seconds rather than after a quarter turn.
-            spin_.set(49152 + 5500);
             reset();
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
         {
-            if (int16_t(amount) != amountSeen_ || int16_t(mode) != modeSeen_) reset();
+            if (int16_t(amount) != amountSeen_) reset();
             if (pour.pressed())
             {
                 pending_ = uint8_t(pending_ + 20 > 60 ? 60 : pending_ + 20);
@@ -116,15 +110,11 @@ namespace
         // Grain count for "Количество": 30..200 of the 256 cells.
         [[nodiscard]] uint8_t target() const { return uint8_t(30 + (int(amount) - 1) * 170 / 99); }
 
-        [[nodiscard]] bool dragee() const { return modeSeen_ == 1; }
-
         // A grain is one byte: the high nibble picks one of 16 colours, the low
-        // one (1..15, never 0 - that is an empty cell) a shade of it, so a
-        // stratum is one colour in slightly different grains and two strata
-        // never blur into an in-between colour.
+        // one (1..15, never 0 - that is an empty cell) a shade of it.
         uint8_t nextColour()
         {
-            // A stride of 3..5 entries keeps neighbouring strata apart.
+            // A stride of 3..5 entries keeps grains poured in a row apart.
             colour_ = uint8_t((colour_ + 3 + random8(3)) & 15);
             return uint8_t(colour_ << 4);
         }
@@ -134,29 +124,10 @@ namespace
         void reset()
         {
             amountSeen_ = amount;
-            modeSeen_ = mode;
             for (uint8_t& c : grid_) c = 0;
             count_ = 0;
             pending_ = 0;
             draining_ = false;
-            if (dragee()) return;
-            // Strata from the floor up, a row each, every grain of a row a
-            // slightly different shade of the row's colour.
-            const uint8_t n = target();
-            colour_ = random8(16);
-            for (uint8_t y = 0; y < kH && count_ < n; ++y)
-            {
-                const uint8_t band = nextColour();
-                const uint8_t left = uint8_t(n - count_);
-                // A partial top row sits in the middle, not against one wall.
-                const uint8_t x0 = left >= kW ? 0 : uint8_t((kW - left) / 2);
-                const uint8_t x1 = left >= kW ? kW : uint8_t(x0 + left);
-                for (uint8_t x = x0; x < x1; ++x)
-                {
-                    cell(x, y) = grain(band);
-                    ++count_;
-                }
-            }
         }
 
         uint8_t& cell(uint8_t x, uint8_t y) { return grid_[(uint16_t(y) * kW) + x]; }
@@ -174,15 +145,6 @@ namespace
             {
                 tx = jx;
                 ty = jy;
-                // Hand back to the automatic turn from where the stick left it.
-                spin_.set(core::angle16(jx, jy));
-            }
-            else if (!dragee())
-            {
-                // One turn in ~2 minutes at the default speed, from ~5.5 to ~1.
-                const uint16_t a = spin_.advance(dtMs, int32_t(core::sliderMap(speed, 3, 18)));
-                tx = int16_t(core::sinFull(uint16_t(a + 16384)) / 328);
-                ty = int16_t(core::sinFull(a) / 328);
             }
             // A quarter-second low-pass: a flick of the stick swings gravity
             // round instead of snapping it.
@@ -232,8 +194,7 @@ namespace
             }
             // A grain that cannot fall straight slides aside only now and
             // then: avalanches roll down a slope instead of teleporting.
-            // (Not a slider: it barely shows, and Sand already has the
-            // largest panel page of the catalogue - docs/memory.md.)
+            // (Not a slider: it barely shows.)
             constexpr uint8_t flowP = 170;
 
             // Cells nearest the floor first, so a grain mostly moves into a
@@ -319,21 +280,17 @@ namespace
             moved_[i >> 3] = uint8_t(moved_[i >> 3] | (1 << (i & 7)));
         }
 
-        // New grains: the button's pour, and in "Драже" the steady stream.
+        // New grains: the steady stream and the button's pour.
         void feed(uint8_t d)
         {
             if (draining_)
             {
-                // Close the floor once most of the heap has run out; the folding
-                // sand keeps what it is meant to have.
-                if (count_ <= (dragee() ? target() / 4 : target())) draining_ = false;
+                // Close the floor once most of the heap has run out.
+                if (count_ <= target() / 4) draining_ = false;
             }
-            else if (dragee())
+            else if ((++tick_ & 7) == 0)
             {
-                if ((++tick_ & 7) == 0)
-                {
-                    if (count_ >= target() || !drop(d, grain(nextColour()))) draining_ = true;
-                }
+                if (count_ >= target() || !drop(d, grain(nextColour()))) draining_ = true;
             }
             // Pours stop short of a solid box (nothing could move) and keep
             // the grain count well inside its byte. Full, it opens the floor.
@@ -388,7 +345,7 @@ namespace
             case 1: k = core::palette(0)(uint8_t(entry * 16)); break;
             case 2: k = ColorFromPalette(kMarble, uint8_t(entry * 16), 255, NOBLEND); break;
             case 3:
-                // The owner's colour in light and dark strata: brightness and
+                // The owner's colour in light and dark grains: brightness and
                 // a touch of white vary with the entry.
                 k = own;
                 k.nscale8_video(uint8_t(80 + ((entry * 7) & 15) * 11));
@@ -421,11 +378,9 @@ namespace
 
         uint8_t grid_[kCells] = {};
         uint8_t moved_[kCells / 8] = {};
-        core::Phase spin_;
         int16_t gx_ = 0;
         int16_t gy_ = -6400;
         int16_t amountSeen_ = -1;
-        int16_t modeSeen_ = -1;
         uint16_t acc_ = 0;
         uint8_t count_ = 0;
         uint8_t pending_ = 0;
