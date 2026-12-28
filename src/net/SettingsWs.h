@@ -12,6 +12,8 @@
 // fork of the server read the header past the segment and corrupted the heap;
 // platformio.ini pins the fork that parses it byte by byte.)
 //
+// It also takes the firmware upload over from Settings (see addOta()).
+//
 // Header-only and included by WebUi.cpp alone: Settings' headers carry the
 // page itself as arrays, and a second translation unit would link them twice.
 
@@ -34,6 +36,7 @@ namespace net
         void begin()
         {
             setWSPort(80);
+            addOta(); // before Settings' own /ota: the first handler wins
             SettingsAsync::begin();
             ws_.onEvent([this](AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void* arg,
                                uint8_t* data, size_t len)
@@ -61,6 +64,55 @@ namespace net
         }
 
     private:
+        // No image is larger than the megabyte it runs from; the form around it
+        // adds a few hundred bytes to the request.
+        static constexpr size_t kMaxUpload = 0x100000;
+
+        const AsyncWebServerRequest* ota_ = nullptr; // the upload that owns Update
+        bool otaDone_ = false;
+
+        // Settings' own handler has two faults:
+        //  - it asks Update for all the free flash instead of the image's size,
+        //    so the image is staged right behind the running firmware, over the
+        //    effect modules (src/modules). Asked for the real size, Update
+        //    stages it in the second and third megabytes;
+        //  - it leaves an interrupted upload open, and the next one is appended
+        //    to it: the lamp would boot the mixture and never come up.
+        // Runs in the sys context, as Settings' did: the flash writes happen here
+        // because the upload cannot wait in RAM.
+        void addOta()
+        {
+            server.on(
+                "/ota", HTTP_POST,
+                [this](AsyncWebServerRequest* r)
+                {
+                    if (!allowed(r)) return r->send(401);
+                    const bool ok = ota_ == r && otaDone_;
+                    r->send(ok ? 200 : 500);
+                    if (ok) restart();
+                },
+                [this](AsyncWebServerRequest* r, const String&, size_t index, uint8_t* data, size_t len, bool final)
+                {
+                    if (!allowed(r)) return;
+                    if (index == 0 && ota_ == nullptr && !Update.isRunning() && r->contentLength() <= kMaxUpload)
+                    {
+                        ota_ = r;
+                        otaDone_ = false;
+                        r->onDisconnect([this, r]
+                        {
+                            if (ota_ != r) return;
+                            if (Update.isRunning()) Update.end(); // unfinished: drops it
+                            ota_ = nullptr;
+                        });
+                        Update.runAsync(true);
+                        Update.begin(r->contentLength(), U_FLASH);
+                    }
+                    if (ota_ != r || !Update.isRunning()) return;
+                    if (len != 0 && Update.write(data, len) != len) return;
+                    if (final) otaDone_ = Update.end(true);
+                });
+        }
+
         // The largest message the panel sends is a "set" of a password or a
         // name: a 14-byte header and the text. Anything longer is not ours.
         static constexpr size_t kMaxMessage = 256;
