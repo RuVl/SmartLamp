@@ -11,6 +11,7 @@
 #include "WebUi.h"
 #include "Wifi.h"
 #include "app/Lamp.h"
+#include "modules/Store.h"
 
 namespace net
 {
@@ -139,6 +140,9 @@ namespace net
         updateStatus();
         watchRenderCost();
         memlog::tick(nowMs);
+#ifdef LAMP_MODULES
+        modules::tick(nowMs);
+#endif
 
         // The panel is not pushed to: its widgets are bound to the database and
         // Settings syncs them itself. MQTT is the only subscriber to changes.

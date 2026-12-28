@@ -71,6 +71,10 @@ Read `docs/architecture.md` first. The rules that matter when editing:
 frosted shade lets through. Read it before adding or retuning one, and judge the result by
 `uv run tools/evening.py "Имя"` (three minutes on the shade), not by a six-second sheet.
 
+Effects as installable modules are a trial (`src/modules/`, `env:d1_mini_mod`,
+`docs/effect-store.md`). `src/modules/exports.inc` is append-only; changing the layout of
+`Param`, `Frame`, `Env` or `EffectDesc` means raising `kAbi` in `Format.h`.
+
 ## Hardware constraints worth knowing
 
 - The strip is driven from I2S DMA on `GPIO3` (NeoPixelBus), not from FastLED's

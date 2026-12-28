@@ -12,6 +12,7 @@ src/
   hal/         LedDriver, Button, Storage, Clock — интерфейсы + реализации для платы
   core/        Matrix, Frame, Param, Effect, Registry, PostFX, Flash, Curve, Env
   effects/     по файлу на эффект
+  modules/     эффекты, установленные во флеш отдельно от прошивки (docs/effect-store.md)
   net/         WiFi, Mqtt, WebUi, Ota, RawFrame (кадры для калибровки симулятора)
   sim/         симулятор: та же Lamp на хосте, кадр в браузер по SSE, 2D и 3D-вид
     hal/       реализации HAL для симулятора

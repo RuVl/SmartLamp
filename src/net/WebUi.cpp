@@ -18,6 +18,9 @@
 #include "WebUi.h"
 
 #include "SettingsWs.h"
+#ifdef LAMP_MODULES
+#include "ModuleRoutes.h"
+#endif
 
 #include "Config.h"
 #include "Log.h"
@@ -411,7 +414,9 @@ namespace net::web
         settings.config.sliderTout = kSliderThrottleMs;
         settings.onBuild(build);
         settings.begin();
-
+#ifdef LAMP_MODULES
+        addModuleRoutes(settings);
+#endif
     }
 
     void tick()

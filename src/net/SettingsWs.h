@@ -44,6 +44,16 @@ namespace net
             server.addHandler(&ws_);
         }
 
+        // For routes of our own beside the panel's (ModuleRoutes.h).
+        AsyncWebServer& http() { return server; }
+
+        // The panel's own check: ?auth= with the hash of its password.
+        bool allowed(AsyncWebServerRequest* request)
+        {
+            const AsyncWebParameter* p = request->getParam(F("auth"));
+            return authenticate(p != nullptr ? strtoul(p->value().c_str(), nullptr, 16) : 0);
+        }
+
         void tick()
         {
             SettingsAsync::tick();
