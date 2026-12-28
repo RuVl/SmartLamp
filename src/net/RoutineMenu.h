@@ -9,7 +9,9 @@
 // Included by WebUi.cpp alone, after SettingsWs.h.
 
 #include "Config.h"
+#include "RoutineText.h"
 #include "app/Lamp.h"
+#include "core/Env.h"
 
 namespace net
 {
@@ -45,11 +47,20 @@ namespace net
         app::Lamp& lamp = app::lamp();
         sets::Menu menu(b, F("Ночь и утро"));
 
+        // In place of the settings, not above them: the page is short of room.
+        // It is rebuilt when the dawn begins and when it is gone.
+        if (lamp.dawn())
+        {
+            if (b.Button(kIdAlarmStop, F("Остановить рассвет"))) lamp.stopDawn();
+            return;
+        }
+        if (!core::env().clock.valid) b.Label(F("Время неизвестно: нет интернета"));
+
         core::QuietHours q = lamp.quietHours();
         uint8_t choice = 0;
         while (quietPercent(choice) < q.percent && choice < 5) ++choice;
         bool changed = false;
-        if (b.Select(kIdQuiet, F("Тихие часы"), F("Выкл;Не ярче 3 %;Не ярче 5 %;Не ярче 10 %;Не ярче 20 %;Не ярче 30 %"), &choice))
+        if (b.Select(kIdQuiet, F("Тихие часы, не ярче"), F("Выкл;3 %;5 %;10 %;20 %;30 %"), &choice))
         {
             q.percent = quietPercent(choice);
             changed = true;
@@ -57,5 +68,23 @@ namespace net
         changed |= timeWidget(b, kIdQuietFrom, F("С"), q.from);
         changed |= timeWidget(b, kIdQuietTo, F("До"), q.to);
         if (changed) lamp.setQuietHours(q);
+
+        core::Alarm a = lamp.alarm();
+        choice = a.days;
+        changed = false;
+        if (b.Select(kIdAlarm, F("Будильник"), fs(alarmDays()), &choice))
+        {
+            a.days = core::Alarm::Days(choice & 3);
+            changed = true;
+        }
+        changed |= timeWidget(b, kIdAlarmAt, F("Разбудить в"), a.at);
+        choice = a.dawn <= 10 ? 0 : a.dawn <= 20 ? 1 : 2;
+        if (b.Select(kIdAlarmDawn, F("Рассвет длится"), F("10 мин;20 мин;30 мин"), &choice))
+        {
+            a.dawn = uint8_t((choice + 1) * 10);
+            changed = true;
+        }
+        changed |= b.Slider(kIdAlarmLight, F("Яркость утром"), 1, 100, 1, "%", &a.percent);
+        if (changed) lamp.setAlarm(a);
     }
 }

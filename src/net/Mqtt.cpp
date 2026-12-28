@@ -11,6 +11,7 @@
 
 #include "Config.h"
 #include "Log.h"
+#include "RoutineText.h"
 #include "app/Lamp.h"
 #include "core/Registry.h"
 #include "hal/Database.h"
@@ -269,7 +270,7 @@ namespace net::mqtt
 
         // One Home Assistant entity each for the sleep timer and what else
         // Routine.h holds; one message at a time, like everything here.
-        constexpr uint8_t kNightConfigs = 2;
+        constexpr uint8_t kNightConfigs = 4;
 
         bool publishNight(uint8_t which)
         {
@@ -285,9 +286,28 @@ namespace net::mqtt
                 doc["name"] = F("Тихие часы: не ярче");
                 doc["cmd_t"] = F("~/cmd/quiet/limit");
                 doc["val_tpl"] = F("{{ value_json.quiet.limit }}");
-                doc["unit_of_meas"] = F("%");
-                doc["min"] = 0;
-                doc["max"] = 100;
+                doc[F("unit_of_meas")] = F("%");
+                doc[F("min")] = 0;
+                doc[F("max")] = 100;
+                break;
+            case 1:
+                {
+                    component = F("select");
+                    id = F("alarm");
+                    doc["name"] = F("Будильник");
+                    doc["cmd_t"] = F("~/cmd/alarm/days");
+                    doc["val_tpl"] = F("{{ value_json.alarm.days }}");
+                    JsonArray list = doc["ops"].to<JsonArray>();
+                    for (uint8_t i = 0; i < 4; ++i) list.add(alarmDaysText(i));
+                    break;
+                }
+            case 2:
+                component = F("text");
+                id = F("alarm-at");
+                doc["name"] = F("Разбудить в");
+                doc["cmd_t"] = F("~/cmd/alarm/at");
+                doc["val_tpl"] = F("{{ value_json.alarm.at }}");
+                doc[F("ptrn")] = F("^([01]?\\d|2[0-3]):[0-5]\\d$");
                 break;
             default:
                 component = F("number");
@@ -295,9 +315,9 @@ namespace net::mqtt
                 doc["name"] = F("Погаснуть через");
                 doc["cmd_t"] = F("~/cmd/sleep");
                 doc["val_tpl"] = F("{{ value_json.sleep }}");
-                doc["unit_of_meas"] = F("min");
-                doc["min"] = 0;
-                doc["max"] = core::Routine::kMaxSleepMinutes;
+                doc[F("unit_of_meas")] = F("min");
+                doc[F("min")] = 0;
+                doc[F("max")] = core::Routine::kMaxSleepMinutes;
                 break;
             }
             doc["uniq_id"] = name + '-' + id;
@@ -320,7 +340,8 @@ namespace net::mqtt
             const core::EffectInfo* fx = lamp.effect();
 
             JsonDocument doc;
-            doc["on"] = lamp.isOn();
+            // The dawn of the alarm lights a lamp that is off; "off" stops it.
+            doc["on"] = lamp.isOn() || lamp.dawn();
             doc["brightness"] = lamp.brightness();
             if (fx != nullptr)
             {
@@ -333,6 +354,13 @@ namespace net::mqtt
             quiet["limit"] = q.percent;
             quiet["from"] = timeText(q.from);
             quiet["to"] = timeText(q.to);
+            const core::Alarm a = lamp.alarm();
+            JsonObject alarm = doc["alarm"].to<JsonObject>();
+            alarm["days"] = alarmDaysText(a.days);
+            alarm["at"] = timeText(a.at);
+            alarm["dawn"] = a.dawn;
+            alarm["brightness"] = a.percent;
+            alarm["now"] = lamp.dawn();
             JsonObject params = doc["params"].to<JsonObject>();
             // Momentary kinds (a button, a spring joystick) and the text marker
             // have no state to report; the packed kinds go out unsigned.
@@ -409,11 +437,31 @@ namespace net::mqtt
         bool quietCommand(const char* field, const String& value)
         {
             core::QuietHours q = app::lamp().quietHours();
-            if (strcmp(field, "limit") == 0) q.percent = uint8_t(constrain(value.toInt(), 0, 100));
-            else if (strcmp(field, "from") == 0 && core::parseTime(value.c_str(), q.from)) {}
-            else if (strcmp(field, "to") == 0 && core::parseTime(value.c_str(), q.to)) {}
+            if (strcmp_P(field, PSTR("limit")) == 0) q.percent = uint8_t(constrain(value.toInt(), 0, 100));
+            else if (strcmp_P(field, PSTR("from")) == 0 && core::parseTime(value.c_str(), q.from)) {}
+            else if (strcmp_P(field, PSTR("to")) == 0 && core::parseTime(value.c_str(), q.to)) {}
             else return false;
             app::lamp().setQuietHours(q);
+            return true;
+        }
+
+        // cmd/alarm/days by name, cmd/alarm/at "7:00", cmd/alarm/dawn in minutes,
+        // cmd/alarm/brightness in percent.
+        bool alarmCommand(const char* field, const String& value)
+        {
+            core::Alarm a = app::lamp().alarm();
+            if (strcmp_P(field, PSTR("days")) == 0)
+            {
+                uint8_t i = 0;
+                while (i < 4 && alarmDaysText(i) != value) ++i;
+                if (i == 4) return false;
+                a.days = core::Alarm::Days(i);
+            }
+            else if (strcmp_P(field, PSTR("at")) == 0 && core::parseTime(value.c_str(), a.at)) {}
+            else if (strcmp_P(field, PSTR("dawn")) == 0) a.dawn = uint8_t(constrain(value.toInt(), 1, 60));
+            else if (strcmp_P(field, PSTR("brightness")) == 0) a.percent = uint8_t(constrain(value.toInt(), 1, 100));
+            else return false;
+            app::lamp().setAlarm(a);
             return true;
         }
 
@@ -429,13 +477,18 @@ namespace net::mqtt
             {
                 lamp.setBrightness(uint8_t(constrain(value.toInt(), 0, 100)));
             }
-            else if (strcmp(cmd, "sleep") == 0)
+            else if (strcmp_P(cmd, PSTR("sleep")) == 0)
             {
                 lamp.sleep(uint8_t(constrain(value.toInt(), 0, core::Routine::kMaxSleepMinutes)));
             }
-            else if (strncmp(cmd, "quiet/", 6) == 0)
+            else if (strncmp_P(cmd, PSTR("quiet/"), 6) == 0)
             {
                 if (!quietCommand(cmd + 6, value))
+                    logWarn(String(F("MQTT: неверная команда ")) + cmd + '=' + value);
+            }
+            else if (strncmp_P(cmd, PSTR("alarm/"), 6) == 0)
+            {
+                if (!alarmCommand(cmd + 6, value))
                     logWarn(String(F("MQTT: неверная команда ")) + cmd + '=' + value);
             }
             else if (strcmp(cmd, "effect") == 0)

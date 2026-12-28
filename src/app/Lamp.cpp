@@ -31,7 +31,7 @@ namespace app
 
         hal::storage().initInt(app::keys::kPower, 1);
         hal::storage().initInt(app::keys::kBrightness, 50);
-        const int32_t night = hal::storage().getInt(app::keys::kNight, int32_t(core::QuietHours{}.word()));
+        const int32_t night = hal::storage().getInt(app::keys::kNight, int32_t(core::QuietHours{}.pack()));
         if ((night & app::keys::kNightAsleep) != 0)
         {
             // The power went while the lamp was putting somebody to sleep.
@@ -76,7 +76,8 @@ namespace app
         activate(wantEffect_);
         litOn_ = wantOn_;
         startTransition(Transition::FadingIn);
-        routine_.begin(core::QuietHours::of(uint32_t(night & ~app::keys::kNightAsleep)));
+        routine_.begin(core::QuietHours::of(uint32_t(night)),
+                       core::Alarm::of(uint32_t(hal::storage().getInt(app::keys::kAlarm, int32_t(core::Alarm{}.pack())))));
         changed_ = true;
     }
 
@@ -155,9 +156,13 @@ namespace app
         const bool drawing = litOn_ || transition_ == Transition::FadingOut;
         if (drawing && effect_ != nullptr)
         {
+            core::Clock& clock = core::envWritable().clock;
+            const core::Clock real = clock;
+            if (guest_) clock = routine_.dawnClock();
             const uint32_t startUs = hal::micros();
             effect_->render(frame, dtMs);
             noteRenderCost(hal::micros() - startUs);
+            clock = real;
         }
         else
         {
@@ -165,7 +170,7 @@ namespace app
         }
 
         // In 1/256 of a step until the very end: a slow fade needs them.
-        const uint32_t light = routine_.light(brightnessScaled_.load(std::memory_order_relaxed));
+        const uint32_t light = routine_.light(brightnessScaled_.load(std::memory_order_relaxed), guest_);
         const auto level = uint16_t(light * (stepTransition(dtMs) + 1u) >> 8);
         uint8_t brightness = uint8_t(level >> 8);
 
@@ -293,7 +298,22 @@ namespace app
 
     void Lamp::syncRequests()
     {
-        const bool wantOn = wantOn_.load(std::memory_order_relaxed);
+        const bool dawn = routine_.dawn();
+        const bool wantOn = dawn || wantOn_.load(std::memory_order_relaxed);
+        const core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
+        if (dawn)
+            if (const core::EffectInfo* sunrise = core::Registry::byId(core::Routine::kDawnEffect); sunrise != nullptr)
+                wantEffect = sunrise;
+        const auto shown = [&] { return wantEffect == nullptr || (wantEffect == info_ && dawn == guest_); };
+
+        // A dark lamp changes effect silently, and before it lights up: the
+        // old one must not flash in between.
+        if (!litOn_ && transition_ == Transition::None && !shown())
+        {
+            pending_ = nullptr;
+            activate(wantEffect);
+        }
+
         if (wantOn != litOn_)
         {
             litOn_ = wantOn;
@@ -317,23 +337,16 @@ namespace app
             }
         }
 
-        const core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
-        if (wantEffect == nullptr) return;
-        if (wantEffect == info_)
+        if (shown())
         {
             pending_ = nullptr; // back to the current one: the change is off
             return;
         }
         if (wantEffect == pending_) return;
 
-        // A dark lamp changes effect silently; a lit one fades out first and
-        // activate()s at the bottom of the fade. A second request during the
-        // fade-out just replaces pending_ - the fade is not restarted.
-        if (!litOn_ && transition_ == Transition::None)
-        {
-            activate(wantEffect);
-            return;
-        }
+        // A lit lamp fades out first and activate()s at the bottom of the
+        // fade. A second request during the fade-out just replaces pending_ -
+        // the fade is not restarted.
         pending_ = wantEffect;
         if (transition_ != Transition::FadingOut) startTransition(Transition::FadingOut);
     }
@@ -350,13 +363,13 @@ namespace app
         if (s == Status::Updating) return true; // do not unplug it now
         // At night, and while the lamp puts somebody to sleep, the pixel would
         // be the brightest thing in the room.
-        if (routine_.quiet() || routine_.fading()) return false;
+        if (routine_.quiet() || routine_.fading() || guest_) return false;
         return isOn() || troubleMs_ < kDarkStatusMs;
     }
 
     void Lamp::saveNight()
     {
-        const auto word = int32_t(routine_.quietHours().word());
+        const auto word = int32_t(routine_.quietHours().pack());
         hal::storage().setInt(app::keys::kNight, routine_.sleepLeft() != 0 ? word | app::keys::kNightAsleep : word);
     }
 
@@ -367,6 +380,13 @@ namespace app
         markChanged();
     }
 
+    void Lamp::setAlarm(const core::Alarm& a)
+    {
+        routine_.setAlarm(a);
+        hal::storage().setInt(app::keys::kAlarm, int32_t(a.pack()));
+        markChanged();
+    }
+
     void Lamp::stepRoutine(uint32_t nowMs, uint16_t dtMs)
     {
         const bool ranOut = routine_.step(nowMs, dtMs, core::env().clock, isOn(), transition_ == Transition::FadingOut);
@@ -374,9 +394,12 @@ namespace app
         {
             wantOn_.store(false, std::memory_order_relaxed);
             hal::storage().setInt(app::keys::kPower, 0);
-            // Dark already: no fade on top.
-            litOn_ = false;
-            transition_ = Transition::None;
+            // Dark already: no fade on top. The dawn, if it has begun, goes on.
+            if (!routine_.dawn())
+            {
+                litOn_ = false;
+                transition_ = Transition::None;
+            }
         }
 
         const uint8_t left = routine_.sleepLeft();
@@ -423,10 +446,13 @@ namespace app
         effect_ = nullptr;
 
         info_ = info;
+        guest_ = routine_.dawn();
         resetRenderCost();
         core::Effect* fresh = info->construct(arena_);
         const uint32_t id = info->id();
-        for (core::Param* p = fresh->params(); p != nullptr; p = p->next())
+        const bool byDawn = guest_ && id == core::Routine::kDawnEffect;
+        if (byDawn) routine_.dress(fresh->params()); // and nothing from the database, or into it
+        for (core::Param* p = byDawn ? nullptr : fresh->params(); p != nullptr; p = p->next())
         {
             // A momentary kind starts from its declaration every time; it
             // never gets a database key, so the panel binds nothing to one.
@@ -448,7 +474,7 @@ namespace app
 
     bool Lamp::setParam(const char* key, const char* text)
     {
-        if (effect_ == nullptr || info_ == nullptr) return false;
+        if (!hasParams()) return false;
         for (core::Param* p = effect_->params(); p != nullptr; p = p->next())
         {
             if (!p->key().equals(key)) continue;
@@ -548,6 +574,19 @@ namespace app
 
     void Lamp::handle(hal::Gesture g, uint32_t nowMs)
     {
+        // Woken up: the first thing the hand does only stops the dawn.
+        if (g != hal::Gesture::None && routine_.dawn())
+        {
+            routine_.touch();
+            holdIgnored_ = g == hal::Gesture::HoldStart || g == hal::Gesture::HoldTick;
+            return;
+        }
+        if (holdIgnored_ && g != hal::Gesture::None)
+        {
+            holdIgnored_ = g == hal::Gesture::HoldTick;
+            if (holdIgnored_ || g == hal::Gesture::HoldEnd) return;
+        }
+
         switch (g)
         {
         // The most frequent action gets the simplest gesture; the previous

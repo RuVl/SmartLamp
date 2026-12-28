@@ -1,5 +1,6 @@
 #include "Routine.h"
 
+#include "Effect.h"
 #include "PostFX.h"
 
 namespace core
@@ -37,6 +38,38 @@ namespace core
         return minuteOfDay >= from || minuteOfDay < to;
     }
 
+    Alarm Alarm::of(uint32_t word)
+    {
+        Alarm a;
+        const uint8_t percent = word & 0x7F;
+        const uint16_t at = (word >> 7) & 0x7FF;
+        const uint8_t dawn = (word >> 18) & 0x3F;
+        if (percent == 0 || percent > 100 || at >= kDayMinutes || dawn == 0 || dawn > 60) return a;
+        a.percent = percent;
+        a.at = at;
+        a.dawn = dawn;
+        a.days = Days((word >> 24) & 3);
+        return a;
+    }
+
+    int32_t Alarm::secondsIn(const Clock& clock, uint8_t& weekday) const
+    {
+        if (days == Off || !clock.valid) return -1;
+        const int32_t now = (clock.hour * 60 + clock.minute) * 60L + clock.second;
+        // The time set, of yesterday, today and tomorrow: near midnight the dawn
+        // starts the day before, or the light lasts into the day after.
+        for (int8_t shift = -1; shift <= 1; ++shift)
+        {
+            const int32_t t = now - ((at - dawn) * 60L + shift * 86400L);
+            if (t < 0 || t >= (dawn + kHoldMinutes) * 60L) continue;
+            const auto day = uint8_t((clock.weekday + 6 + shift) % 7 + 1);
+            if ((days == Weekdays && day > 5) || (days == Weekend && day < 6)) continue;
+            weekday = day;
+            return t;
+        }
+        return -1;
+    }
+
     bool parseTime(const char* text, uint16_t& minutes)
     {
         uint16_t part[2] = {0, 0};
@@ -59,13 +92,21 @@ namespace core
 
     void Routine::setQuiet(const QuietHours& q)
     {
-        quiet_.store(q.word(), std::memory_order_relaxed);
+        quiet_.store(q.pack(), std::memory_order_relaxed);
         quietLight_.store(gammaCorrect(q.percent), std::memory_order_relaxed);
     }
 
-    void Routine::begin(const QuietHours& q)
+    void Routine::setAlarm(const Alarm& a)
+    {
+        alarmLight_.store(gammaCorrect(a.percent), std::memory_order_relaxed);
+        alarm_.store(a.pack(), std::memory_order_relaxed);
+    }
+
+    void Routine::begin(const QuietHours& q, const Alarm& a)
     {
         setQuiet(q);
+        setAlarm(a);
+        alarmSeen_ = a.pack();
         quietShare_ = q.percent != 0 ? kFull : 0;
         touchSeen_ = touches_.load(std::memory_order_relaxed);
     }
@@ -78,6 +119,57 @@ namespace core
         const uint32_t move = uint32_t(dtMs) * kFull / kQuietMs;
         if (isQuiet_) quietShare_ = uint16_t(quietShare_ + move < kFull ? quietShare_ + move : kFull);
         else quietShare_ = uint16_t(quietShare_ > move ? quietShare_ - move : 0);
+    }
+
+    uint16_t Routine::stepDawn(const Clock& clock, bool touched)
+    {
+        const uint32_t word = alarm_.load(std::memory_order_relaxed);
+        const bool edited = word != alarmSeen_;
+        alarmSeen_ = word;
+        const Alarm a = Alarm::of(word);
+        uint8_t day = 0;
+        const int32_t t = a.secondsIn(clock, day);
+        // A new time may ring today although the old one did - but one that
+        // has passed is meant for the next day.
+        if (edited && !dawn_) servedDay_ = t >= a.dawn * 60L ? day : 0;
+        if (touched && t >= 0) servedDay_ = day;
+
+        if (t < 0 || day == servedDay_)
+        {
+            if (dawn_) servedDay_ = dawnDay_;
+            dawn_ = false;
+            return kFull;
+        }
+
+        const uint32_t ms = uint32_t(t) * 1000 + clock.ms;
+        if (!dawn_)
+        {
+            if (ms < kDawnInMs) return eased(kDawnInMs - ms, kDawnInMs);
+            dawn_ = true;
+            gain_ = 0;
+        }
+        dawnDay_ = day;
+        dawnMs_ = ms;
+        return eased((a.dawn + Alarm::kHoldMinutes) * 60000UL - ms, kDawnOutMs);
+    }
+
+    void Routine::dress(Param* params) const
+    {
+        // By hash: the names themselves would sit in RAM.
+        constexpr uint32_t kDuration = fnv1a("duration"), kWake = fnv1a("wake"), kBri = fnv1a("bri"), kCycle = fnv1a("cycle");
+        for (Param* p = params; p != nullptr; p = p->next())
+        {
+            const uint32_t key = fnv1a(p->key());
+            if (key == kDuration) p->set(alarm().dawn);
+            else if (key == kWake) p->set(1); // to 5:00, see dawnClock()
+            else if (key == kBri) p->set(packRange(0, 100));
+            else if (key == kCycle) p->set(0);
+        }
+    }
+
+    Clock Routine::dawnClock() const
+    {
+        return civilTime(5 * 3600L - alarm().dawn * 60L + int32_t(dawnMs_ / 1000), 0, uint16_t(dawnMs_ % 1000));
     }
 
     void Routine::sleep(uint8_t minutes)
@@ -110,7 +202,7 @@ namespace core
             sleepStartMs_ = nowMs;
         }
 
-        uint16_t target = kFull;
+        uint16_t target = stepDawn(clock, touched);
         uint8_t minutesLeft = 0;
         bool expired = false;
         fading_ = false;
@@ -120,8 +212,9 @@ namespace core
             const uint32_t elapsed = nowMs - sleepStartMs_;
             const uint32_t left = elapsed < whole ? whole - elapsed : 0;
             const uint32_t fade = whole / 3 < kMaxFadeMs ? whole / 3 : kMaxFadeMs;
-            target = eased(left, fade);
-            fading_ = left < fade;
+            // The dawn is not dimmed by a timer still running from the night.
+            if (const uint16_t dimmed = eased(left, fade); !dawn_ && dimmed < target) target = dimmed;
+            fading_ = !dawn_ && left < fade;
             minutesLeft = uint8_t((left + 59999) / 60000);
             if (left == 0)
             {
@@ -143,8 +236,16 @@ namespace core
         return expired;
     }
 
-    uint16_t Routine::light(uint8_t brightness) const
+    uint16_t Routine::light(uint8_t brightness, bool dawn) const
     {
+        if (dawn)
+        {
+            // The effect brings the sky up from black by itself, but not its
+            // stars: they come out over the first third.
+            const uint32_t rise = alarm().dawn * 20000UL;
+            const uint32_t light = uint32_t(alarmLight_.load(std::memory_order_relaxed)) * (eased(dawnMs_, rise) + 1u) >> 8;
+            return uint16_t((light * (uint64_t(gain_) + 1)) >> 16);
+        }
         uint32_t light = uint32_t(brightness) << 8;
         const uint32_t limit = uint32_t(quietLight_.load(std::memory_order_relaxed)) << 8;
         if (quietShare_ != 0 && light > limit)

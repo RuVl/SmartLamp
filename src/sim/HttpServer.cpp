@@ -100,6 +100,7 @@ std::string HttpServer::stateJson() const
         doc["category"] = core::categoryName(fx->category()).ptr();
     }
     doc["on"] = lamp.isOn();
+    doc["dawn"] = lamp.dawn();
     doc["brightness"] = lamp.brightness();
     doc["sleep"] = lamp.sleepLeft();
     doc["limit"] = lamp.currentLimit();
@@ -201,6 +202,36 @@ void HttpServer::handleRequest(int fd, const std::string& request)
     {
         const int v = atoi(body.c_str());
         lamp.sleep(uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v)));
+        noContent(fd);
+    }
+    else if (post && path == "/api/quiet")
+    {
+        // "10 23:00 7:00": the limit in percent and the hours.
+        core::QuietHours q;
+        int percent = 0;
+        char from[8] = "", to[8] = "";
+        if (sscanf(body.c_str(), "%d %7s %7s", &percent, from, to) == 3 &&
+            core::parseTime(from, q.from) && core::parseTime(to, q.to) && percent >= 0 && percent <= 100)
+        {
+            q.percent = uint8_t(percent);
+            lamp.setQuietHours(q);
+        }
+        noContent(fd);
+    }
+    else if (post && path == "/api/alarm")
+    {
+        // "2 7:00 20 100": core::Alarm::Days, the time, minutes of dawn, brightness.
+        core::Alarm a;
+        int days = 0, dawn = 0, percent = 0;
+        char at[8] = "";
+        if (sscanf(body.c_str(), "%d %7s %d %d", &days, at, &dawn, &percent) == 4 && core::parseTime(at, a.at) &&
+            days >= 0 && days <= 3 && dawn >= 1 && dawn <= 60 && percent >= 1 && percent <= 100)
+        {
+            a.days = core::Alarm::Days(days);
+            a.dawn = uint8_t(dawn);
+            a.percent = uint8_t(percent);
+            lamp.setAlarm(a);
+        }
         noContent(fd);
     }
     else if (post && path == "/api/limit")

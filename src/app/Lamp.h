@@ -99,6 +99,13 @@ namespace app
         [[nodiscard]] core::QuietHours quietHours() const { return routine_.quietHours(); }
         [[nodiscard]] bool quiet() const { return routine_.quiet(); }
 
+        // A dawn by the clock, also on a lamp that is off. It saves nothing and
+        // goes at the first touch or command.
+        void setAlarm(const core::Alarm& a);
+        [[nodiscard]] core::Alarm alarm() const { return routine_.alarm(); }
+        [[nodiscard]] bool dawn() const { return routine_.dawn(); }
+        void stopDawn() { routine_.touch(); }
+
         // What the owner chose last. The matrix catches up after the fade.
         [[nodiscard]] const core::EffectInfo* selectedEffect() const
         {
@@ -107,17 +114,19 @@ namespace app
 
         // What is on the matrix; its Params are what forEachParam() walks.
         // nullptr only before begin().
-        [[nodiscard]] const core::EffectInfo* effect() const { return info_; }
+        // The dawn of the alarm is a guest there and does not count: this is
+        // then what the lamp goes back to, without parameters.
+        [[nodiscard]] const core::EffectInfo* effect() const { return guest_ ? selectedEffect() : info_; }
 
         // The active effect's parameters; f may call setParam(). Nothing
         // outside this class holds a Param pointer.
         template <typename F>
         void forEachParam(F&& f) const
         {
-            for (core::Param* p = effect_ ? effect_->params() : nullptr; p != nullptr; p = p->next()) f(*p);
+            for (core::Param* p = hasParams() ? effect_->params() : nullptr; p != nullptr; p = p->next()) f(*p);
         }
 
-        [[nodiscard]] bool hasParams() const { return effect_ != nullptr && effect_->params() != nullptr; }
+        [[nodiscard]] bool hasParams() const { return effect_ != nullptr && !guest_ && effect_->params() != nullptr; }
 
         // Sets a parameter of the active effect by key, from text as MQTT and
         // the simulator send it: a number, or the readable form of a
@@ -195,7 +204,8 @@ namespace app
 
         void activate(const core::EffectInfo* info);
 
-        // Render side: picks up a changed wantOn_/wantEffect_ and starts the fade.
+        // Render side: picks up a changed wantOn_/wantEffect_, or a dawn that
+        // comes before both, and starts the fade.
         void syncRequests();
 
         void startTransition(Transition t)
@@ -263,6 +273,7 @@ namespace app
         uint16_t currentLimitMa_ = LED_CURRENT_LIMIT_MA;
         bool changed_ = false;
         int8_t holdDirection_ = 1;
+        bool holdIgnored_ = false; // it called the dawn off and does no more
         uint32_t lastHoldStepMs_ = 0;
 
         // --- owned by render() ---
@@ -272,6 +283,7 @@ namespace app
         core::Effect* effect_ = nullptr;
         const core::EffectInfo* info_ = nullptr;
         const core::EffectInfo* pending_ = nullptr; // activated once the fade-out ends
+        bool guest_ = false; // the effect was built for the dawn of the alarm
         bool litOn_ = true; // what the matrix shows; follows wantOn_ through a fade
         Transition transition_ = Transition::None;
         uint16_t transitionMs_ = 0;

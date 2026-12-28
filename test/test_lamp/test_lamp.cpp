@@ -26,7 +26,9 @@ namespace {
         // Monday, 5 January 2026, plus days.
         Rig(int hour, int minute, int day = 0) : startS(1767571200LL + (day * 24 + hour) * 3600LL + minute * 60) {
             hal::simClock(&clock);
-            for (const uint32_t key : {app::keys::kPower, app::keys::kNight}) hal::storage().setInt(key, key == app::keys::kPower ? 1 : int32_t(core::QuietHours{}.word()));
+            hal::storage().setInt(app::keys::kPower, 1);
+            hal::storage().setInt(app::keys::kNight, int32_t(core::QuietHours{}.pack()));
+            hal::storage().setInt(app::keys::kAlarm, int32_t(core::Alarm{}.pack()));
             hal::storage().setInt(app::keys::kBrightness, 50);
             hal::storage().setInt(app::keys::kEffect, int32_t(core::Registry::find("Белый свет")->id()));
             boot();
@@ -202,6 +204,135 @@ namespace {
             TEST_ASSERT_LESS_OR_EQUAL_UINT32(night, rig.light());
         }
     }
+
+    core::Alarm wake(int hour, int minute) {
+        core::Alarm a;
+        a.at = uint16_t(hour * 60 + minute);
+        a.days = core::Alarm::Daily;
+        return a;
+    }
+
+    void assertNothingSaved(bool on) {
+        TEST_ASSERT_EQUAL_INT32(on, saved(app::keys::kPower));
+        TEST_ASSERT_EQUAL_INT32(50, saved(app::keys::kBrightness));
+        TEST_ASSERT_EQUAL_INT32(int32_t(core::Registry::find("Белый свет")->id()), saved(app::keys::kEffect));
+        const uint32_t sunrise = core::Registry::find("Рассвет")->id();
+        for (const char* key : {"duration", "wake", "bri", "cycle"})
+            TEST_ASSERT_EQUAL_INT32_MESSAGE(-1, saved(hal::paramKey(sunrise, core::Flash(key))), key);
+    }
+
+    void test_alarm_wakes_with_a_lamp_that_is_off() {
+        Rig rig(6, 39);
+        rig.lamp->setQuietHours(quiet(5));
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.lamp->setPower(false);
+        rig.run(kMinute);
+        TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        uint32_t last = 0;
+        for (int m = 0; m < 20; ++m) {
+            for (int s = 0; s < 60; ++s) {
+                rig.run(1000);
+                const uint32_t light = rig.light();
+                // No jumps: 2 % of the day's light or a tenth of what there is.
+                TEST_ASSERT_LESS_THAN_UINT32(last + last / 10 + 2000, light);
+                last = light;
+            }
+        }
+        TEST_ASSERT_GREATER_THAN_UINT32(40000, last); // all the supply gives, quiet hours or not
+        TEST_ASSERT_TRUE(rig.lamp->dawn());
+        TEST_ASSERT_FALSE(rig.lamp->isOn());
+        TEST_ASSERT_FALSE(rig.lamp->hasParams());
+        TEST_ASSERT_TRUE(rig.lamp->effect() == core::Registry::find("Белый свет"));
+        assertNothingSaved(false);
+        rig.run(31 * kMinute);
+        TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        for (int i = 0; i < 200; ++i) {
+            rig.run(50);
+            TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        }
+        assertNothingSaved(false);
+    }
+
+    void test_alarm_gives_a_lit_lamp_back() {
+        Rig rig(6, 39);
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.run(30000);
+        const uint32_t before = rig.light();
+        rig.run(20 * kMinute);
+        TEST_ASSERT_TRUE(rig.lamp->dawn());
+        rig.run(31 * kMinute);
+        TEST_ASSERT_FALSE(rig.lamp->dawn());
+        TEST_ASSERT_EQUAL_UINT32(before, rig.light());
+        TEST_ASSERT_TRUE(rig.lamp->hasParams());
+        assertNothingSaved(true);
+    }
+
+    void test_command_stops_the_dawn_and_counts() {
+        Rig rig(6, 39);
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.lamp->setPower(false);
+        rig.run(15 * kMinute);
+        TEST_ASSERT_GREATER_THAN_UINT32(1000, rig.light());
+        rig.lamp->setPower(false); // it is off, and still: enough of this
+        rig.run(1000);
+        TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        rig.run(20 * kMinute);
+        TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        rig.run(1440 * kMinute - 20 * kMinute, 100); // the next morning again
+        TEST_ASSERT_TRUE(rig.lamp->dawn());
+        rig.lamp->setPower(true); // and now the lamp itself
+        rig.run(1000);
+        TEST_ASSERT_FALSE(rig.lamp->dawn());
+        TEST_ASSERT_TRUE(rig.lamp->isOn());
+        TEST_ASSERT_TRUE(rig.lamp->hasParams());
+        assertNothingSaved(true);
+    }
+
+    void test_own_sunrise_keeps_its_settings() {
+        Rig rig(6, 39);
+        rig.lamp->selectEffect("Рассвет");
+        rig.run(1000);
+        rig.lamp->setParam("duration", "33");
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.run(10 * kMinute);
+        TEST_ASSERT_TRUE(rig.lamp->dawn());
+        rig.lamp->stopDawn();
+        rig.run(1000);
+        int duration = 0;
+        rig.lamp->forEachParam([&](core::Param& p) { if (p.key().equals("duration")) duration = p.get(); });
+        TEST_ASSERT_EQUAL_INT(33, duration);
+    }
+
+    void test_power_cut_during_the_dawn() {
+        Rig rig(6, 39);
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.lamp->setPower(false);
+        rig.run(15 * kMinute);
+        const uint32_t before = rig.light();
+        rig.boot(false);
+        rig.run(5000);
+        TEST_ASSERT_EQUAL_UINT32(0, rig.light()); // dark until it knows the time
+        rig.tellTime();
+        rig.run(3000);
+        TEST_ASSERT_TRUE(rig.lamp->dawn());
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT32(before, rig.light());
+    }
+
+    void test_switching_on_with_an_effect_does_not_flash_the_old_one() {
+        Rig rig(12, 0);
+        rig.lamp->setPower(false);
+        rig.run(1000);
+        rig.lamp->setPower(true); // as Home Assistant sends them, in one burst
+        rig.lamp->selectEffect("Рассвет");
+        uint32_t most = 0;
+        for (int i = 0; i < 6; ++i) {
+            rig.run(50);
+            if (rig.light() > most) most = rig.light();
+        }
+        TEST_ASSERT_LESS_THAN_UINT32(8000, most); // white at 50 % is three times that
+        rig.lamp->selectEffect("Белый свет");
+        rig.run(1000);
+    }
 }
 
 int main() {
@@ -213,5 +344,13 @@ int main() {
     RUN_TEST(test_dark_lamp_shows_a_trouble_for_ten_minutes);
     RUN_TEST(test_quiet_night);
     RUN_TEST(test_power_cut_in_quiet_hours_does_not_dazzle);
+    // The first of these checks that nothing of «Рассвет» is in the database
+    // yet; the last two put it there.
+    RUN_TEST(test_alarm_wakes_with_a_lamp_that_is_off);
+    RUN_TEST(test_alarm_gives_a_lit_lamp_back);
+    RUN_TEST(test_command_stops_the_dawn_and_counts);
+    RUN_TEST(test_power_cut_during_the_dawn);
+    RUN_TEST(test_own_sunrise_keeps_its_settings);
+    RUN_TEST(test_switching_on_with_an_effect_does_not_flash_the_old_one);
     return UNITY_END();
 }

@@ -24,6 +24,8 @@ namespace app::keys
     // shining over somebody it was putting to sleep.
     constexpr uint32_t kNight = 0x6e676874; // 'nght'
     constexpr int32_t kNightAsleep = 1 << 30;
+    // The alarm (core::Alarm), one word.
+    constexpr uint32_t kAlarm = 0x616c726d; // 'alrm'
     // What firmware before the UTC offsets stored: an index, offset from Moscow
     // + 1 (МСК-1..МСК+9). Read once, to carry the owner's zone over.
     constexpr uint32_t kTimeZoneLegacy = 0x747a6f6e; // 'tzon'
