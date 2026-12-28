@@ -18,6 +18,7 @@
 #include <atomic>
 
 #include "core/Env.h"
+#include "core/Favourites.h"
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/Registry.h"
@@ -69,8 +70,10 @@ namespace app
         [[nodiscard]] uint8_t brightness() const { return brightnessPercent_; }
 
         // Persisted by the effect's id, not its catalogue position: the
-        // position moves whenever an effect is added.
-        void selectEffect(const core::EffectInfo* info);
+        // position moves whenever an effect is added. A choice of the lamp's
+        // own (`byOwner` false) is not persisted: the carousel would wear the
+        // flash, and a reboot should bring back what the owner picked.
+        void selectEffect(const core::EffectInfo* info, bool byOwner = true);
 
         // By display name, as MQTT and the simulator send it.
         bool selectEffect(const char* name);
@@ -81,12 +84,26 @@ namespace app
 
         bool selectCategory(const char* name);
 
-        // Neighbours in catalogue order (core/Registry.h), wrapping.
+        // The next favourite; without any, the next effect in catalogue order
+        // (core/Registry.h). Both wrap.
         void nextEffect();
 
         void prevEffect();
 
-        // What the owner chose last. The matrix catches up after the fade.
+        // --- favourites and the carousel (core/Favourites.h) ---
+        [[nodiscard]] core::Favourites favourites() const;
+
+        // Marks the effect chosen last. False if there is no room.
+        bool setFavourite(bool on);
+
+        // Minutes between effects, 0 is off; brought to one of Carousel::kSteps.
+        void setCarousel(int32_t minutes);
+        [[nodiscard]] uint8_t carousel() const { return carouselMinutes_; }
+
+        void setShuffle(bool on);
+        [[nodiscard]] bool shuffle() const;
+
+        // What was chosen last. The matrix catches up after the fade.
         [[nodiscard]] const core::EffectInfo* selectedEffect() const
         {
             return wantEffect_.load(std::memory_order_relaxed);
@@ -193,6 +210,8 @@ namespace app
 
         void handle(hal::Gesture g, uint32_t nowMs);
 
+        void turnCarousel(uint32_t nowMs);
+
         void applyTransition(uint16_t dtMs, uint8_t& brightnessOut);
 
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
@@ -238,6 +257,9 @@ namespace app
         bool changed_ = false;
         int8_t holdDirection_ = 1;
         uint32_t lastHoldStepMs_ = 0;
+        core::Carousel carousel_; // tick() only
+        uint8_t carouselMinutes_ = 0;
+        std::atomic<bool> ownerBusy_{false}; // picked or tuned an effect: count anew
 
         // --- owned by render() ---
         // The active effect and its Param list live in the arena and are rebuilt

@@ -22,6 +22,10 @@ namespace app::keys
     // What firmware before the UTC offsets stored: an index, offset from Moscow
     // + 1 (МСК-1..МСК+9). Read once, to carry the owner's zone over.
     constexpr uint32_t kTimeZoneLegacy = 0x747a6f6e; // 'tzon'
+    // The marked effects' ids, one key each: this one and the 15 after it.
+    constexpr uint32_t kFavourites = 0x66617630; // 'fav0'
+    constexpr uint32_t kCarousel = 0x6361726d; // 'carm', minutes between effects, 0 is off
+    constexpr uint32_t kShuffle = 0x73686666; // 'shff'
     // Which set of effect defaults the saved values were last brought up to
     // (app/Defaults.cpp).
     constexpr uint32_t kDefaults = 0x64656676; // 'defv'
