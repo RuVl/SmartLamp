@@ -8,7 +8,7 @@
 lamp/<адрес>/avail                  retain, online | offline  (last will)
 lamp/<адрес>/state                  retain, JSON — полное состояние
 lamp/<адрес>/cmd/on                 0 | 1
-lamp/<адрес>/cmd/brightness         0..100
+lamp/<адрес>/cmd/brightness         1..100 (0 — то же, что 1; погасить — `cmd/on`)
 lamp/<адрес>/cmd/effect             имя эффекта, любой категории
 lamp/<адрес>/cmd/category           имя категории: включить её последний выбранный эффект
 lamp/<адрес>/cmd/param/<ключ>       значение параметра активного эффекта

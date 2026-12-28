@@ -35,6 +35,11 @@ namespace app
         // Not through setBrightness(): it skips a value equal to the current
         // one, and the scaled value must be computed regardless.
         brightnessPercent_ = uint8_t(hal::storage().getInt(app::keys::kBrightness, 50));
+        if (brightnessPercent_ == 0) // saved by a firmware that allowed it
+        {
+            brightnessPercent_ = 1;
+            hal::storage().setInt(app::keys::kBrightness, 1);
+        }
         brightnessScaled_.store(core::gammaCorrect(brightnessPercent_), std::memory_order_relaxed);
 
         // The key holds the effect's id. An effect removed from the firmware
@@ -476,7 +481,8 @@ namespace app
 
     void Lamp::setBrightness(uint8_t percent)
     {
-        percent = percent > 100 ? 100 : percent;
+        // Never 0: a lamp that is on and dark looks broken. Off is the switch.
+        percent = percent > 100 ? 100 : percent < 1 ? 1 : percent;
         if (percent == brightnessPercent_) return;
         brightnessPercent_ = percent;
         brightnessScaled_.store(core::gammaCorrect(brightnessPercent_), std::memory_order_relaxed);
