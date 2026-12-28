@@ -507,6 +507,20 @@ namespace sim
         if (request != Request::Remove || !requestMore_) restartSoon(nowMs);
     }
 
+    // For the owner: what the crash guard did.
+    std::string ModuleStore::note() const
+    {
+        std::string s;
+        for (uint32_t m = next(0); m != 0; m = next(m))
+        {
+            const Header h = header(m);
+            if (strcmp(stateOf(m, h), "off") != 0) continue;
+            s += s.empty() ? "Отключены, потому что лампа с ними перезапускалась: «" : ", «";
+            s += nameOf(m, h) + "»";
+        }
+        return s;
+    }
+
     std::string ModuleStore::stateJson() const
     {
         JsonDocument doc;
@@ -542,6 +556,7 @@ namespace sim
         doc["next"] = next_;
         doc["done"] = step_ == Step::Done;
         doc["error"] = error_;
+        doc["note"] = note();
         JsonArray builtin = doc["builtin"].to<JsonArray>();
         for (uint32_t id : builtin_) builtin.add(id);
         doc["list"] = list.isNull() ? doc["list"].to<JsonArray>() : list.as<JsonArray>();

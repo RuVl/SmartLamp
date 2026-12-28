@@ -16,6 +16,7 @@
 
 #include "app/Lamp.h"
 #include "hal/Storage.h"
+#include "modules/Keys.h"
 #include "sim/hal/SimFrame.h"
 #include "sim/hal/SimStorage.h"
 
@@ -40,7 +41,7 @@ namespace
         "  --store             a lamp with the store: its effects are installed, not built in\n"
         "  --firmware BYTES    size of the firmware, 620 KB by default\n"
         "  --fw VERSION        its version, 2.1.0 by default\n"
-        "  --key FILE          PEM with public keys of the store; may be repeated\n"
+        "  --key FILE          PEM with public keys to accept besides the store's own\n"
         "  --store-url URL     the storefront the page /store shows\n"
         "  --new               a lamp fresh from the box: no settings, a random password\n"
         "\n"
@@ -93,11 +94,24 @@ namespace
         return v;
     }
 
+    // The keys built into the lamp.
+    std::vector<sim::RsaKey> storeKeys()
+    {
+        std::vector<sim::RsaKey> keys;
+        for (const auto& n : modules::kKeys)
+        {
+            const auto* p = reinterpret_cast<const uint8_t*>(n);
+            keys.push_back({{p, p + sizeof(n)}, {1, 0, 1}});
+        }
+        return keys;
+    }
+
     Options parseOptions(int argc, char** argv)
     {
         Options o;
         o.store.firmware = 620 * 1024;
         o.store.version = "2.1.0";
+        o.store.keys = storeKeys();
         for (int i = 1; i < argc; ++i)
         {
             std::string name = argv[i], value;

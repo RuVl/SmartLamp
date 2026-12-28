@@ -100,6 +100,7 @@ namespace sim
 
         // --- crashes ---
         void blameCrash();
+        std::string note() const;
         void saveState() const;
         void loadState();
 
