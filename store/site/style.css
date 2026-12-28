@@ -149,7 +149,7 @@ h2:focus-visible, .shelves:focus { outline: none; }
 .installed h3 { font-size: 17px; font-weight: 600; }
 .hint { color: var(--dim); font-size: 15px; margin-top: 4px; }
 .mine-body > .hint { margin-top: 16px; }
-.mine-body > .note { margin-top: 18px; align-self: start; }
+.mine-body > .note, .mine-head + .note { margin-top: 18px; align-self: start; }
 .installed li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; column-gap: 12px; border-bottom: 1px solid #ffffff14; padding: 5px 0; }
 .installed .tag { grid-row: 2; grid-column: 1; margin-top: -8px; padding-bottom: 6px; }
 .row-name { text-decoration: none; padding: 10px 0; }
