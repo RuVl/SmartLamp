@@ -80,7 +80,8 @@ namespace app
             textDirty_.store(false, std::memory_order_relaxed);
             loadText();
         }
-        hal::storage().tick();
+        // Not when it is just being switched on: the light must not wait.
+        hal::storage().tick(dark_ && isOn() == litOn_);
     }
 
     void Lamp::loadText()
@@ -155,7 +156,7 @@ namespace app
         }
 
         uint8_t brightness = litOn_ ? brightnessScaled_.load(std::memory_order_relaxed) : 0;
-        applyTransition(dtMs, brightness);
+        dark_ = applyTransition(dtMs, brightness) || (!litOn_ && transition_ == Transition::None);
 
         if (status() != Status::Ok)
         {
@@ -325,9 +326,9 @@ namespace app
         if (transition_ != Transition::FadingOut) startTransition(Transition::FadingOut);
     }
 
-    void Lamp::applyTransition(uint16_t dtMs, uint8_t& brightnessOut)
+    bool Lamp::applyTransition(uint16_t dtMs, uint8_t& brightnessOut)
     {
-        if (transition_ == Transition::None) return;
+        if (transition_ == Transition::None) return false;
 
         transitionMs_ = uint16_t(transitionMs_ + dtMs);
         const uint16_t clamped = transitionMs_ > kTransitionMs ? kTransitionMs : transitionMs_;
@@ -349,6 +350,7 @@ namespace app
                     pending_ = nullptr;
                 }
                 startTransition(litOn_ ? Transition::FadingIn : Transition::None);
+                return true;
             }
         }
         else
@@ -356,6 +358,7 @@ namespace app
             brightnessOut = scale8(brightnessOut, dim8_video(progress));
             if (transitionMs_ >= kTransitionMs) transition_ = Transition::None;
         }
+        return false;
     }
 
     void Lamp::activate(const core::EffectInfo* info)
@@ -420,6 +423,7 @@ namespace app
         // The id is a hash and may not fit a positive int32; the database
         // keeps the bits, and the cast back in begin() restores them.
         hal::storage().setInt(app::keys::kEffect, int32_t(info->id()));
+        hal::storage().saveSoon();
         lastInCategory_[uint8_t(info->category())].store(info, std::memory_order_relaxed);
         markChanged();
         wantEffect_.store(info, std::memory_order_relaxed);
@@ -456,6 +460,7 @@ namespace app
         if (isOn() == on) return;
         wantOn_.store(on, std::memory_order_relaxed);
         hal::storage().setInt(app::keys::kPower, on ? 1 : 0);
+        hal::storage().saveSoon();
         markChanged();
     }
 
@@ -513,7 +518,7 @@ namespace app
                 setBrightness(uint8_t(next));
                 break;
             }
-        case hal::Gesture::HoldEnd: hal::storage().flush();
+        case hal::Gesture::HoldEnd: hal::storage().saveSoon();
             break;
         default: break;
         }

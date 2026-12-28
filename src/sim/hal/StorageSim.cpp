@@ -14,7 +14,8 @@ namespace hal
             {
             }
 
-            void tick() override
+            void saveSoon() override {}
+            void tick(bool) override
             {
             }
 
