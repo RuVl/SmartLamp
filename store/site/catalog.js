@@ -162,7 +162,7 @@ export function matches(effect, query) {
 // «4 КБ», «1,5 КБ»: whole when it is whole, as sectors are.
 export function kb(bytes) {
     const v = bytes / 1024;
-    return `${(v >= 100 ? Math.round(v) : Math.round(v * 10) / 10).toLocaleString('ru-RU')} КБ`;
+    return `${(v >= 100 ? Math.round(v) : Math.round(v * 10) / 10).toLocaleString('ru-RU')}\u00a0КБ`;
 }
 
 // 1 эффект, 2 эффекта, 5 эффектов

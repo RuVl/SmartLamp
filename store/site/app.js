@@ -12,7 +12,7 @@ const CATEGORIES = ['Свет', 'Пламя', 'Вода', 'Небо', 'Сцен�
 const HERO_MS = 45000;      // the big lamp changes its effect by itself
 const LOST_MS = 90000;      // nothing from the lamp for so long means it is gone
 const DONE_MS = 7000;
-const LIST_SHORT = 5;
+const LIST_SHORT = 6;
 
 const stage = new Stage();
 const cards = new Map();    // effect id -> {effect, el, lamp, ...}
@@ -26,6 +26,7 @@ const picked = new Set();
 let busy = null;            // {what, ids, stage: 'ask' | 'work' | 'restart', id, share}
 let notice = null;          // {good, title, text}
 let noticeTimer = 0, lostTimer = 0;
+const dock = $('#dock');    // held here: it moves in and out of the sheet, which is emptied
 let sheet = null;           // {effect, lamp, action}
 let previewFailed = false;
 
@@ -305,7 +306,7 @@ function renderMine() {
     if (back && !own.length) notes.push(back);
     const visible = listOpen ? own : own.slice(0, LIST_SHORT);
     box.replaceChildren(title(h('p', {class: 'mine-free'}, 'свободно ', h('strong', {}, kb(lamp.free)))),
-        h('div', {class: 'mine-body'}, h('div', {}, memory(), notes.length ? h('div', {class: 'notes'}, notes) : null),
+        ...memory(), h('div', {class: 'mine-body'}, notes.length ? h('div', {class: 'notes'}, notes) : null,
         own.length ? h('div', {class: 'installed'},
             h('h3', {}, 'Установленные эффекты'),
             h('p', {class: 'hint'}, 'Самые большие сверху. Вместе с эффектом удаляются и его настройки.'),
@@ -413,7 +414,6 @@ function togglePick(id) {
 // The strip at the bottom: what is chosen, what is going on, how it ended. It
 // follows the open sheet, or the sheet would cover it.
 function renderDock() {
-    const dock = $('#dock');
     ($('#sheet').open ? $('#sheet') : document.body).append(dock);
     const close = h('button', {type: 'button', class: 'round', onclick: dismiss}, icon('close'), h('span', {class: 'sr'}, 'Закрыть'));
     dock.className = 'dock';
@@ -530,11 +530,11 @@ function openSheet(effect) {
             effect.description ? h('p', {class: 'about'}, effect.description) : null,
             action,
             effect.params.length ? h('div', {class: 'try'},
-                h('div', {class: 'try-head'}, h('h3', {}, 'Покрутите'),
+                h('div', {class: 'try-head'}, h('h3', {}, 'Попробуйте'),
                     h('button', {type: 'button', class: 'btn text', onclick: () => {
                         fill();
                         view.play(effect.id);
-                    }}, 'Как было')),
+                    }}, 'Вернуть как было')),
                 previewFailed ? h('p', {class: 'hint'}, 'Живая картинка в этом браузере не запустилась, но на лампе всё это работает.')
                     : h('p', {class: 'hint'}, 'Меняется только картинка здесь. На лампе эти же ручки есть в панели.'),
                 knobs) : null,

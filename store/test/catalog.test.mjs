@@ -86,8 +86,8 @@ test('defaults come packed or readable', () => {
 });
 
 test('words', () => {
-    assert.equal(kb(4096), '4 КБ');
-    assert.equal(kb(1536), '1,5 КБ');
+    assert.equal(kb(4096), '4\u00a0КБ');
+    assert.equal(kb(1536), '1,5\u00a0КБ');
     assert.deepEqual([1, 2, 5, 11, 21, 112].map((n) => plural(n, 'эффект', 'эффекта', 'эффектов')),
         ['1 эффект', '2 эффекта', '5 эффектов', '11 эффектов', '21 эффект', '112 эффектов']);
     assert.ok(matches(byName('Костёр'), ' костер'));

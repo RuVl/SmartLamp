@@ -14,6 +14,7 @@ const STEP_MS = 34;           // effects are made for 60 fps: longer steps look 
 const WARMUP_MS = 4000;       // snow has to fall and flames to rise before the first look
 const FADE_MS = 1400;         // one effect gives way to another as docs/effect-design.md wants
 const GLOW_MS = 90;
+const ZOOM = 2.25;            // the lamp fills its canvas, with air for the rim's glow
 const SPARE = 6;              // effects kept running out of sight, for scrolling back
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
@@ -26,18 +27,17 @@ function advance(show, ms) {
     }
 }
 
-// The light a frame gives off: its colour at full strength, and how much of it.
-function lightOf(px) {
-    let r = 0, g = 0, b = 0;
-    for (let i = 0; i < px.length; i += 3) {
-        r += px[i];
-        g += px[i + 1];
-        b += px[i + 2];
-    }
-    const top = Math.max(r, g, b, 1);
-    // A frame is mostly dark and still lights the room: the square root is
-    // closer to what the eye makes of it than the plain mean.
-    return [r / top * 255, g / top * 255, b / top * 255, Math.min(1, Math.sqrt(top / (px.length / 3) / 255) * 1.25)];
+// A frame's mean colour as the eye takes it: mostly dark, it still lights a room.
+function meanOf(px) {
+    const sum = [0, 0, 0];
+    for (let i = 0; i < px.length; ++i) sum[i % 3] += px[i];
+    return sum.map((v) => Math.sqrt(v / (px.length / 3) / 255) * 255);
+}
+
+// That colour at full strength, and how much of it there is.
+function lightOf(rgb) {
+    const top = Math.max(...rgb, 1);
+    return [...rgb.map((v) => v / top * 255), Math.min(1, top / 255 * 1.25)];
 }
 
 export class Stage {
@@ -208,7 +208,7 @@ class Lamp {
     }
 
     paint(ms, now = performance.now()) {
-        this.view ??= mountLamp(this.canvas, {mode: this.close ? '3d' : 'card'});
+        this.view ??= mountLamp(this.canvas, {scene: 'none', zoom: ZOOM, maxPixelRatio: this.close ? 2 : 1.5});
         this.stale = false;
         advance(this.show, ms);
         let px = this.show.pixels;
@@ -228,7 +228,7 @@ class Lamp {
         this.view.draw(px);
         if (this.light && now - this.glowAt < GLOW_MS) return;
         this.glowAt = now;
-        const to = lightOf(px);
+        const to = lightOf(this.view.glow ?? meanOf(px));
         this.light = this.light && ms ? this.light.map((v, i) => v + (to[i] - v) * 0.25) : to;
         const [r, g, b, lux] = this.light;
         this.glow.style.setProperty('--glow', `${r | 0} ${g | 0} ${b | 0}`);

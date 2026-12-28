@@ -43,8 +43,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
-        if self.command != 'HEAD':
+        try:
             self.wfile.write(body)
+        except ConnectionError:
+            pass  # the tab was closed
 
     def file(self, path):
         if path is None or not path.is_file():
@@ -52,15 +54,17 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(200, path.read_bytes(), TYPES.get(path.suffix, 'application/octet-stream'))
 
     def find(self, name):
+        if '..' in name.split('/'):
+            return None
         if name.startswith('frames/'):
             return ROOT / 'out/store-frames' / Path(name).name
         site, built = SITE / name, ROOT / 'out/store' / name
-        # Real pictures need the wasm; without it the module would only fail.
-        fake = self.fake or not (built.parent / 'preview.wasm').is_file()
-        if name in FAKES and (self.fake or (not built.is_file() if name == 'catalog.json' else fake or not site.is_file())):
+        # preview.js without its wasm would only fail.
+        there = {'catalog.json': built, 'preview.js': built.with_name('preview.wasm'), 'lamp3d.js': site}
+        if name in FAKES and (self.fake or not there[name].is_file()):
             return HERE / FAKES[name]
         for path in (site, built):
-            if path.is_file() and (SITE in path.resolve().parents or ROOT / 'out/store' in path.resolve().parents):
+            if path.is_file():
                 return path
         return None
 
