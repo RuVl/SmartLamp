@@ -44,7 +44,7 @@ namespace
     constexpr core::Geometry kGeometry{MATRIX_WIDTH, MATRIX_HEIGHT, core::MatrixType::Serpentine,
                                        core::Corner::BottomLeft, core::Direction::Right};
 
-    // As app::Lamp: a longer gap - a tab brought back - is not caught up with.
+    // As src/preview: the most an effect is asked to move at once.
     constexpr uint32_t kMaxStepMs = 1000;
 
     // Pixels as the effect drew them, without PostFX.

@@ -98,7 +98,11 @@ namespace
         void meteor()
         {
             const uint8_t s = uint8_t(5 + random8(3));
-            seed(random8(kN), random8(kN), s, s, false);
+            // One at a time: the order of draws within a call is the compiler's
+            // choice, and the store's preview is built by another compiler.
+            const uint8_t y = random8(kN);
+            const uint8_t x = random8(kN);
+            seed(x, y, s, s, false);
             won_ = 0;
         }
 
