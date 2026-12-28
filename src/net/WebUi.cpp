@@ -18,6 +18,7 @@
 #include "WebUi.h"
 
 #include "SettingsWs.h"
+#include "RoutineMenu.h"
 #ifdef LAMP_MODULES
 #include "ModuleRoutes.h"
 #endif
@@ -265,6 +266,7 @@ namespace net::web
                 lamp.setBrightness(uint8_t(db.get(app::keys::kBrightness).toInt()));
 
             buildEffectSelects(b);
+            sleepSelect(b);
 
             // Everything below comes from the effect's Param declarations. The keys
             // are the same ones Lamp reads the parameters back from at boot.

@@ -101,6 +101,7 @@ std::string HttpServer::stateJson() const
     }
     doc["on"] = lamp.isOn();
     doc["brightness"] = lamp.brightness();
+    doc["sleep"] = lamp.sleepLeft();
     doc["limit"] = lamp.currentLimit();
     // The lamp's render() timing (app::Lamp::RenderCost), here in host
     // microseconds: an order of magnitude below the board's. For a device
@@ -194,6 +195,12 @@ void HttpServer::handleRequest(int fd, const std::string& request)
     {
         const int v = atoi(body.c_str());
         lamp.setBrightness(uint8_t(v < 0 ? 0 : (v > 100 ? 100 : v)));
+        noContent(fd);
+    }
+    else if (post && path == "/api/sleep")
+    {
+        const int v = atoi(body.c_str());
+        lamp.sleep(uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v)));
         noContent(fd);
     }
     else if (post && path == "/api/limit")

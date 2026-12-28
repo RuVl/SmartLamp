@@ -102,6 +102,7 @@ namespace net::mqtt
         constexpr uint8_t kDueLight = 1;     // HA light config: one category's effects
         constexpr uint8_t kDueCategory = 2;  // HA select config: the categories
         constexpr uint8_t kDueState = 4;
+        constexpr uint8_t kDueNight = 8;     // HA configs of what the lamp does by itself (publishNight)
         constexpr uint32_t kDueRetryMs = 100;
         constexpr uint8_t kDueMaxTries = 30; // ~3 s; then the message is dropped, loudly
         constexpr uint8_t kNoCategory = 0xFF;
@@ -109,6 +110,7 @@ namespace net::mqtt
         uint8_t g_due = 0;
         uint8_t g_dueTries = 0;
         uint32_t g_dueLastMs = 0;
+        uint8_t g_nightNext = 0; // which of the kDueNight configs is next
         // The category whose effects the published light config lists.
         uint8_t g_lightCategory = kNoCategory;
 
@@ -265,6 +267,36 @@ namespace net::mqtt
             return publish(String(F("homeassistant/select/")) + name + F("/category/config"), serialize(doc), true);
         }
 
+        // One Home Assistant entity each for the sleep timer and what else
+        // Routine.h holds; one message at a time, like everything here.
+        constexpr uint8_t kNightConfigs = 1;
+
+        bool publishNight(uint8_t which)
+        {
+            JsonDocument doc;
+            const String& name = lampName();
+            const __FlashStringHelper* component = nullptr;
+            const __FlashStringHelper* id = nullptr;
+            switch (which)
+            {
+            default:
+                component = F("number");
+                id = F("sleep");
+                doc["name"] = F("Погаснуть через");
+                doc["cmd_t"] = F("~/cmd/sleep");
+                doc["val_tpl"] = F("{{ value_json.sleep }}");
+                doc["unit_of_meas"] = F("min");
+                doc["min"] = 0;
+                doc["max"] = core::Routine::kMaxSleepMinutes;
+                break;
+            }
+            doc["uniq_id"] = name + '-' + id;
+            doc["stat_t"] = F("~/state");
+            addDevice(doc, name);
+            return publish(String(F("homeassistant/")) + component + '/' + name + '/' + id + F("/config"),
+                           serialize(doc), true);
+        }
+
         bool publishStateNow()
         {
             app::Lamp& lamp = app::lamp();
@@ -278,6 +310,7 @@ namespace net::mqtt
                 doc["effect"] = fs(fx->name());
                 doc["category"] = fs(core::categoryName(fx->category()));
             }
+            doc["sleep"] = lamp.sleepLeft();
             JsonObject params = doc["params"].to<JsonObject>();
             // Momentary kinds (a button, a spring joystick) and the text marker
             // have no state to report; the packed kinds go out unsigned.
@@ -321,6 +354,11 @@ namespace net::mqtt
                 sent = publishStateNow();
                 if (sent) g_due &= uint8_t(~kDueState);
             }
+            if (sent && (g_due & kDueNight))
+            {
+                sent = publishNight(g_nightNext);
+                if (sent && ++g_nightNext >= kNightConfigs) g_due &= uint8_t(~kDueNight);
+            }
             if (sent || ++g_dueTries < kDueMaxTries)
             {
                 if (sent) g_dueTries = 0;
@@ -333,7 +371,10 @@ namespace net::mqtt
             // but only it: the ones behind it were never tried, and the
             // category config is queued once per connection. The light config
             // is marked as sent so it is not retried until the category changes.
-            const uint8_t refused = g_due & kDueLight ? kDueLight : g_due & kDueCategory ? kDueCategory : kDueState;
+            const uint8_t refused = g_due & kDueLight      ? kDueLight
+                                    : g_due & kDueCategory ? kDueCategory
+                                    : g_due & kDueState    ? kDueState
+                                                           : kDueNight;
             logWarn(String(F("MQTT: сообщение не помещается в буфер TCP, пропущено (")) + refused + ')');
             if (refused == kDueLight && fx != nullptr) g_lightCategory = uint8_t(fx->category());
             g_due &= uint8_t(~refused);
@@ -353,6 +394,10 @@ namespace net::mqtt
             else if (strcmp(cmd, "brightness") == 0)
             {
                 lamp.setBrightness(uint8_t(constrain(value.toInt(), 0, 100)));
+            }
+            else if (strcmp(cmd, "sleep") == 0)
+            {
+                lamp.sleep(uint8_t(constrain(value.toInt(), 0, core::Routine::kMaxSleepMinutes)));
             }
             else if (strcmp(cmd, "effect") == 0)
             {
@@ -518,7 +563,8 @@ namespace net::mqtt
             client.subscribe((g_cmdPrefix + '#').c_str(), 1);
             publish(topic("avail"), F("online"), true);
             g_lightCategory = kNoCategory;
-            g_due = kDueLight | kDueCategory | kDueState;
+            g_due = kDueLight | kDueCategory | kDueState | kDueNight;
+            g_nightNext = 0;
             g_dueTries = 0;
         }
 

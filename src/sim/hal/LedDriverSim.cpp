@@ -19,9 +19,10 @@ namespace hal
 
             // The lamp renders full-range; brightness lands here, and is applied
             // in snapshot() the way the board's driver applies it.
-            void show(uint8_t brightness, Output output) override
+            void show(uint8_t brightness, Output output, uint8_t fraction) override
             {
                 brightness_ = brightness;
+                fraction_ = fraction;
                 output_ = output;
             }
 
@@ -37,7 +38,7 @@ namespace hal
                     const bool have = pixels_ != nullptr && s < count_;
                     const CRGB c = have ? pixels_[s] : CRGB::Black;
                     const CRGB o = output_ == Output::Light
-                        ? core::toStrip(c, brightness_)
+                        ? core::toStrip(c, brightness_, fraction_)
                         : CRGB(scale8(c.r, brightness_), scale8(c.g, brightness_), scale8(c.b, brightness_));
                     out[i * 3 + 0] = o.r;
                     out[i * 3 + 1] = o.g;
@@ -49,6 +50,7 @@ namespace hal
             static inline CRGB* pixels_ = nullptr;
             static inline uint16_t count_ = 0;
             static inline uint8_t brightness_ = 0;
+            static inline uint8_t fraction_ = 0;
             static inline Output output_ = Output::Light;
         };
     }

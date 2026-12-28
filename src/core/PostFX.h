@@ -41,7 +41,11 @@ namespace core
     // The output is steady: nothing is dithered over time, because at the
     // bottom any switching between bytes shows as flicker. At full brightness
     // a byte comes out one step higher, the step it loses.
-    CRGB toStrip(const CRGB& c, uint8_t brightness);
+    //
+    // `fraction` is 1/256 of a step of brightness on top. At night the whole
+    // scale is a handful of steps, and in a fade over twenty minutes each would
+    // be seen: with the fraction the pixels take them one by one.
+    CRGB toStrip(const CRGB& c, uint8_t brightness, uint8_t fraction = 0);
 
     // toStrip() with a memory, for a driver that runs it on every pixel of a
     // frame. A dim colour costs it up to six trial matches - too much for 256
@@ -54,7 +58,7 @@ namespace core
     {
     public:
         StripCache();
-        CRGB operator()(const CRGB& c, uint8_t brightness);
+        CRGB operator()(const CRGB& c, uint8_t brightness, uint8_t fraction = 0);
 
     private:
         static constexpr uint8_t kSizeBits = 6;

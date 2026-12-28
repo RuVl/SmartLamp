@@ -21,6 +21,7 @@
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/Registry.h"
+#include "core/Routine.h"
 #include "hal/Button.h"
 
 namespace app
@@ -85,6 +86,13 @@ namespace app
         void nextEffect();
 
         void prevEffect();
+
+        // Fades out over the last part of `minutes` and switches off, 0 calls
+        // it off. The saved brightness stays as it is (core/Routine.h).
+        void sleep(uint8_t minutes) { routine_.sleep(minutes); }
+
+        // Minutes until then, 0 when no timer runs.
+        [[nodiscard]] uint8_t sleepLeft() const { return routine_.sleepLeft(); }
 
         // What the owner chose last. The matrix catches up after the fade.
         [[nodiscard]] const core::EffectInfo* selectedEffect() const
@@ -193,7 +201,11 @@ namespace app
 
         void handle(hal::Gesture g, uint32_t nowMs);
 
-        void applyTransition(uint16_t dtMs, uint8_t& brightnessOut);
+        // The fade's share of the light in this frame, 255 when there is none.
+        uint8_t stepTransition(uint16_t dtMs);
+
+        // The sleep timer: its end, and what the database knows of it.
+        void stepRoutine(uint32_t nowMs, uint16_t dtMs);
 
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
 
@@ -257,6 +269,9 @@ namespace app
         // never sees half an edit. Static, not a String: 65 bytes, no heap.
         char text_[core::kTextMax + 1] = {};
         std::atomic<bool> textDirty_{false};
+
+        core::Routine routine_;
+        uint8_t sleepShown_ = 0; // sleepLeft() as last published
 
         bool overriding_ = false;
         uint32_t overrideAtMs_ = 0;
