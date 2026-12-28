@@ -1,6 +1,7 @@
 #include "Lamp.h"
 
 #include <algorithm>
+#include <new>
 
 #include "Defaults.h"
 #include "Keys.h"
@@ -138,6 +139,25 @@ namespace app
         const uint16_t dtMs = uint16_t(elapsed > kMaxStepMs ? kMaxStepMs : elapsed);
         core::Frame frame = frameOf();
 
+        if (renderGuide(frame, dtMs))
+        {
+            const uint8_t percent = std::min(kGuideMax, std::max(kGuideMin, brightnessPercent_));
+            hal::ledDriver().show(core::limitBrightness(pixels_, kPixelCount, core::gammaCorrect(percent), currentLimitMa_),
+                                  hal::Output::Light);
+            countFrame(nowMs);
+            return;
+        }
+
+        if (checking_.load(std::memory_order_relaxed))
+        {
+            checkMs_ = uint16_t(checkMs_ + dtMs);
+            if (checkMs_ >= kMatrixTestMs) checking_.store(false, std::memory_order_relaxed);
+        }
+        else
+        {
+            checkMs_ = 0;
+        }
+
         syncRequests();
         hal::wallClock().now(core::envWritable().clock);
 
@@ -157,7 +177,13 @@ namespace app
         uint8_t brightness = litOn_ ? brightnessScaled_.load(std::memory_order_relaxed) : 0;
         applyTransition(dtMs, brightness);
 
-        if (status() != Status::Ok)
+        if (status() != shownStatus_)
+        {
+            shownStatus_ = status();
+            statusSinceMs_ = nowMs;
+        }
+        const bool quiet = brightness == 0 && shownStatus_ != Status::Updating && nowMs - statusSinceMs_ >= kStatusDarkMs;
+        if (shownStatus_ != Status::Ok && !quiet)
         {
             // A dark lamp still has to show that it is waiting for WiFi. A lit
             // one keeps its own brightness - the floor used to lift the whole
@@ -178,6 +204,38 @@ namespace app
         brightness = core::limitBrightness(pixels_, kPixelCount, brightness, currentLimitMa_);
         hal::ledDriver().show(brightness, hal::Output::Light);
         countFrame(nowMs);
+    }
+
+    void Lamp::guide(Scene scene, const char* a, const char* b)
+    {
+        if (guide_ == nullptr) guide_.reset(new (std::nothrow) Guide());
+        if (guide_ == nullptr) return; // the page on the phone says the same
+        guideOver_ = false;
+        guide_->show(scene, a, b);
+    }
+
+    bool Lamp::renderGuide(core::Frame& f, uint16_t dtMs)
+    {
+        if (guide_ == nullptr) return false;
+        if (!guideOver_ && guide_->render(f, dtMs)) return true;
+
+        guide_.reset();
+        f.clear();
+        // Whatever was asked for meanwhile is taken up here, in the dark: a
+        // change left pending by the fade the guide cut short would otherwise
+        // wait for the end of a fade-out that never comes.
+        if (pending_ != nullptr) activate(pending_);
+        pending_ = nullptr;
+        litOn_ = isOn();
+        startTransition(litOn_ ? Transition::FadingIn : Transition::None);
+        return false;
+    }
+
+    bool Lamp::consumeHelp()
+    {
+        const bool was = help_;
+        help_ = false;
+        return was;
     }
 
     void Lamp::countFrame(uint32_t nowMs)
@@ -280,7 +338,9 @@ namespace app
 
     void Lamp::syncRequests()
     {
-        const bool wantOn = wantOn_.load(std::memory_order_relaxed);
+        const core::EffectInfo* check =
+            checking_.load(std::memory_order_relaxed) ? core::Registry::service(core::fnv1a("Тест")) : nullptr;
+        const bool wantOn = check != nullptr || wantOn_.load(std::memory_order_relaxed);
         if (wantOn != litOn_)
         {
             litOn_ = wantOn;
@@ -304,7 +364,8 @@ namespace app
             }
         }
 
-        const core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
+        const core::EffectInfo* wantEffect =
+            check != nullptr ? check : wantEffect_.load(std::memory_order_relaxed);
         if (wantEffect == nullptr) return;
         if (wantEffect == info_)
         {
@@ -423,6 +484,7 @@ namespace app
         lastInCategory_[uint8_t(info->category())].store(info, std::memory_order_relaxed);
         markChanged();
         wantEffect_.store(info, std::memory_order_relaxed);
+        checking_.store(false, std::memory_order_relaxed);
     }
 
     bool Lamp::selectEffect(const char* name)
@@ -453,6 +515,7 @@ namespace app
 
     void Lamp::setPower(bool on)
     {
+        checking_.store(false, std::memory_order_relaxed);
         if (isOn() == on) return;
         wantOn_.store(on, std::memory_order_relaxed);
         hal::storage().setInt(app::keys::kPower, on ? 1 : 0);
@@ -487,13 +550,28 @@ namespace app
 
     void Lamp::handle(hal::Gesture g, uint32_t nowMs)
     {
+        if (g == hal::Gesture::Help)
+        {
+            help_ = true;
+            return;
+        }
+        // The first touch only clears the pictures away: they are in front of
+        // the lamp, and nothing behind them should change unseen.
+        if (guide_ != nullptr)
+        {
+            if (g == hal::Gesture::Click) endGuide();
+            return;
+        }
         switch (g)
         {
         // The most frequent action gets the simplest gesture; the previous
         // effect is a panel/MQTT affair.
         case hal::Gesture::Click: togglePower();
             break;
-        case hal::Gesture::DoubleClick: nextEffect();
+        case hal::Gesture::DoubleClick:
+            // On a dark lamp the change would go unseen; it lights up instead.
+            if (isOn()) nextEffect();
+            else setPower(true);
             break;
         case hal::Gesture::TripleClick: break; // ping - lands with the pairing phase (docs/mqtt.md)
         case hal::Gesture::HoldStart:
@@ -501,6 +579,13 @@ namespace app
             // dimming never means going all the way up first.
             holdDirection_ = int8_t(-holdDirection_);
             lastHoldStepMs_ = nowMs;
+            if (!isOn())
+            {
+                // A night light, growing for as long as the finger stays.
+                holdDirection_ = 1;
+                setBrightness(kNightPercent);
+                setPower(true);
+            }
             break;
         case hal::Gesture::HoldTick:
             {

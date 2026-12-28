@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 
 #include "app/Lamp.h"
@@ -29,8 +30,8 @@ namespace
     }
 }
 
-// The port is the only argument: a second simulator, from another checkout,
-// can run beside the first.
+// A port, so a second simulator, from another checkout, can run beside the
+// first; then "new" for a lamp out of the box, showing its network and password.
 int main(int argc, char** argv)
 {
     signal(SIGINT, sigint);
@@ -45,7 +46,7 @@ int main(int argc, char** argv)
     const long port = argc > 1 ? strtol(argv[1], nullptr, 10) : kDefaultPort;
     if (port <= 0 || port > 65535)
     {
-        fprintf(stderr, "usage: %s [port]\n", argv[0]);
+        fprintf(stderr, "usage: %s [port [new]]\n", argv[0]);
         return 2;
     }
     HttpServer http;
@@ -54,6 +55,8 @@ int main(int argc, char** argv)
         fprintf(stderr, "sim: cannot listen on %ld\n", port);
         return 1;
     }
+    if (argc > 2 && strcmp(argv[2], "new") == 0)
+        app::lamp().guide(app::Scene::Setup, "lamp-a4f2", "k7mtax3w");
     http.setFrameGrabber([](uint8_t* out) { hal::simSnapshot(out, app::lamp().indexMap()); });
 
     while (is_running)

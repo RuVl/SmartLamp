@@ -212,6 +212,29 @@ void HttpServer::handleRequest(int fd, const std::string& request)
             lamp.setParam(body.substr(0, eq).c_str(), body.c_str() + eq + 1);
         noContent(fd);
     }
+    else if (post && path == "/api/check")
+    {
+        lamp.checkMatrix();
+        noContent(fd);
+    }
+    else if (post && path == "/api/guide")
+    {
+        // The pictures of the first start: "setup lamp-a4f2 k7mtax3w",
+        // "connected lamp-a4f2.local 192.168.1.50", "connecting", "password",
+        // "notfound", "noanswer", "off".
+        static const char* const scenes[] = {"setup", "connecting", "connected", "password", "notfound", "noanswer"};
+        const size_t s1 = body.find(' ');
+        const size_t s2 = s1 == std::string::npos ? s1 : body.find(' ', s1 + 1);
+        const std::string scene = body.substr(0, s1);
+        const std::string a = s1 == std::string::npos ? "" : body.substr(s1 + 1, s2 == std::string::npos ? s2 : s2 - s1 - 1);
+        const std::string b = s2 == std::string::npos ? "" : body.substr(s2 + 1);
+        if (scene == "off") lamp.endGuide();
+        for (uint8_t i = 0; i < 6; ++i)
+            if (scene == scenes[i])
+                lamp.guide(app::Scene(i), s1 == std::string::npos ? nullptr : a.c_str(),
+                           s2 == std::string::npos ? nullptr : b.c_str());
+        noContent(fd);
+    }
     else if (post && path == "/api/text")
     {
         // The raw UTF-8 body; the lamp cuts it to the slot on a character boundary.

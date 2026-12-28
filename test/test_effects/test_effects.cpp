@@ -84,13 +84,13 @@ namespace {
     void test_every_effect_stays_in_bounds() {
         uint16_t n = 0;
         for (const EffectInfo* e = Registry::head(); e != nullptr; e = e->next(), ++n) runEffect(e);
+        runEffect(Registry::service(fnv1a("Тест")));
         TEST_ASSERT_GREATER_THAN_UINT16(1, n);
     }
 
     void test_registry_has_expected_effects() {
         TEST_ASSERT_NOT_NULL(Registry::find("Огонь"));
         TEST_ASSERT_NOT_NULL(Registry::find("Шум 3D"));
-        TEST_ASSERT_NOT_NULL(Registry::find("Тест"));
         TEST_ASSERT_NULL(Registry::find("Нет такого"));
     }
 
@@ -143,7 +143,6 @@ namespace {
 
         Category none{};
         TEST_ASSERT_FALSE(Registry::categoryByName("Нет такой", none));
-        TEST_ASSERT_EQUAL(int(Category::System), int(Registry::find("Тест")->category()));
         TEST_ASSERT_EQUAL(int(Category::Flame), int(Registry::find("Огонь")->category()));
     }
 
@@ -154,6 +153,29 @@ namespace {
         TEST_ASSERT_EQUAL_PTR(tail, Registry::prev(head));
         TEST_ASSERT_EQUAL_PTR(head->next(), Registry::next(head));
         TEST_ASSERT_EQUAL_PTR(head, Registry::prev(head->next()));
+    }
+
+    // The matrix check belongs to the lamp, not to the catalogue: whatever
+    // the panel, MQTT or the pad ask the registry for, it must not come up.
+    void test_the_matrix_check_is_not_offered() {
+        const uint32_t id = fnv1a("Тест");
+        const EffectInfo* test = Registry::service(id);
+        TEST_ASSERT_NOT_NULL(test);
+        TEST_ASSERT_EQUAL(int(Category::System), int(test->category()));
+
+        TEST_ASSERT_NULL(Registry::find("Тест"));
+        TEST_ASSERT_NULL(Registry::byId(id));
+        TEST_ASSERT_EQUAL_UINT16(0, Registry::count(Category::System));
+        TEST_ASSERT_NULL(Registry::first(Category::System));
+        for (const EffectInfo* e = Registry::head(); e != nullptr; e = e->next()) TEST_ASSERT_TRUE(e != test);
+        const EffectInfo* e = Registry::head();
+        for (uint16_t i = 0; i < Registry::count(); ++i) {
+            TEST_ASSERT_TRUE(e != test);
+            e = Registry::next(e);
+        }
+        TEST_ASSERT_EQUAL_PTR(Registry::head(), e); // once round, past the end
+        // And an ordinary effect is not a service one.
+        TEST_ASSERT_NULL(Registry::service(Registry::head()->id()));
     }
 
     void test_fallback_is_not_a_diagnostic() {
@@ -169,6 +191,7 @@ int main() {
     RUN_TEST(test_catalogue_is_sorted_by_category_then_name);
     RUN_TEST(test_category_navigation);
     RUN_TEST(test_next_and_prev_wrap);
+    RUN_TEST(test_the_matrix_check_is_not_offered);
     RUN_TEST(test_fallback_is_not_a_diagnostic);
     RUN_TEST(test_every_effect_stays_in_bounds);
     return UNITY_END();

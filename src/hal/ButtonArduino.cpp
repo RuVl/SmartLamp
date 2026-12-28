@@ -48,6 +48,8 @@ namespace hal
                     return Gesture::HoldEnd;
                 }
 
+                // More than five is still somebody tapping for help.
+                if (btn_.hasClicks() && btn_.getClicks() >= 5) return Gesture::Help;
                 if (btn_.hasClicks(3)) return Gesture::TripleClick;
                 if (btn_.hasClicks(2)) return Gesture::DoubleClick;
                 if (btn_.hasClicks(1)) return Gesture::Click;

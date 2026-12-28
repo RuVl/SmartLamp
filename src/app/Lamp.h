@@ -16,7 +16,9 @@
 #include <stdint.h>
 
 #include <atomic>
+#include <memory>
 
+#include "Guide.h"
 #include "core/Env.h"
 #include "core/Frame.h"
 #include "core/Matrix.h"
@@ -93,8 +95,28 @@ namespace app
         }
 
         // What is on the matrix; its Params are what forEachParam() walks.
-        // nullptr only before begin().
-        [[nodiscard]] const core::EffectInfo* effect() const { return info_; }
+        // nullptr only before begin(). During the matrix check this is the
+        // effect the lamp returns to: nobody outside needs to know.
+        [[nodiscard]] const core::EffectInfo* effect() const
+        {
+            return info_ != nullptr && info_->category() == core::Category::System ? selectedEffect() : info_;
+        }
+
+        // Runs the test frames (effects/Test.cpp) once through and returns to
+        // the effect, on a lamp that is switched off too. Choosing an effect
+        // or touching the switch ends it early. Safe from the sys context.
+        void checkMatrix() { checking_.store(true, std::memory_order_relaxed); }
+
+        // --- pictures of the first start (Guide.h), instead of the effect ---
+        // From loop() only. They run at a brightness of their own and on a
+        // lamp that is switched off; a touch takes them away.
+        void guide(Scene scene, const char* a = nullptr, const char* b = nullptr);
+        void endGuide() { guideOver_ = true; }
+        [[nodiscard]] bool guiding() const { return guide_ != nullptr; }
+
+        // True once after the pad was tapped five times: the owner asks for
+        // the lamp's own network and password (net/Setup.cpp).
+        bool consumeHelp();
 
         // The active effect's parameters; f may call setParam(). Nothing
         // outside this class holds a Param pointer.
@@ -197,6 +219,9 @@ namespace app
 
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
 
+        // Draws the guide; false when there is none and the effect is due.
+        bool renderGuide(core::Frame& f, uint16_t dtMs);
+
         void markChanged() { changed_ = true; }
 
         void noteRenderCost(uint32_t us);
@@ -213,6 +238,17 @@ namespace app
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;
+        // On a dark lamp it goes out this long after the state last changed:
+        // the router being down must not blink in a bedroom all night.
+        static constexpr uint32_t kStatusDarkMs = 10 * 60 * 1000;
+        // One round of effects/Test.cpp.
+        static constexpr uint16_t kMatrixTestMs = 24000;
+        // The pictures of the first start have to be read, and not to blind:
+        // the lamp's own brightness within these percents.
+        static constexpr uint8_t kGuideMin = 15;
+        static constexpr uint8_t kGuideMax = 40;
+        // What holding the pad on a dark lamp switches on.
+        static constexpr uint8_t kNightPercent = 5;
         // Holding the pad sweeps 0→100 in about three seconds.
         static constexpr uint16_t kHoldStepMs = 30;
         // An override that stops arriving gives the lamp back on its own: a
@@ -233,9 +269,11 @@ namespace app
         std::atomic<const core::EffectInfo*> lastInCategory_[core::kCategoryCount] = {};
         std::atomic<uint8_t> brightnessScaled_{0}; // both set by begin(), together
         std::atomic<Status> status_{Status::Ok};
+        std::atomic<bool> checking_{false};
         uint8_t brightnessPercent_ = 0;
         uint16_t currentLimitMa_ = LED_CURRENT_LIMIT_MA;
         bool changed_ = false;
+        bool help_ = false;
         int8_t holdDirection_ = 1;
         uint32_t lastHoldStepMs_ = 0;
 
@@ -257,6 +295,12 @@ namespace app
         // never sees half an edit. Static, not a String: 65 bytes, no heap.
         char text_[core::kTextMax + 1] = {};
         std::atomic<bool> textDirty_{false};
+
+        std::unique_ptr<Guide> guide_;
+        bool guideOver_ = false;
+        Status shownStatus_ = Status::Ok;
+        uint16_t checkMs_ = 0;
+        uint32_t statusSinceMs_ = 0;
 
         bool overriding_ = false;
         uint32_t overrideAtMs_ = 0;
