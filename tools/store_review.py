@@ -540,7 +540,7 @@ def check_run(path, f, out):
         cost, at = max((preview.bench(args, effect["name"], v)["best_ns"] * factor / 1e6, label)
                        for label, v in preview.perf_configs(effect))
         flags = preview.cost_flags(str(path))[0]
-        f.facts.append(f"кадр примерно {cost:.1f} мс из {COST_MS} ({at}); оценка с точностью до двух раз"
+        f.facts.append(f"кадр примерно {cost:.1f} мс из {COST_MS} ({at.replace('defaults', 'по умолчанию')}); оценка с точностью до двух раз"
                        + (f", в циклах {flags}" if flags else ""))
         if cost > COST_MS_MAX:
             f.error(f"кадр слишком дорогой: около {cost:.1f} мс")
