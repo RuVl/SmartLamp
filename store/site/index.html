@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Only this page's own files: a storefront opened next to somebody's lamp asks nobody else. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1c1314">
+<title>Магазин эффектов для лампы</title>
+<meta name="description" content="Огонь, дождь на стекле, северное сияние: эффекты для лампы, которые можно посмотреть вживую и поставить на свою.">
+<meta property="og:title" content="Магазин эффектов для лампы">
+<meta property="og:description" content="Посмотрите эффекты вживую и поставьте понравившиеся на свою лампу.">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ru_RU">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/tenor-sans-cyrillic-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/golos-text-cyrillic-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true">
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3.1-3.1a4 4 0 0 0-5.7-5.7L12 6.3M14 10a4 4 0 0 0-5.7 0l-3.1 3.1a4 4 0 0 0 5.7 5.7l1.1-1.1"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4zM12 10v4.5M12 17.2v.1"/></symbol>
+</svg>
+
+<a class="skip" href="#shelves">К эффектам</a>
+
+<header class="top">
+    <p class="brand">Магазин эффектов</p>
+    <button type="button" class="round" id="pause" aria-pressed="false" title="Остановить лампы"><span class="sr">Остановить лампы</span></button>
+</header>
+
+<main>
+    <section class="hero" id="hero" aria-labelledby="hero-title">
+        <div class="hero-lamp"><canvas id="hero-canvas" role="img" aria-label="Лампа"></canvas></div>
+        <div class="hero-text">
+            <h1 id="hero-title">Чем светить сегодня вечером?</h1>
+            <p class="now" id="hero-now"></p>
+            <div class="hero-do" id="hero-do" hidden>
+                <button type="button" class="btn" id="hero-open">Рассмотреть</button>
+                <button type="button" class="btn soft" id="hero-next">Другой эффект</button>
+            </div>
+        </div>
+    </section>
+
+    <section class="mine" id="mine" aria-labelledby="mine-title" hidden></section>
+
+    <div class="find" id="find" hidden>
+        <label class="search"><span class="sr">Найти эффект</span>
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <input type="search" id="search" placeholder="Найти: огонь, снег, часы" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="chips" id="chips" role="group" aria-label="Какие эффекты показать"></div>
+    </div>
+
+    <div id="shelves" class="shelves" tabindex="-1"><p class="wait" id="wait">Расставляю лампы…</p></div>
+    <div id="blank" class="blank" hidden></div>
+
+    <section class="howto" id="howto" aria-labelledby="howto-title" hidden>
+        <h2 id="howto-title">Как поставить эффект на свою лампу</h2>
+        <ol>
+            <li>Откройте панель лампы: тот же адрес, где вы меняете яркость.</li>
+            <li>Нажмите там «Магазин». Откроется эта же страница, уже знакомая с вашей лампой.</li>
+            <li>Выберите эффекты и нажмите «Установить». Лампа перезапустится и покажет их в списке.</li>
+        </ol>
+    </section>
+</main>
+
+<footer class="foot">
+    <p>Картинку считает тот же код, что и в лампе. На настоящем плафоне цвета мягче, а свет ложится на комнату.</p>
+</footer>
+
+<dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
+
+<div id="dock" class="dock" hidden></div>
+<div id="live" class="sr" role="status" aria-live="polite"></div>
+
+<noscript><p class="blank">Чтобы лампы на этой странице зажглись, включите в браузере JavaScript.</p></noscript>
+</body>
+</html>
