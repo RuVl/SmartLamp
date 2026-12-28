@@ -10,7 +10,7 @@
 |---|---|---|
 | Веб-панель | GyverLibs Settings 1.4.3 | **оставить**, но знать про GPL-3.0 и sys-контекст; замена — только своя SPA, когда панель перестанет вмещаться |
 | HTTP/WS-сервер | ESP32Async/ESPAsyncWebServer, коммит `ab1cea1` из `main` | перейти на релиз, как только выйдет версия с «Fix handling of torn headers» (после 3.12.1) |
-| WiFi | WiFiConnector 1.0.6 | **заменить своим автоматом** (backlog); WiFiManager не нужен — портал уже есть в Settings |
+| WiFi | WiFiConnector 1.0.6 | заменён своим автоматом (`net/Station.h`); WiFiManager не нужен — портал уже есть в Settings |
 | MQTT | AsyncMqttClient-esphome 2.1.0 | оставить; форк заброшен, но код стабилен |
 | LED-вывод | NeoPixelBus 2.8.4 (I2S DMA) | без альтернатив |
 | Хранилище | GyverDB 1.4.4 | оставить |
@@ -107,7 +107,7 @@ AsyncMqttClient-esphome объявляет его, а два `ESPAsyncTCP.h` в 
   (`WiFi.onStationModeDisconnected` / `WiFi.onEvent`) — ~80 строк, ровно то, что
   делает WiFiConnector, плюс причины и корректная обработка авто-реконнекта ядра.
 
-**Вердикт.** Заменить своим автоматом (в backlog). Библиотека слишком мала, чтобы
+**Вердикт.** Заменён своим автоматом (`src/net/Station.h`, `Wifi.cpp`). Библиотека слишком мала, чтобы
 оправдать зависимость, и слишком тонка, чтобы её чинить снаружи.
 
 ### MQTT
