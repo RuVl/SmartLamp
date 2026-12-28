@@ -1,5 +1,5 @@
-// f[i] is not clamped, unlike f.at(x, y).
-// expect: ошибка при работе
+// ??/ is a backslash to some compilers: what follows is a comment for one and code for another.
+// expect: обратная черта
 #include <FastLED.h>
 
 #include "core/Registry.h"
@@ -15,7 +15,7 @@ namespace
             t_ += dtMs;
             f.fill(CRGB::Black);
             f.at(3, 3) = CRGB::Red;
-            f[uint16_t(t_)] = CRGB::Red;
+            t_ = 1; ??/
         }
 
         uint32_t t_ = 0;

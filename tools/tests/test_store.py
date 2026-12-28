@@ -75,7 +75,7 @@ class Case(unittest.TestCase):
         for n, v in self.saved.items():
             setattr(store, n, v)
 
-    def build(self, name="out", previous=None, sign="key", salts=None, firmware=b"\xe9firmware", domain="", lost=None):
+    def build(self, name="out", previous=None, sign="key", salts=None, firmware=b"\xe9firmware", domain="", lost=None, record=None):
         """compile and describe as they would leave their files, then the real assemble."""
         parts = self.dir / "parts"
         shutil.rmtree(parts, ignore_errors=True)
@@ -86,6 +86,9 @@ class Case(unittest.TestCase):
                 (parts / "c" / e.file).write_bytes(fake_module(e, (salts or {}).get(e.stem, 0)))
         if firmware:
             (parts / "c/firmware.bin").write_bytes(firmware)
+            v = self.release["version"]
+            (parts / "c/firmware.json").write_text(json.dumps(
+                {"version": v, "built_version": v, "sha256": store.sha(firmware), "release": True, **(record or {})}))
         known = {e.name: {"category": e.category, "params": []} for e in self.effects}
         (parts / "d/effects.json").write_text(json.dumps(known))
         (parts / "d/preview.wasm").write_bytes(b"\0asm")
@@ -218,6 +221,19 @@ class Catalogue(Case):
 
     def test_effect_without_a_module_stops_everything(self):
         self.refuses("нет собранного модуля", self.build, lost="Candle")
+
+    def test_only_the_release_build_has_the_release_define(self):
+        self.refuses("без LAMP_RELEASE", self.build, record={"release": False})
+        self.refuses("от другого файла", self.build, record={"sha256": "0" * 64})
+        self.refuses("собрана с версией 2.0.0", self.build, record={"built_version": "2.0.0"})
+        out = self.build()
+        (out / "firmware/2.1.0.json").unlink()
+        self.assertIn("прошивка: нет записи о сборке", store.check(out))
+        self.assertNotIn(store.RELEASE_DEFINE, (store.ROOT / "platformio.ini").read_text())
+        ini = store.configparser.ConfigParser(interpolation=None)
+        ini.read(store.derived_ini(self.dir / "r.ini", store.as_release))
+        having = [s for s in ini.sections() if store.RELEASE_DEFINE in ini[s].get("build_flags", "")]
+        self.assertEqual(having, ["env:d1_mini"])
 
     def test_secret_in_a_file(self):
         store.secrets = lambda: {"ap_pass": "correct horse"}

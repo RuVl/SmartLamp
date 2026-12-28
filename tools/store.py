@@ -58,6 +58,7 @@ COMMUNITY = ROOT / "store/community"
 SITE = ROOT / "store/site"
 RELEASE = ROOT / "store/release.json"
 OUT = ROOT / "out/store"
+RELEASE_DEFINE = "LAMP_RELEASE"
 PARTS = ROOT / "out/store-parts"
 WORK = ROOT / ".pio/store"  # generated configs and builds that must not mix with the usual ones
 
@@ -239,10 +240,16 @@ def version_key(text):
 
 
 # ------------------------------------------------------------------- building
+def pio_environment(build_dir):
+    """Flags of the shell must not slip into a release unseen."""
+    kept = {k: v for k, v in os.environ.items() if not re.fullmatch(r"PLATFORMIO_\w*FLAGS", k)}
+    return {**kept, "PLATFORMIO_BUILD_DIR": str(build_dir)}
+
+
 def pio(ini, env, build_dir, *targets):
     """Runs an environment of a derived config, in a build directory of its own."""
     r = subprocess.run(["pio", "run", "-s", "-d", str(ROOT), "-c", str(ini), "-e", env, *targets], cwd=ROOT,
-                       env={**os.environ, "PLATFORMIO_BUILD_DIR": str(build_dir)}, capture_output=True, text=True)
+                       env=pio_environment(build_dir), capture_output=True, text=True)
     if r.returncode:
         raise StoreError(f"pio run -e {env} не собрался:\n{(r.stdout + r.stderr).strip()[-6000:]}")
     return build_dir / env
@@ -259,6 +266,48 @@ def derived_ini(path, change=None):
     with open(path, "w", encoding="utf-8") as f:
         ini.write(f)
     return path
+
+
+def as_release(ini):
+    """The define that tells a lamp its firmware came from the store. Without it
+    the lamp takes the firmware for somebody's own build and never replaces it
+    by itself, so no other build may have it (docs/self-update.md)."""
+    if RELEASE_DEFINE in (ROOT / "platformio.ini").read_text(encoding="utf-8"):
+        raise StoreError(f"{RELEASE_DEFINE} стоит в platformio.ini: он только для прошивки магазина, её собирает store.py")
+    ini[f"env:{FIRMWARE_ENV}"]["build_flags"] += f"\n-D{RELEASE_DEFINE}"
+
+
+def build_record(ini, image):
+    """What the image was built with, as PlatformIO resolved it: nothing in the
+    image itself tells a release from a build of one's own."""
+    r = subprocess.run(["pio", "project", "metadata", "-d", str(ROOT), "-c", str(ini), "-e", FIRMWARE_ENV, "--json-output"],
+                       cwd=ROOT, env=pio_environment(WORK / "release"), capture_output=True, text=True)
+    try:
+        defines = json.loads(r.stdout[r.stdout.index("{"):])[FIRMWARE_ENV]["defines"]
+    except (ValueError, KeyError):
+        raise StoreError(f"PlatformIO не сказал, с чем собрана прошивка:\n{(r.stdout + r.stderr).strip()[-2000:]}") from None
+    # The version and the marks only: the defines hold passwords too.
+    return {"version": read_release()["version"], "sha256": sha(image.read_bytes()),
+            "release": RELEASE_DEFINE in defines, "built_version": next(
+                (d.split("=", 1)[1].strip('\\"') for d in defines if d.startswith("LAMP_VERSION=")), None)}
+
+
+def record_name(version):
+    """Beside the published image, so that `check` can ask it later."""
+    return f"firmware/{version}.json"
+
+
+def record_problems(record, version, digest):
+    if not isinstance(record, dict):
+        return ["прошивка: нет записи о сборке"]
+    p = []
+    if record.get("sha256") != digest:
+        p.append("прошивка: запись о сборке от другого файла")
+    if record.get("release") is not True:
+        p.append(f"прошивка собрана без {RELEASE_DEFINE}: лампа не станет обновляться сама")
+    if {record.get("version"), record.get("built_version")} != {version}:
+        p.append(f"прошивка: собрана с версией {record.get('built_version')}, а в каталоге {version}")
+    return p
 
 
 def secrets():
@@ -299,9 +348,10 @@ def cmd_compile(args):
     for e in effects:
         (out / f"modules/{e.stem}.slm").rename(out / e.file)
     if not args.no_firmware:
-        ini = derived_ini(WORK / "release.ini")
+        ini = derived_ini(WORK / "release.ini", as_release)
         built = pio(ini, FIRMWARE_ENV, WORK / "release")
         shutil.copy(built / "firmware.bin", out / "firmware.bin")
+        (out / "firmware.json").write_text(json.dumps(build_record(ini, out / "firmware.bin")), encoding="utf-8")
         say(f"прошивка {read_release()['version']}: {(out / 'firmware.bin').stat().st_size} Б, без secrets.ini")
     refuse_secrets(p for p in out.rglob("*") if p.is_file())
 
@@ -492,6 +542,10 @@ def cmd_assemble(args):
     firmware, released = None, now
     if (args.compiled / "firmware.bin").exists():
         data, signature = (args.compiled / "firmware.bin").read_bytes(), None
+        try:
+            record = json.loads((args.compiled / "firmware.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = None
         before = previous and previous.catalog.get("firmware")
         if before and before["version"] == release["version"]:
             # Publishing effects does not release firmware: lamps have already
@@ -500,6 +554,7 @@ def cmd_assemble(args):
             signature = base64.b64decode(before["sig"])
             if data is None or sha(data) != before["sha256"] or not signed(data, signature, public_keys()):
                 raise StoreError(f"опубликованная прошивка {before['version']} повреждена: подними version в platformio.ini, [lamp]")
+            record = json.loads(previous.read(record_name(before["version"])) or "null")
             released = previous.field("released") or now
         elif before and version_key(before["version"]) > version_key(release["version"]):
             raise StoreError(f"версия прошивки {release['version']} старше опубликованной {before['version']}")
@@ -508,6 +563,7 @@ def cmd_assemble(args):
                     "sha256": sha(data), "sig": base64.b64encode(signature).decode(), "notes": release["note"]}
         (out / "firmware").mkdir()
         (out / firmware["file"]).write_bytes(data)
+        (out / record_name(release["version"])).write_text(json.dumps(record), encoding="utf-8")
         issued = max(now, previous.field("issued") + 1 if previous else 0)
         text = update_text(firmware, release["withdrawn"], entries, released, issued)
         (out / UPDATE).write_bytes(text + module.sign(text, args.sign))
@@ -623,6 +679,12 @@ def check(out, previous=None, *, unsigned=False, preview=True):
                 p.append("прошивка: подпись не от ключей из src/modules/Keys.h")
             if data[:1] != b"\xe9":
                 p.append("прошивка: это не образ ESP8266")
+            used.add(record_name(fw["version"]))
+            try:
+                record = json.loads((out / record_name(fw["version"])).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                record = None
+            p += record_problems(record, fw["version"], sha(data))
         if fw["version"] in catalog["withdrawn"]:
             p.append(f"прошивка {fw['version']} отозвана")
         used.add(UPDATE)

@@ -27,7 +27,7 @@ HOSTILE = sorted((ROOT / "tools/tests/hostile").glob("*.cpp"))
 FULL = "--full" in sys.argv
 # Caught by the lamp's build or by running, not by reading.
 LATE = {"RegisterMacro", "BigStack", "Globals", "BigArena", "NotExported",
-        "OutOfBounds", "FrameIndex", "DivideByParam", "Hang", "Strobe", "Seam", "Dark"}
+        "OutOfBounds", "PixelIndex", "DivideByParam", "Hang", "Strobe", "Seam", "Dark"}
 # Built-in effects written before the rules for strangers, with writable pointers
 # or macros of their own. Not a list to grow: a new effect should fit the rules.
 OLDER = {"Aquarium", "Clock", "Fireworks", "Life", "NeonSign", "NixieClock", "RunningText", "SandDigits", "Seasons",

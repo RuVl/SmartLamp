@@ -168,7 +168,7 @@ def check_text(path, f):
     for n, line in enumerate(code.split("\n"), 1):
         if re.search(r"[^\x00-\x7f]", line):
             f.error("в коде (не в строке и не в комментарии) не латинская буква", n)
-        if "\\" in line:
+        if "\\" in line or "??" in line:  # ??/ is a backslash to some compilers
             f.error("обратная черта в коде", n)
         if re.match(r"\s*(#|%:)", line):
             m = re.fullmatch(r'#include +(<[^>"]+>|"[^"<>]+")\s*(//.*)?', lines[n - 1])
@@ -200,6 +200,15 @@ def check_text(path, f):
 
 
 # ------------------------------------------------------------------- the tree
+# What clang warns about only when it is sure.
+CERTAIN = {
+    "array-bounds": "индекс за границей массива",
+    "return-stack-address": "функция возвращает ссылку на свою локальную переменную",
+    "dangling": "ссылка на то, чего уже нет",
+    "infinite-recursion": "рекурсия без конца",
+}
+
+
 def allowed_names():
     return {line.split("#")[0].strip() for line in API.read_text(encoding="utf-8").splitlines()} - {""}
 
@@ -264,8 +273,10 @@ def check_tree(path, f, allowed=None):
     if serious:
         return
     for d in tu.diagnostics:
-        if d.location.file and d.location.file.name == me and "array-bounds" in (d.option or ""):
-            f.error("индекс за границей массива", d.location.line)
+        if d.location.file and d.location.file.name == me:
+            for option, text in CERTAIN.items():
+                if option in (d.option or ""):
+                    f.error(text, d.location.line)
     source = path.read_text(encoding="utf-8").split("\n")
     macro_line = next(n for n, line in enumerate(source, 1) if line.startswith("REGISTER_EFFECT"))
     ours = [c for c in tu.cursor.get_children() if c.location.file and c.location.file.name == me]
