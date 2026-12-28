@@ -34,7 +34,7 @@ namespace net::mqtt
         String g_clientId;
         String g_willTopic;
         String g_cmdPrefix;
-        uint16_t g_port = 1883;
+        uint16_t g_port = kMqttDefaultPort;
 
         uint32_t g_lastAttempt = 0;
         // "Reconnect" on a live connection: disconnect first, connect again as
@@ -432,7 +432,8 @@ namespace net::mqtt
     {
         GyverDBFile& db = hal::database();
         db.init(kMqttHost, "");
-        db.init(kMqttPort, 1883);
+        db.init(kMqttPort, kMqttDefaultPort);
+        repairPort();
         db.init(kMqttUser, "");
         db.init(kMqttPass, "");
 
@@ -445,6 +446,13 @@ namespace net::mqtt
         client.onDisconnect(onDisconnect);
         client.onMessage(onMessage);
         client.setKeepAlive(kKeepAliveS);
+    }
+
+    void repairPort()
+    {
+        GyverDBFile& db = hal::database();
+        const int32_t stored = db.get(kMqttPort).toInt();
+        if (mqttPort(stored) != stored) db.set(kMqttPort, int(mqttPort(stored)));
     }
 
     // Straight from the database, so a host typed into the panel counts at
@@ -470,7 +478,7 @@ namespace net::mqtt
             return;
         }
 
-        g_port = uint16_t(db.get(kMqttPort).toInt());
+        g_port = mqttPort(db.get(kMqttPort).toInt());
         g_user = db.get(kMqttUser).toString();
         g_pass = db.get(kMqttPass).toString();
         g_clientId = lampName();

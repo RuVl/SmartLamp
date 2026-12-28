@@ -294,7 +294,7 @@ namespace net::web
         {
             sets::Menu menu(b, "MQTT");
             if (b.Input(kMqttHost, "Сервер")) trimVal(kMqttHost);
-            b.Number(kMqttPort, "Порт", nullptr, 1, 65535);
+            if (b.Number(kMqttPort, "Порт", nullptr, 1, 65535)) mqtt::repairPort();
             if (b.Input(kMqttUser, "Пользователь")) trimVal(kMqttUser);
             if (b.Pass(kMqttPass, "Пароль")) trimVal(kMqttPass);
             b.LED(kIdMqttLed, "Подключено", mqtt::connected());

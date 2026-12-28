@@ -10,6 +10,11 @@ namespace net::mqtt
 
     void reconnect();
 
+    // Replaces a port that cannot be dialled (an emptied field is saved as 0)
+    // with the default, so the panel shows the one in use. RAM only: safe from
+    // the panel's callback.
+    void repairPort();
+
     bool connected();
 
     bool configured();

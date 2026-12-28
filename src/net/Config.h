@@ -28,6 +28,19 @@ namespace net
     constexpr size_t kPairName = "pair_name"_h;
     constexpr size_t kPanelPass = "panel_pass"_h;
 
+    // The port to dial for what the database holds. An emptied number field is
+    // saved as 0, and the panel's 1..65535 is checked by the browser alone.
+    // An int on purpose: GyverDB's init() overwrites a value saved with the
+    // other signedness, and the owner's port would be reset by an update.
+    constexpr int kMqttDefaultPort = 1883;
+
+    constexpr uint16_t mqttPort(int32_t stored)
+    {
+        return stored >= 1 && stored <= 65535 ? uint16_t(stored) : uint16_t(kMqttDefaultPort);
+    }
+
+    static_assert(mqttPort(0) == 1883 && mqttPort(-1) == 1883 && mqttPort(65536) == 1883 && mqttPort(8883) == 8883);
+
     // Ids of panel widgets that are not bound to the database.
     constexpr size_t kIdPower = "ui_power"_h;
     constexpr size_t kIdBrightness = "ui_brightness"_h;
