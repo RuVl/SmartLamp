@@ -62,15 +62,22 @@ namespace net
     constexpr size_t kIdMqttReconnect = "ui_mqtt_reconnect"_h;
     constexpr size_t kIdRestart = "ui_restart"_h;
 
-    // "lamp-a4f2" from the MAC until the owner names it in the panel.
+    // What people read: as typed in the panel, "lamp-a4f2" from the MAC until
+    // then. Cut to 24 Russian letters: it goes into the Home Assistant config,
+    // which has to fit the TCP send buffer (tools/memory_budget.py).
+    constexpr size_t kNameMax = 48;
     const String& lampName();
+
+    // What machines read: the same name in Latin letters (core/Slug.h), for
+    // topics, the lamp's own network and its host name.
+    const String& lampAddress();
 
     const String& pairName();
 
     void refreshNames();
 
-    // "lamp/<name>/<suffix>"
-    String topicOf(const String& name, const char* suffix);
+    // "lamp/<address>/<suffix>"
+    String topicOf(const String& address, const char* suffix);
 
-    inline String topic(const char* suffix) { return topicOf(lampName(), suffix); }
+    inline String topic(const char* suffix) { return topicOf(lampAddress(), suffix); }
 }

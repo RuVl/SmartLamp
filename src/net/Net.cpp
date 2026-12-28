@@ -117,7 +117,7 @@ namespace net
     void begin()
     {
         refreshNames();
-        logInfo(String(F("Лампа ")) + lampName());
+        logInfo(String(F("Лампа ")) + lampName() + F(", адрес ") + lampAddress());
 
         // Order matters: WiFi sets the radio mode the panel's server needs,
         // and OTA registers its callbacks before WiFi can call start() on it.

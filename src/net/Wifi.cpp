@@ -19,7 +19,7 @@ namespace net::wifi
     namespace
     {
         // Access point password. Nobody wants an open AP in the block of flats; the
-        // name is the lamp's own, so two lamps never collide.
+        // name is the lamp's own address, so two lamps never collide.
         constexpr const char* kApPass = LAMP_AP_PASS; // from secrets.ini
         constexpr uint16_t kConnectTimeoutS = 20;
         // If STA is lost for this long the AP comes back, so the lamp stays
@@ -111,11 +111,11 @@ namespace net::wifi
         // boot log); with the I2S DMA feeding the strip that ends in a hard
         // hang and a hardware-watchdog reset seconds after the AP is closed.
         WiFi.setSleepMode(WIFI_NONE_SLEEP);
-        WiFi.hostname(lampName());
+        WiFi.hostname(lampAddress());
 
         WiFiConnector.onConnect(onConnected);
         WiFiConnector.onError(onFailed);
-        WiFiConnector.setName(lampName());
+        WiFiConnector.setName(lampAddress());
         WiFiConnector.setPass(kApPass);
         WiFiConnector.setTimeout(kConnectTimeoutS);
         // The AP goes away once STA is up and comes back if STA is lost, so the
@@ -192,7 +192,7 @@ namespace net::wifi
         if (!accessPointUp() && millis() - g_lostSince >= kReopenApAfterMs)
         {
             switchMode(WIFI_AP_STA);
-            WiFi.softAP(lampName().c_str(), kApPass);
+            WiFi.softAP(lampAddress().c_str(), kApPass);
             logWarn(F("WiFi: сеть потеряна, точка доступа открыта снова"));
         }
     }
@@ -208,7 +208,7 @@ namespace net::wifi
         }
         String s = g_connecting ? String(F("подключаюсь…")) : String(F("не подключено"));
         if (!g_lastError.isEmpty()) s += String(F(" · ")) + g_lastError;
-        if (accessPointUp()) s += String(F(" · точка доступа ")) + lampName();
+        if (accessPointUp()) s += String(F(" · точка доступа ")) + lampAddress();
         return s;
     }
 

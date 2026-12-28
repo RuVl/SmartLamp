@@ -127,13 +127,13 @@ namespace net::mqtt
             return out;
         }
 
-        void addDevice(JsonDocument& doc, const String& name)
+        void addDevice(JsonDocument& doc)
         {
-            doc["~"] = String(F("lamp/")) + name;
+            doc["~"] = String(F("lamp/")) + lampAddress();
             doc["avty_t"] = F("~/avail");
             JsonObject dev = doc["dev"].to<JsonObject>();
-            dev["ids"].to<JsonArray>().add(name);
-            dev["name"] = String(F("SmartLamp ")) + name;
+            dev["ids"].to<JsonArray>().add(lampAddress());
+            dev["name"] = String(F("SmartLamp ")) + lampName();
             dev["mdl"] = F("SmartLamp v2");
             dev["mf"] = F("RuVl");
         }
@@ -204,17 +204,18 @@ namespace net::mqtt
         // The document publishLight() used to build with ArduinoJson, member
         // for member (docs/mqtt.md); tools/memory_budget.py mirrors it.
         template <typename Out>
-        void lightConfig(Out& o, const String& name, core::Category category)
+        void lightConfig(Out& o, core::Category category)
         {
-            const char* n = name.c_str();
+            const char* n = lampName().c_str();
+            const char* address = lampAddress().c_str();
             o.raw(F("{\"name\":"));
             quoted(o, n, false);
             o.raw(F(",\"uniq_id\":"));
-            quoted(o, n, false);
+            quoted(o, address, false);
             o.raw(F(",\"~\":\"lamp/"));
-            o.body(n, false);
+            o.body(address, false);
             o.raw(F("\",\"avty_t\":\"~/avail\",\"dev\":{\"ids\":["));
-            quoted(o, n, false);
+            quoted(o, address, false);
             o.raw(F("],\"name\":\"SmartLamp "));
             o.body(n, false);
             o.raw(F("\",\"mdl\":\"SmartLamp v2\",\"mf\":\"RuVl\"}"
@@ -237,23 +238,21 @@ namespace net::mqtt
 
         bool publishLight(core::Category category)
         {
-            const String& name = lampName();
             Counter count;
-            lightConfig(count, name, category);
+            lightConfig(count, category);
             String payload;
             if (!payload.reserve(count.n)) return false;
             Writer w{payload};
-            lightConfig(w, name, category);
-            return publish(String(F("homeassistant/light/")) + name + F("/config"), payload, true);
+            lightConfig(w, category);
+            return publish(String(F("homeassistant/light/")) + lampAddress() + F("/config"), payload, true);
         }
 
         bool publishCategorySelect()
         {
             JsonDocument doc;
-            const String& name = lampName();
             doc["name"] = F("Категория");
-            doc["uniq_id"] = name + F("-category");
-            addDevice(doc, name);
+            doc["uniq_id"] = lampAddress() + F("-category");
+            addDevice(doc);
             doc["cmd_t"] = F("~/cmd/category");
             doc["stat_t"] = F("~/state");
             doc["val_tpl"] = F("{{ value_json.category }}");
@@ -262,7 +261,7 @@ namespace net::mqtt
                 if (core::Registry::count(core::Category(i)) != 0)
                     list.add(fs(core::categoryName(core::Category(i))));
 
-            return publish(String(F("homeassistant/select/")) + name + F("/category/config"), serialize(doc), true);
+            return publish(String(F("homeassistant/select/")) + lampAddress() + F("/category/config"), serialize(doc), true);
         }
 
         bool publishStateNow()
@@ -481,7 +480,7 @@ namespace net::mqtt
         g_port = mqttPort(db.get(kMqttPort).toInt());
         g_user = db.get(kMqttUser).toString();
         g_pass = db.get(kMqttPass).toString();
-        g_clientId = lampName();
+        g_clientId = lampAddress();
         g_willTopic = topic("avail");
 
         if (client.connected())
@@ -546,7 +545,7 @@ namespace net::mqtt
 
     String status()
     {
-        if (client.connected()) return String(F("подключено к ")) + g_host + ':' + g_port;
+        if (client.connected()) return String(F("подключено к ")) + g_host + ':' + g_port + F(", топики lamp/") + lampAddress() + '/';
         if (!configured()) return F("сервер не задан");
         String s = F("не подключено");
         if (!g_lastError.isEmpty()) s += String(F(" · ")) + g_lastError;
