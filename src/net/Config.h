@@ -27,6 +27,11 @@ namespace net
     constexpr size_t kLampName = "lamp_name"_h;
     constexpr size_t kPairName = "pair_name"_h;
     constexpr size_t kPanelPass = "panel_pass"_h;
+    // The password of the lamp's own network (net/FirstRun.h). Not in the panel.
+    constexpr size_t kApPass = "ap_pass"_h;
+    // 1: a new lamp that has never been on a network; 2: has been, or its owner
+    // chose to do without. Absent on lamps older than the first-start guide.
+    constexpr size_t kSetup = "setup"_h;
 
     // Ids of panel widgets that are not bound to the database.
     constexpr size_t kIdPower = "ui_power"_h;
@@ -48,6 +53,7 @@ namespace net
     constexpr size_t kIdWifiReconnect = "ui_wifi_reconnect"_h;
     constexpr size_t kIdMqttReconnect = "ui_mqtt_reconnect"_h;
     constexpr size_t kIdRestart = "ui_restart"_h;
+    constexpr size_t kIdCheck = "ui_check"_h;
 
     // "lamp-a4f2" from the MAC until the owner names it in the panel.
     const String& lampName();

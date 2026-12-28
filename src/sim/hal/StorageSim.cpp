@@ -14,6 +14,8 @@ namespace hal
             {
             }
 
+            bool nothingSaved() override { return true; }
+
             void tick() override
             {
             }

@@ -8,6 +8,7 @@
 #include "Mqtt.h"
 #include "Ota.h"
 #include "RawFrame.h"
+#include "Setup.h"
 #include "WebUi.h"
 #include "Wifi.h"
 #include "app/Lamp.h"
@@ -126,12 +127,14 @@ namespace net
         web::begin();
         mqtt::begin();
         rawframe::begin();
+        setup::begin();
     }
 
     void tick(uint32_t nowMs)
     {
         watchStall(nowMs);
         wifi::tick();
+        setup::tick(nowMs);
         web::tick();
         mqtt::tick(nowMs);
         ota::tick();

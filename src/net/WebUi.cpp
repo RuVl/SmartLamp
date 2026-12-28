@@ -18,6 +18,7 @@
 #include "WebUi.h"
 
 #include "SettingsWs.h"
+#include "SetupRoutes.h"
 #ifdef LAMP_MODULES
 #include "ModuleRoutes.h"
 #endif
@@ -385,6 +386,7 @@ namespace net::web
 #endif
             b.Paragraph(kIdMem, "Память, байт", mem);
 
+            if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
             if (b.Button(kIdRestart, "Применить имя и перезагрузить")) g_pending = Pending::Restart;
             // The full journal lives here only; the WiFi and MQTT pages get
             // their own short ones - every Log widget is its buffer's size in
@@ -402,18 +404,25 @@ namespace net::web
         }
     }
 
+    void applyPassword()
+    {
+        const String pass = hal::database().get(kPanelPass).toString();
+        // No text at all is Settings' "no password"; an empty one has a hash.
+        settings.setPass(pass.isEmpty() ? Text() : Text(pass));
+    }
+
     void begin()
     {
         // init() writes only into a fresh database; afterwards the panel's own field wins.
         GyverDBFile& db = hal::database();
         db.init(kPanelPass, LAMP_PANEL_PASS);
-        const String pass = db.get(kPanelPass).toString();
-        if (!pass.isEmpty()) settings.setPass(pass);
+        applyPassword();
 
         settings.setProjectInfo("SmartLamp", "https://github.com/RuVl/SmartLamp");
         settings.config.sliderTout = kSliderThrottleMs;
         settings.onBuild(build);
         settings.begin();
+        settings.http().addHandler(new SetupPortal());
 #ifdef LAMP_MODULES
         addModuleRoutes(settings);
 #endif

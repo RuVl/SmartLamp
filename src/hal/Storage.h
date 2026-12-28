@@ -19,6 +19,10 @@ namespace hal
 
         virtual void begin() = 0;
 
+        // True if there was not a single key when begin() opened the storage:
+        // a lamp nobody has ever run. Stays true until the next start.
+        virtual bool nothingSaved() = 0;
+
         virtual int32_t getInt(uint32_t key, int32_t fallback) = 0;
 
         virtual void setInt(uint32_t key, int32_t value) = 0;
