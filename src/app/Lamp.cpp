@@ -448,6 +448,7 @@ namespace app
         info_ = info;
         guest_ = routine_.dawn();
         resetRenderCost();
+        if (activating_ != nullptr) activating_(info->id());
         core::Effect* fresh = info->construct(arena_);
         const uint32_t id = info->id();
         const bool byDawn = guest_ && id == core::Routine::kDawnEffect;

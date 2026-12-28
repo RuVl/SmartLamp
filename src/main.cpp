@@ -40,6 +40,7 @@ void setup()
                   kLedInverted, kLed4Step, kLedLeadPixels);
 #ifdef LAMP_MODULES
     modules::begin(); // the saved effect may be one of them
+    app::lamp().onActivate(modules::effectStarting);
 #endif
     app::lamp().begin();
     char effect[48];

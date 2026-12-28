@@ -158,6 +158,10 @@ namespace app
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
 
+        // Called with an effect's id right before it is built, in render() or
+        // begin(): the module loader notes whom to blame for a crash.
+        void onActivate(void (*callback)(uint32_t effectId)) { activating_ = callback; }
+
         // True once after any state change; the network publishes on it.
         bool consumeChanged();
 
@@ -280,6 +284,7 @@ namespace app
         // The active effect and its Param list live in the arena and are rebuilt
         // by activate(); every walk of the list from the network side goes
         // through forEachParam()/setParam().
+        void (*activating_)(uint32_t) = nullptr;
         core::Effect* effect_ = nullptr;
         const core::EffectInfo* info_ = nullptr;
         const core::EffectInfo* pending_ = nullptr; // activated once the fade-out ends
