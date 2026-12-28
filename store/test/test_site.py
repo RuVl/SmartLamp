@@ -2,8 +2,8 @@
 
   uv run --with pytest --with playwright pytest store/test
 
-Everything runs on the stand-ins of store/dev (--fake), so neither a lamp nor a
-wasm build is needed. `playwright install chromium` once if there is no browser.
+The catalogue is the sample of store/dev; the pictures are real and need
+`python3 tools/wasm.py build` first. `playwright install chromium` once if there is no browser.
 """
 import glob
 import os
@@ -22,7 +22,7 @@ PHONE = {'width': 360, 'height': 740}
 
 @pytest.fixture(scope='session')
 def ports():
-    return serve.start(0, fake=True)
+    return serve.start(0, sample=True)
 
 
 @pytest.fixture(scope='session')
@@ -147,7 +147,7 @@ def test_unknown_deep_link_is_just_the_shop(site):
 
 SPY = '''() => { window.sent = []; const lamps = document.querySelector('#sheet canvas').lamp;
     const show = lamps.show, set = show.set, press = show.press;
-    show.set = (k, v) => { sent.push([k, v]); set(k, v); }; show.press = (k) => { sent.push([k]); press(k); }; }'''
+    show.set = (k, v) => { sent.push([k, v]); set.call(show, k, v); }; show.press = (k) => { sent.push([k]); press.call(show, k); }; }'''
 
 
 @pytest.mark.parametrize('slug, act, sent', [
@@ -194,7 +194,7 @@ def test_without_the_picture_the_shop_still_works(site):
     site.look('/nopreview/')
     expect(site.shop.locator('.lamp')).to_have_count(39)
     site.card('Угли').locator('a').click()
-    expect(site.shop.locator('.try')).to_contain_text('не запустилась')
+    expect(site.shop.locator('.sheet-text')).to_contain_text('не запустилась')
     site.errors = [e for e in site.errors if '404' not in e]
 
 
@@ -216,13 +216,15 @@ def test_memory_and_list(site):
 
 
 def test_batch_install(site):
-    site.lamp('some', yes=1)
+    site.lamp('some')
     site.card('Свеча').locator('.pick').click()
     site.card('Лавовая лампа').locator('.pick').click()
     dock = site.shop.locator('#dock')
     expect(dock).to_contain_text('Выбрано: 2')
     dock.get_by_role('button', name='Установить').click()
     expect(dock).to_contain_text('Подтвердите в окне лампы')
+    expect(site.card('Угли').locator('.pick')).to_be_hidden()
+    site.page.locator('#yes').click()
     expect(dock).to_contain_text('Ставлю «', timeout=8000)
     expect(dock).to_contain_text('перезапускается', timeout=8000)
     expect(dock).to_contain_text('Готово: 2 эффекта на лампе', timeout=8000)

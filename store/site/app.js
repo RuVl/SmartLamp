@@ -197,7 +197,6 @@ function renderShelves() {
             setFilter('all');
         }}, 'Показать все эффекты'));
     }
-    stage.wake();
 }
 
 function setFilter(name) {
@@ -260,7 +259,7 @@ const act = (label, onclick, cls = 'btn small') => h('button', {type: 'button', 
 function installedRow(m) {
     const e = byId(m.id), s = e ? at(e) : null;
     const state = s ? (s.code === 'ok' && !s.update ? null : tagOf(s))
-        : m.state === 'ok' ? ['не из магазина', 'dim'] : [m.state === 'off' ? 'выключен после сбоя' : 'не запускается', 'bad'];
+        : m.state === 'ok' ? (effects.length ? ['не из магазина', 'dim'] : null) : [m.state === 'off' ? 'выключен после сбоя' : 'не запускается', 'bad'];
     return h('li', {},
         e ? h('a', {href: `#/${e.slug}`, class: 'row-name'}, m.name) : h('span', {class: 'row-name'}, m.name),
         state ? h('span', {class: `tag ${state[1]}`}, state[0]) : null,
@@ -529,14 +528,14 @@ function openSheet(effect) {
             h('p', {class: 'facts'}, `${effect.category} · ${effect.author} · версия ${effect.version}`),
             effect.description ? h('p', {class: 'about'}, effect.description) : null,
             action,
-            effect.params.length ? h('div', {class: 'try'},
+            previewFailed ? h('p', {class: 'about'}, 'Живая картинка в этом браузере не запустилась. На лампе эффект работает.') : null,
+            effect.params.length && !previewFailed ? h('div', {class: 'try'},
                 h('div', {class: 'try-head'}, h('h3', {}, 'Попробуйте'),
                     h('button', {type: 'button', class: 'btn text', onclick: () => {
                         fill();
                         view.play(effect.id);
                     }}, 'Вернуть как было')),
-                previewFailed ? h('p', {class: 'hint'}, 'Живая картинка в этом браузере не запустилась, но на лампе всё это работает.')
-                    : h('p', {class: 'hint'}, 'Меняется только картинка здесь. На лампе эти же ручки есть в панели.'),
+                h('p', {class: 'hint'}, 'Меняется только картинка здесь. На лампе эти же ручки есть в панели.'),
                 knobs) : null,
             h('button', {type: 'button', class: 'btn text share', onclick: () => {
                 copyLink(effect);
@@ -550,7 +549,7 @@ function openSheet(effect) {
     title.focus({preventScroll: true});
     turnable(canvas, view);
     view.play(effect.id);
-    stage.setFocus(view);
+    stage.focus = view;
     renderSheetAction();
     renderDock();
     document.title = `${effect.name} · Магазин эффектов`;
@@ -590,7 +589,7 @@ function route() {
     const back = cards.get(sheet.effect.id)?.el.querySelector('a');
     sheet.lamp.remove();
     sheet = null;
-    stage.setFocus(null);
+    stage.focus = null;
     $('#sheet').close();
     $('#sheet').replaceChildren();
     document.title = 'Магазин эффектов для лампы';
@@ -687,7 +686,7 @@ if (new URLSearchParams(location.search).get('lamp') === '1') {
 }
 
 $('#pause').addEventListener('click', () => {
-    stage.setPaused(!stage.paused);
+    stage.paused = !stage.paused;
     renderPause();
 });
 renderPause();
@@ -709,7 +708,6 @@ addEventListener('hashchange', (e) => {
 let cols = 0;
 addEventListener('resize', () => {
     if (effects.length && cols !== (cols = columns())) renderShelves();
-    for (const l of stage.lamps) if (l.close || l.visible) l.resize();
 });
 
 renderMine();

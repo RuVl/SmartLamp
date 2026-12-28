@@ -5,9 +5,9 @@
 
 Two addresses, as in life: the lamp's page on --port, the storefront on the next
 one. The storefront is taken from store/site; what the site build adds
-(catalog.json, preview.wasm) from out/store when it is there, and otherwise the
-sample catalogue and a made-up picture from this directory. --fake always takes
-the stand-ins, which is what the tests want.
+(preview.wasm and catalog.json) from out/store: run `python3 tools/wasm.py build`
+first. Without a catalogue there, or with --sample, as the tests want it, the
+sample one of this directory is on the shelves.
 
 The first part of the storefront's path chooses what happens to its catalogue:
 /shop/ is a healthy one; /broken/, /newer/, /empty/, /offline/, /slow/ and
@@ -27,14 +27,13 @@ ROOT = HERE.parents[1]
 SITE = HERE.parent / 'site'
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
          '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.woff2': 'font/woff2'}
-FAKES = {'catalog.json': 'catalog.sample.json', 'preview.js': 'fake-preview.js', 'lamp3d.js': 'fake-lamp3d.js'}
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
-    def __init__(self, shop, fake, *args):
-        self.shop, self.fake = shop, fake
+    def __init__(self, shop, sample, *args):
+        self.shop, self.sample = shop, sample
         super().__init__(*args)
 
     def answer(self, code, body, kind='text/plain; charset=utf-8'):
@@ -56,13 +55,9 @@ class Handler(BaseHTTPRequestHandler):
     def find(self, name):
         if '..' in name.split('/'):
             return None
-        if name.startswith('frames/'):
-            return ROOT / 'out/store-frames' / Path(name).name
         site, built = SITE / name, ROOT / 'out/store' / name
-        # preview.js without its wasm would only fail.
-        there = {'catalog.json': built, 'preview.js': built.with_name('preview.wasm'), 'lamp3d.js': site}
-        if name in FAKES and (self.fake or not there[name].is_file()):
-            return HERE / FAKES[name]
+        if name == 'catalog.json' and (self.sample or not built.is_file()):
+            return HERE / 'catalog.sample.json'
         for path in (site, built):
             if path.is_file():
                 return path
@@ -86,7 +81,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(200, json.dumps({'schema': 2 if mood == 'newer' else 1, 'effects': []}).encode(), TYPES['.json'])
             if mood == 'slow':
                 time.sleep(4)
-        if mood == 'nopreview' and name == 'preview.js':
+        if mood == 'nopreview' and name == 'preview.wasm':
             return self.answer(404, b'')
         self.file(self.find(name))
 
@@ -94,10 +89,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def start(port=8270, fake=False):
+def start(port=8270, sample=False):
     """Both servers in the background; port 0 takes free ones. -> (lamp's port, shop's port)"""
-    lamp = ThreadingHTTPServer(('127.0.0.1', port), partial(Handler, False, fake))
-    shop = ThreadingHTTPServer(('127.0.0.1', port and port + 1), partial(Handler, True, fake))
+    lamp = ThreadingHTTPServer(('127.0.0.1', port), partial(Handler, False, sample))
+    shop = ThreadingHTTPServer(('127.0.0.1', port and port + 1), partial(Handler, True, sample))
     for server in (lamp, shop):
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -107,9 +102,9 @@ def start(port=8270, fake=False):
 if __name__ == '__main__':
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument('--port', type=int, default=8270)
-    args.add_argument('--fake', action='store_true')
+    args.add_argument('--sample', action='store_true')
     a = args.parse_args()
-    lamp_port, shop_port = start(a.port, a.fake)
+    lamp_port, shop_port = start(a.port, a.sample)
     print(f'лампа   http://localhost:{lamp_port}/\nвитрина http://localhost:{shop_port}/shop/')
     try:
         threading.Event().wait()
