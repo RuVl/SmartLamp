@@ -79,6 +79,8 @@ namespace hal
 
             void setString(uint32_t key, const char* value) override { db.set(key, value); }
 
+            void remove(uint32_t key) override { db.remove(key); }
+
             // With no filesystem the database still works in RAM — the lamp
             // runs on defaults — but nothing is written, so nothing spams.
             void tick(bool dark) override

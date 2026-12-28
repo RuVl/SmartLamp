@@ -162,6 +162,24 @@ namespace {
     }
 }
 
+// The simulator hides the store's effects this way until they are installed.
+void test_an_effect_can_leave_and_return()
+{
+    const uint16_t count = Registry::count();
+    const uint32_t id = Registry::head()->id();
+    const EffectInfo* second = Registry::at(1);
+    const uint32_t secondId = second->id();
+    const EffectDesc* desc = Registry::remove(id);
+    TEST_ASSERT_NOT_NULL(desc);
+    TEST_ASSERT_EQUAL_UINT16(count - 1, Registry::count());
+    TEST_ASSERT_NULL(Registry::byId(id));
+    TEST_ASSERT_EQUAL_UINT32(secondId, Registry::head()->id());
+    TEST_ASSERT_NULL(Registry::remove(id));
+    Registry::add(*desc);
+    TEST_ASSERT_EQUAL_UINT16(count, Registry::count());
+    TEST_ASSERT_EQUAL_UINT32(id, Registry::head()->id());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_registry_has_expected_effects);
@@ -170,6 +188,7 @@ int main() {
     RUN_TEST(test_category_navigation);
     RUN_TEST(test_next_and_prev_wrap);
     RUN_TEST(test_fallback_is_not_a_diagnostic);
+    RUN_TEST(test_an_effect_can_leave_and_return);
     RUN_TEST(test_every_effect_stays_in_bounds);
     return UNITY_END();
 }

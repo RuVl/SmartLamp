@@ -20,6 +20,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <type_traits>
+
 #if defined(ESP8266)
 #include <sys/pgmspace.h>
 #define CORE_PROGMEM PROGMEM
@@ -94,6 +96,35 @@ namespace core
 
     private:
         const char* p_ = nullptr;
+    };
+
+    // A volatile 32-bit load: GCC must not narrow it to a byte or half-word
+    // load (it may for a plain one), which would fault on flash.
+    template <typename T>
+    T flashRead(const T& field)
+    {
+        // A pointer is 8 bytes on the host; on the board both are 4.
+        static_assert(sizeof(T) == sizeof(uint32_t) || sizeof(T) == sizeof(void*),
+                      "flash is read in aligned 32-bit words");
+        return *static_cast<const volatile T*>(&field);
+    }
+
+    // A field of a constant struct that lives in flash: declared as a T, but
+    // takes a whole word there and is loaded as one. A number reads as an int,
+    // which is what arithmetic makes of a T anyway - as a T, GCC calls a plain
+    // `a * font.height` ambiguous.
+    template <typename T>
+    struct FlashField
+    {
+        static constexpr bool kPointer = std::is_pointer_v<T>;
+        std::conditional_t<kPointer, T, uint32_t> word;
+
+        // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions)
+        constexpr operator std::conditional_t<kPointer, T, int>() const
+        {
+            if (__builtin_is_constant_evaluated()) return T(word); // an array size
+            return T(flashRead(word));
+        }
     };
 
     // FNV-1a, 32 bit. The settings database keys effect parameters by

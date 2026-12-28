@@ -32,6 +32,8 @@ namespace hal
 
         virtual void setString(uint32_t key, const char* value) = 0;
 
+        virtual void remove(uint32_t key) = 0;
+
         // Called every loop; performs the deferred write when due. `dark`: the
         // matrix shows nothing at the moment, so a pause would go unseen.
         virtual void tick(bool dark) = 0;
