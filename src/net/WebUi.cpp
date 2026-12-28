@@ -88,6 +88,9 @@ namespace net::web
             Restart
         };
         Pending g_pending = Pending::None;
+        // Apart from g_pending, so a button pressed right after typing the
+        // password does not take its place.
+        bool g_passwordEdited = false;
 
         // Heap low-water mark, sampled every loop. On 80 KB the peak is what
         // decides whether the panel, MQTT and the strip fit together.
@@ -347,7 +350,11 @@ namespace net::web
             sets::Menu menu(b, "Система");
             if (b.Input(kLampName, "Имя лампы")) trimVal(kLampName);
             if (b.Input(kPairName, "Парная лампа")) trimVal(kPairName);
-            if (b.Pass(kPanelPass, "Пароль панели")) trimVal(kPanelPass);
+            if (b.Pass(kPanelPass, "Пароль панели"))
+            {
+                trimVal(kPanelPass);
+                g_passwordEdited = true;
+            }
 
             b.Paragraph(kIdInfo, "Состояние", statusLine());
 
@@ -388,7 +395,7 @@ namespace net::web
 #endif
             b.Paragraph(kIdMem, "Память, байт", mem);
 
-            if (b.Button(kIdRestart, "Применить имя и перезагрузить")) g_pending = Pending::Restart;
+            if (b.Button(kIdRestart, "Применить и перезагрузить")) g_pending = Pending::Restart;
             // The full journal lives here only; the WiFi and MQTT pages get
             // their own short ones - every Log widget is its buffer's size in
             // the page and in each pushLog() packet, see docs/memory.md.
@@ -403,6 +410,27 @@ namespace net::web
             buildMqttMenu(b);
             buildSystemMenu(b);
         }
+
+        // At once, not at the next restart: whoever has changed the password
+        // believes the old one is dead. From loop(): the change goes to flash
+        // first, a lamp unplugged now must not come back with the old one.
+        void changePassword()
+        {
+            hal::storage().flush();
+            applyPassword();
+            logInfo(F("Панель: пароль изменён"));
+            if (hal::database().get(kPanelPass).length() == 0) return; // any signature will do
+            // Every open page still signs with the old one. Settings would
+            // just show it empty after the reload, so say what to do.
+            settings.updater().notice(F("Пароль изменён. Обновите страницу и войдите с новым"));
+            settings.reload();
+        }
+    }
+
+    void applyPassword()
+    {
+        // An empty one hashes to 0, which is Settings' "no password".
+        settings.setPass(hal::dbString(kPanelPass));
     }
 
     void begin()
@@ -410,8 +438,7 @@ namespace net::web
         // init() writes only into a fresh database; afterwards the panel's own field wins.
         GyverDBFile& db = hal::database();
         db.init(kPanelPass, LAMP_PANEL_PASS);
-        const String pass = db.get(kPanelPass).toString();
-        if (!pass.isEmpty()) settings.setPass(pass);
+        applyPassword();
 
         settings.setProjectInfo("SmartLamp", "https://github.com/RuVl/SmartLamp");
         settings.config.sliderTout = kSliderThrottleMs;
@@ -438,6 +465,12 @@ namespace net::web
         {
             g_reloadPending = false;
             settings.reload(); // sends only to a focused panel, else defers to its next request
+        }
+
+        if (g_passwordEdited)
+        {
+            g_passwordEdited = false;
+            changePassword();
         }
 
         const Pending pending = g_pending;
