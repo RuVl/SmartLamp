@@ -390,6 +390,7 @@ class Previous:
         try:
             return fetch(urllib.parse.urljoin(self.base.rstrip("/") + "/", name))
         except urllib.error.HTTPError as e:
+            e.close()
             if e.code == 404:
                 return None
             raise StoreError(f"{self.base}: HTTP {e.code} на {name}") from None
@@ -420,16 +421,22 @@ def fetch(url, headers=None):
 
 def cmd_address(args):
     base = args.url.rstrip("/") + "/"
-    try:
-        catalog = json.loads(fetch(base + "catalog.json"))
-        # The lamp has no room for a whole file and reads it in pieces.
-        piece = fetch(base + "catalog.json", {"Range": "bytes=0-15"})
-    except urllib.error.HTTPError as e:
-        raise StoreError(f"{base}catalog.json: HTTP {e.code}. Витрина ещё не опубликована или адрес не тот") from None
-    except OSError as e:
-        raise StoreError(f"{base} не отвечает: {e}") from None
-    except ValueError:
-        raise StoreError(f"{base}catalog.json: это не каталог магазина") from None
+    end = time.time() + args.wait
+    while True:
+        try:
+            catalog = json.loads(fetch(base + "catalog.json"))
+            # The lamp has no room for a whole file and reads it in pieces.
+            piece = fetch(base + "catalog.json", {"Range": "bytes=0-15"})
+            break
+        except urllib.error.HTTPError as e:
+            trouble = f"{base}catalog.json: HTTP {e.code}. Витрина ещё не опубликована, или адрес не тот"
+        except OSError as e:
+            trouble = f"{base} не отвечает: {e}"
+        except ValueError:
+            trouble = f"{base}catalog.json: это не каталог магазина"
+        if time.time() > end:
+            raise StoreError(trouble)
+        time.sleep(5)
     if len(piece) != 16:
         raise StoreError(f"{base} не отдаёт файл частями (Range), лампа не сможет обновляться")
     say(f"адрес годится: {base}, эффектов {len(catalog['effects'])}, переадресации нет")
@@ -470,6 +477,8 @@ def cmd_assemble(args):
                  "author": e.author, "version": e.version, "builtin": e.builtin, "params": known[e.name]["params"],
                  "builds": []}
         if not e.builtin:
+            if not (args.compiled / e.file).is_file():
+                raise StoreError(f"{e.path.name}: нет собранного модуля {e.file}, сначала store.py compile")
             body, _ = body_and_signature((args.compiled / e.file).read_bytes())
             data = body + module.sign(body, args.sign)
             (out / e.file).write_bytes(data)
@@ -795,6 +804,7 @@ def main():
     c.add_argument("effect", nargs="+", help="source file name without .cpp")
     c = command("address", cmd_address)
     c.add_argument("url")
+    c.add_argument("--wait", type=int, default=0, metavar="SECONDS", help="keep asking: Pages takes a while to appear")
     c = command("review", cmd_review)
     c.add_argument("rest", nargs=argparse.REMAINDER)
     args = p.parse_args()

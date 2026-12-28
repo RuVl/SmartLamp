@@ -1,0 +1,72 @@
+# Every push and every pull request: does it build, do the tests pass. Runs the
+# code of the request itself, so it has a token that can only read and no secrets.
+name: Проверка
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail, which the default shell does not have
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # What the lamp is built with; publish.yml has the same number.
+  ESP8266_PLATFORM: platformio/espressif8266@4.2.1
+  PLATFORMIO_NO_ANSI: "true"
+
+jobs:
+  host:
+    name: Тесты на компьютере
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv tool install --with-requirements .github/requirements.txt platformio==6.2.0
+      - run: pio test -e native
+      - run: pio run -e sim
+      - run: python3 tools/tests/test_store.py
+      - name: Проверка чужих эффектов держит удар
+        run: |
+          pio pkg install -g -p "$ESP8266_PLATFORM"
+          pio pkg install -e d1_mini
+          uv run tools/tests/test_review.py --full
+
+  lamp:
+    name: Прошивка и магазин
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Only a convenience of this workflow: publish.yml downloads everything anew.
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            ~/.cache/smartlamp-tools
+          key: tools-${{ runner.os }}-${{ hashFiles('platformio.ini', 'tools/wasm.py', '.github/requirements.txt') }}
+      - run: uv tool install --with-requirements .github/requirements.txt platformio==6.2.0
+      - run: pio pkg install -g -p "$ESP8266_PLATFORM"
+      - run: pio run -e d1_mini
+      - name: Магазин целиком, без подписи
+        run: python3 tools/store.py build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-unsigned
+          path: out/store
+          retention-days: 7
