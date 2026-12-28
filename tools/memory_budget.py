@@ -265,7 +265,7 @@ def page_model(root):
     env_h = open(os.path.join(root, "src", "core", "Env.h"), encoding="utf-8").read()
     text_max = int(re.search(r"kTextMax\s*=\s*(\d+)", env_h).group(1))
     extra = {**PAGE_KIND_EXTRA, "Text": PAGE_KIND_EXTRA["Text"] + text_max}
-    # The time zone Select in "Система"; the time and the effect's render cost
+    # The time zone Select and the summer time Switch in "Система"; the time and the effect's render cost
     # in its status line.
     # Its options are built from the quarter-hour table as "+5:30;-3;0;...".
     zone_label = re.search(r'b\.Select\(kIdZone,\s*F\("([^"]+)"\)', webui).group(1)
@@ -278,7 +278,8 @@ def page_model(root):
         return sign + str(h) + (":%d" % m if m else "")
 
     zone_options = ";".join(zone_text(q * 15) for q in quarters)
-    system = PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
+    summer_label = re.search(r'b\.Switch\(app::keys::kSummerTime,\s*"([^"]+)"', webui).group(1)
+    system = PAGE_SELECT + B(summer_label) + PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
         " · кадр эффекта 12,3 мс (макс 45,6)")
     per_effect = {}
     for name, cat, params in fx:

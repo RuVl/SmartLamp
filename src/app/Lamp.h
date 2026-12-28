@@ -133,6 +133,11 @@ namespace app
 
         [[nodiscard]] int16_t utcOffset() const;
 
+        // The European Union's summer hour on top of it; as safe.
+        void setSummerTime(bool eu);
+
+        [[nodiscard]] bool summerTime() const;
+
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
 

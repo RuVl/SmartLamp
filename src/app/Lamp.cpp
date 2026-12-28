@@ -57,6 +57,8 @@ namespace app
                                                           ? (legacyZone + 2) * 60
                                                           : hal::kUtcDefaultMinutes);
         hal::wallClock().begin(utcOffset());
+        hal::storage().initInt(app::keys::kSummerTime, 0);
+        hal::wallClock().setSummerTime(summerTime());
         hal::wallClock().now(core::envWritable().clock);
 
         const int32_t saved = hal::storage().getInt(app::keys::kEffect, 0);
@@ -113,6 +115,14 @@ namespace app
         if (!hal::validUtcOffset(minutes)) return;
         hal::storage().setInt(app::keys::kUtcOffset, minutes);
         hal::wallClock().setUtcOffset(minutes);
+    }
+
+    bool Lamp::summerTime() const { return hal::storage().getInt(app::keys::kSummerTime, 0) != 0; }
+
+    void Lamp::setSummerTime(bool eu)
+    {
+        hal::storage().setInt(app::keys::kSummerTime, eu ? 1 : 0);
+        hal::wallClock().setSummerTime(eu);
     }
 
     void Lamp::render(uint32_t nowMs)

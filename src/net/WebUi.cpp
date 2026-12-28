@@ -31,6 +31,7 @@
 #include "app/Lamp.h"
 #include "core/Env.h"
 #include "core/Registry.h"
+#include "hal/Clock.h"
 #include "hal/Database.h"
 #include "hal/Storage.h"
 
@@ -350,7 +351,7 @@ namespace net::web
 
             b.Paragraph(kIdInfo, "Состояние", statusLine());
 
-            // A fixed offset from UTC, no daylight saving (hal/Clock.h). The
+            // An offset from UTC and one daylight-saving rule (hal/Clock.h). The
             // Select holds a position in kZoneQuarters; an offset stored that
             // is not in the list shows as the first entry until changed.
             {
@@ -368,6 +369,8 @@ namespace net::web
                 // is all it takes, nothing a sys-context callback must avoid.
                 if (b.Select(kIdZone, F("Часовой пояс, UTC"), zones, &g_uiZone) && g_uiZone < kZoneCount)
                     app::lamp().setUtcOffset(zoneMinutes(g_uiZone));
+                if (b.Switch(app::keys::kSummerTime, "Летнее время (Европа)"))
+                    app::lamp().setSummerTime(app::lamp().summerTime());
             }
 
             String mem;
@@ -413,6 +416,10 @@ namespace net::web
         settings.setProjectInfo("SmartLamp", "https://github.com/RuVl/SmartLamp");
         settings.config.sliderTout = kSliderThrottleMs;
         settings.onBuild(build);
+        // Every page load brings the browser's time. With no server in reach -
+        // no internet at home, or the lamp still on its own access point - it
+        // is the only one the clock and the sunrise can have.
+        settings.rtc.onSync([](uint32_t unixSeconds) { hal::wallClock().suggest(unixSeconds); });
         settings.begin();
 #ifdef LAMP_MODULES
         addModuleRoutes(settings);

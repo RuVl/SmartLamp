@@ -19,6 +19,10 @@ namespace hal
 
             void setUtcOffset(int16_t) override {}
 
+            void setSummerTime(bool) override {}
+
+            void suggest(uint32_t) override {}
+
             void resync() override {}
 
             void now(core::Clock& out) override
