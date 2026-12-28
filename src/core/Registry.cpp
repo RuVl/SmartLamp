@@ -65,6 +65,19 @@ namespace core
         if (e.category() != Category::System) ++offered_;
     }
 
+    const EffectDesc* Registry::remove(uint32_t id) noexcept
+    {
+        for (uint16_t i = 0; i < count_; ++i)
+        {
+            if (table_[i].id() != id) continue;
+            const EffectDesc* gone = table_[i].desc_;
+            if (i < offered_) --offered_;
+            for (--count_; i < count_; ++i) table_[i].desc_ = table_[i + 1].desc_;
+            return gone;
+        }
+        return nullptr;
+    }
+
     bool Registry::overflowed() { return overflow_; }
 
     const EffectInfo* Registry::head() { return offered_ > 0 ? &table_[0] : nullptr; }

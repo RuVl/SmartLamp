@@ -10,6 +10,7 @@ compile_commands.json
 
 # Generated from src/sim/index.html by src/sim/page.py (pre-build script).
 src/sim/page.h
+src/sim/lamp.h
 
 # Generated from src/net/SetupPage.html by src/net/SetupPage.py (pre-build script).
 src/net/SetupPageData.h
