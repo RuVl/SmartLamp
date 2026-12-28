@@ -233,9 +233,11 @@ namespace core
 
     bool digitPixel(const DigitFont& font, uint8_t glyph, uint8_t x, uint8_t y)
     {
-        if (glyph >= font.glyphs || x >= font.width || y >= font.height) return false;
-        const uint8_t row = CORE_READ_BYTE(font.rows + uint16_t(glyph) * font.height + y);
-        return (row >> (font.width - 1 - x) & 1) != 0;
+        const uint8_t width = font.width;
+        const uint8_t height = font.height;
+        if (glyph >= font.glyphs || x >= width || y >= height) return false;
+        const uint8_t row = CORE_READ_BYTE(font.rows + uint16_t(glyph) * height + y);
+        return (row >> (width - 1 - x) & 1) != 0;
     }
 
     void drawDigit(const Frame& f, const DigitFont& font, uint8_t glyph, int16_t x, int16_t top,

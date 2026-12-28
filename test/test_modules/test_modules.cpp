@@ -24,6 +24,8 @@ namespace
         h.descOffset = 64;
         h.arena = 184;
         h.exports = 60;
+        h.matrix = 0x00011010; // the 16x16 cylinder
+        h.toggles = kErased;
         return h;
     }
 
@@ -40,6 +42,18 @@ void test_headers_that_must_not_run()
 
     h = good();
     h.formatTarget = uint32_t(kFormat) << 16 | 2; // the ESP32-S3 lamp's
+    TEST_ASSERT_TRUE(judged(h) == Verdict::WrongLamp);
+
+    h = good();
+    h.formatTarget = 1u << 16 | kTargetEsp8266; // the trial's, without a signature
+    TEST_ASSERT_TRUE(judged(h) == Verdict::OtherAbi);
+
+    h = good();
+    h.matrix = 0x00010810; // eight rows
+    TEST_ASSERT_TRUE(judged(h) == Verdict::WrongLamp);
+
+    h = good();
+    h.matrix = 0x00001010; // a flat panel
     TEST_ASSERT_TRUE(judged(h) == Verdict::WrongLamp);
 
     h = good();
@@ -100,7 +114,8 @@ void test_chunks_cover_the_image()
     TEST_ASSERT_EQUAL_UINT32(2, chunkCount(1028));
     TEST_ASSERT_EQUAL_UINT32(4, chunkCount(3232));
     TEST_ASSERT_EQUAL_UINT32(160, chunkBytes(3232, 3));
-    TEST_ASSERT_EQUAL_UINT32(3232 + 4 * 32, fileSize(3232));
+    TEST_ASSERT_EQUAL_UINT32(3232 + 4 * 32, trailerAt(3232));
+    TEST_ASSERT_EQUAL_UINT32(3232 + 4 * 32 + 384, fileSize(3232));
 }
 
 void test_crc_is_zlibs()
@@ -112,6 +127,23 @@ void test_crc_is_zlibs()
     TEST_ASSERT_EQUAL_HEX32(0x9AE0DAAF, crcEnd(crcWord(crcWord(kCrcStart, 0x34333231), 0x38373635)));
 }
 
+void test_switching_off_and_on_only_clears_bits()
+{
+    // Flash bits go from 1 to 0 without an erase, never back.
+    uint32_t w = kErased;
+    TEST_ASSERT_FALSE(switchedOff(w));
+    for (uint8_t i = 0; i < 16; ++i)
+    {
+        const uint32_t off = toggled(w);
+        TEST_ASSERT_TRUE(switchedOff(off));
+        TEST_ASSERT_EQUAL_HEX32(off, off & w);
+        w = toggled(off);
+        TEST_ASSERT_FALSE(switchedOff(w));
+        TEST_ASSERT_EQUAL_HEX32(w, w & off);
+    }
+    TEST_ASSERT_EQUAL_HEX32(0, w); // used up: a fresh install starts over
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -121,5 +153,6 @@ int main()
     RUN_TEST(test_an_address_outside_the_module_is_refused);
     RUN_TEST(test_chunks_cover_the_image);
     RUN_TEST(test_crc_is_zlibs);
+    RUN_TEST(test_switching_off_and_on_only_clears_bits);
     return UNITY_END();
 }

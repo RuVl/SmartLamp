@@ -1,11 +1,13 @@
 #include "HttpServer.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,12 +19,58 @@
 #include "core/Env.h"
 #include "core/Registry.h"
 #include "sim/hal/SimTouch.h"
+#include "sim/ModuleStore.h"
 
 // Generated from src/sim/index.html by src/sim/page.py (pre-build script).
 #include "page.h"
 
 namespace
 {
+    // Nothing the page or a store client sends is near this.
+    constexpr size_t kMaxRequest = 64 * 1024;
+
+    // The value of a query key, empty if it is not there. The module
+    // API only passes numbers, so nothing is percent-decoded.
+    std::string param(const std::string& query, const std::string& key)
+    {
+        for (size_t at = 0; at < query.size();)
+        {
+            const size_t end = std::min(query.find('&', at), query.size());
+            if (query.compare(at, key.size() + 1, key + "=") == 0) return query.substr(at + key.size() + 1, end - at - key.size() - 1);
+            at = end + 1;
+        }
+        return {};
+    }
+
+    uint32_t number(const std::string& query, const std::string& key)
+    {
+        return uint32_t(strtoul(param(query, key).c_str(), nullptr, 10));
+    }
+
+    // The hash the panel authenticates with (StringUtils).
+    uint32_t panelHash(const std::string& password)
+    {
+        uint32_t h = 0;
+        for (char c : password) h = h * 33 + uint8_t(c);
+        return h;
+    }
+
+    // Gathers partial writes; the sockets do not block.
+    bool writeAll(int fd, const std::string& data)
+    {
+        for (size_t at = 0; at < data.size();)
+        {
+            const ssize_t n = write(fd, data.data() + at, data.size() - at);
+            if (n > 0) at += size_t(n);
+            else
+            {
+                pollfd p{fd, POLLOUT, 0};
+                if (n == 0 || errno != EAGAIN || poll(&p, 1, 1000) <= 0) return false;
+            }
+        }
+        return true;
+    }
+
     // fetch() posts bare bodies ("Fire", "80", "speed=120"); strip any trailing
     // whitespace the transport may add so name lookups never miss on a '\n'.
     std::string trimmed(std::string s)
@@ -34,7 +82,8 @@ namespace
 
 bool HttpServer::begin(uint16_t port)
 {
-    listener_ = socket(AF_INET, SOCK_STREAM, 0);
+    // Close-on-exec: a simulated restart replaces the process (main.cpp).
+    listener_ = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (listener_ < 0) return false;
 
     int yes = 1;
@@ -60,6 +109,8 @@ void HttpServer::close()
 {
     for (int fd : streams_) ::close(fd);
     streams_.clear();
+    for (const Connection& c : waiting_) ::close(c.fd);
+    waiting_.clear();
     if (listener_ >= 0)
     {
         ::close(listener_);
@@ -73,8 +124,7 @@ void HttpServer::reply(int fd, const char* status, const char* type, const std::
         "\r\nContent-Type: " + type +
         "; charset=utf-8\r\nContent-Length: " + std::to_string(body.size()) +
         "\r\nConnection: close\r\n\r\n";
-    (void)!write(fd, head.data(), head.size());
-    (void)!write(fd, body.data(), body.size());
+    writeAll(fd, head + body);
 }
 
 std::string HttpServer::stateJson() const
@@ -145,32 +195,105 @@ std::string HttpServer::stateJson() const
     return out;
 }
 
-void HttpServer::handleRequest(int fd, const std::string& request)
+void HttpServer::setModules(sim::ModuleStore* store, const std::string& password)
 {
-    const size_t eol = request.find("\r\n");
-    const std::string line = request.substr(0, eol);
+    modules_ = store;
+    passwordHash_ = panelHash(password);
+}
+
+// The routes and answers of src/net/ModuleRoutes.h.
+bool HttpServer::handleModules(int fd, const Request& r)
+{
+    if (modules_ == nullptr || (r.path != "/module" && r.path.rfind("/module/", 0) != 0)) return false;
+    if (passwordHash_ != 0 && strtoul(param(r.query, "auth").c_str(), nullptr, 16) != passwordHash_)
+    {
+        reply(fd, "401 Unauthorized", "text/plain", "");
+        return true;
+    }
+    const bool more = number(r.query, "more") != 0;
+    if (r.path == "/module" && !r.post)
+    {
+        reply(fd, "200 OK", "application/json", modules_->stateJson());
+        return true;
+    }
+    if (!r.post)
+    {
+        reply(fd, "404 Not Found", "text/plain", "");
+        return true;
+    }
+    if (r.path == "/module")
+    {
+        const uint32_t at = number(r.query, "at");
+        if (at != 0 && drop_ != Drop::Never)
+        {
+            if (drop_ == Drop::Once) drop_ = Drop::Never;
+            modules_->brokenOff();
+            return true; // closed without a word
+        }
+        const bool taken = modules_->feed(at, r.body, more);
+        reply(fd, taken ? "202 Accepted" : "409 Conflict", "text/plain", "");
+        return true;
+    }
+    bool taken = true;
+    if (r.path == "/module/remove") taken = modules_->requestRemove(number(r.query, "id"), more);
+    else if (r.path == "/module/enable") taken = modules_->requestEnable(number(r.query, "id"));
+    else if (r.path == "/module/restart") taken = modules_->requestRestart();
+    else if (r.path == "/module/dev") modules_->setDeveloper(number(r.query, "on") != 0);
+    else
+    {
+        reply(fd, "404 Not Found", "text/plain", "");
+        return true;
+    }
+    reply(fd, taken ? "202 Accepted" : "409 Conflict", "text/plain", "");
+    return true;
+}
+
+HttpServer::Request HttpServer::parse(const std::string& in)
+{
+    Request r;
+    const std::string line = in.substr(0, in.find("\r\n"));
     const size_t firstSp = line.find(' ');
     const size_t lastSp = line.rfind(' ');
-    const bool post = line.rfind("POST ", 0) == 0;
-    const std::string path =
-        (firstSp == std::string::npos || lastSp == std::string::npos || lastSp <= firstSp)
-        ? std::string()
-        : line.substr(firstSp + 1, lastSp - firstSp - 1);
-    const size_t bodyAt = request.find("\r\n\r\n");
-    const std::string body =
-        bodyAt == std::string::npos ? std::string() : trimmed(request.substr(bodyAt + 4));
+    r.post = line.rfind("POST ", 0) == 0;
+    if (firstSp != std::string::npos && lastSp > firstSp) r.path = line.substr(firstSp + 1, lastSp - firstSp - 1);
+    const size_t q = r.path.find('?');
+    if (q != std::string::npos)
+    {
+        r.query = r.path.substr(q + 1);
+        r.path.resize(q);
+    }
+    r.body = in.substr(in.find("\r\n\r\n") + 4);
+    return r;
+}
+
+void HttpServer::handleRequest(int fd, const Request& r)
+{
+    const bool post = r.post;
+    const std::string& path = r.path;
+    const std::string body = trimmed(r.body);
 
     app::Lamp& lamp = app::lamp();
 
-    if (path == "/")
+    if (handleModules(fd, r))
+    {
+    }
+    else if (path == "/")
     {
         reply(fd, "200 OK", "text/html", kPage);
+    }
+    else if (path == "/store" && sizeof(kStorePage) > 1)
+    {
+        // As the lamp serves it, the storefront's address filled in.
+        std::string page = kStorePage;
+        static const std::string kMark = "__STORE_URL__";
+        for (size_t at = 0; (at = page.find(kMark, at)) != std::string::npos;) page.replace(at, kMark.size(), storeUrl_);
+        reply(fd, "200 OK", "text/html", page);
     }
     else if (path == "/events")
     {
         static const char head[] =
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n";
-        (void)!write(fd, head, strlen(head));
+        writeAll(fd, head);
         streams_.push_back(fd);
         return; // stays open for the SSE stream
     }
@@ -246,6 +369,45 @@ void HttpServer::handleRequest(int fd, const std::string& request)
     ::close(fd);
 }
 
+// The length of the whole request once its head is here, 0 before that.
+size_t HttpServer::expectedLength(const std::string& in)
+{
+    const size_t headEnd = in.find("\r\n\r\n");
+    if (headEnd == std::string::npos) return 0;
+    const std::string head = in.substr(0, headEnd);
+    const char* cl = strcasestr(head.c_str(), "\r\nContent-Length:");
+    return headEnd + 4 + (cl != nullptr ? strtoul(cl + 17, nullptr, 10) : 0);
+}
+
+bool HttpServer::serveConnection(Connection& c)
+{
+    char buf[4096];
+    for (;;)
+    {
+        const ssize_t n = read(c.fd, buf, sizeof(buf));
+        if (n > 0) c.in.append(buf, size_t(n));
+        const size_t need = expectedLength(c.in);
+        if (need != 0 && c.in.size() >= need)
+        {
+            c.in.resize(need);
+            handleRequest(c.fd, parse(c.in));
+            return true;
+        }
+        if (n < 0 && errno == EAGAIN) return false;
+        if (n > 0 && c.in.size() <= kMaxRequest) continue;
+
+        // Gone before the end. The lamp has the start of a piece by now.
+        if (need != 0 && modules_ != nullptr)
+        {
+            const Request r = parse(c.in);
+            const bool allowed = passwordHash_ == 0 || strtoul(param(r.query, "auth").c_str(), nullptr, 16) == passwordHash_;
+            if (r.post && r.path == "/module" && allowed) modules_->brokenOff();
+        }
+        ::close(c.fd);
+        return true;
+    }
+}
+
 void HttpServer::serve()
 {
     if (listener_ < 0) return;
@@ -254,36 +416,14 @@ void HttpServer::serve()
     // grows and the picture trails the mouse by seconds.
     for (;;)
     {
-        pollfd p{listener_, POLLIN, 0};
-        if (poll(&p, 1, 0) <= 0) return;
-
-        const int fd = accept(listener_, nullptr, nullptr);
-        if (fd < 0) return;
-
-        // The head and the body may arrive in separate segments; read until
-        // Content-Length is satisfied (or the buffer is full).
-        char buf[4096];
-        size_t got = 0;
-        size_t need = sizeof(buf) - 1;
-        while (got < need)
-        {
-            const ssize_t n = read(fd, buf + got, sizeof(buf) - 1 - got);
-            if (n <= 0) break;
-            got += size_t(n);
-            buf[got] = 0;
-            const char* headEnd = strstr(buf, "\r\n\r\n");
-            if (headEnd == nullptr) continue;
-            const char* cl = strcasestr(buf, "Content-Length:");
-            const size_t bodyLen = (cl != nullptr && cl < headEnd) ? size_t(atoi(cl + 15)) : 0;
-            need = std::min(sizeof(buf) - 1, size_t(headEnd + 4 - buf) + bodyLen);
-        }
-        if (got == 0)
-        {
-            ::close(fd);
-            continue;
-        }
-        buf[got] = 0;
-        handleRequest(fd, std::string(buf, got));
+        const int fd = accept4(listener_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) break;
+        waiting_.push_back({fd, {}});
+    }
+    for (size_t i = 0; i < waiting_.size();)
+    {
+        if (serveConnection(waiting_[i])) waiting_.erase(waiting_.begin() + long(i));
+        else ++i;
     }
 }
 
@@ -309,7 +449,9 @@ void HttpServer::broadcast()
 
     for (size_t i = 0; i < streams_.size();)
     {
-        if (write(streams_[i], msg.data(), msg.size()) < 0)
+        // A browser that does not keep up loses the stream and opens another:
+        // half a frame would garble everything after it.
+        if (write(streams_[i], msg.data(), msg.size()) != ssize_t(msg.size()))
         {
             ::close(streams_[i]);
             streams_.erase(streams_.begin() + long(i));
