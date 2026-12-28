@@ -7,7 +7,9 @@
 //
 //     Header (64 bytes, part of the image) and the rest of the image, cut into
 //     chunks of kChunkData bytes; after each chunk, kChunkMap bytes with one
-//     bit per 32-bit word of it.
+//     bit per 32-bit word of it;
+//     the signature, kTrailer bytes: RSA-3072, PKCS#1 v1.5 over the SHA-256 of
+//     everything before it. Zeros in an unsigned file.
 //
 // A set bit marks a word that holds an address inside the module, stored as an
 // offset from its start: the loader adds the address it put the module at.
@@ -26,7 +28,7 @@ namespace modules
 {
     constexpr uint32_t kMagic = 0x444D4C53;      // "SLMD"
     constexpr uint32_t kTableMagic = 0x544D4C53; // "SLMT"
-    constexpr uint16_t kFormat = 1;
+    constexpr uint16_t kFormat = 2; // 1 was the trial: no signature
     constexpr uint16_t kTargetEsp8266 = 1;
 
     // What an effect sees of core/ besides the exported functions: the layout
@@ -34,11 +36,16 @@ namespace modules
     // it when any of that changes - older modules are then left alone, not run.
     constexpr uint32_t kAbi = 1;
 
+    // The matrix an effect is compiled for: its size is a constant in the code.
+    constexpr uint32_t kMatrix = MATRIX_WIDTH | MATRIX_HEIGHT << 8 | (MATRIX_WRAP_X ? 1u : 0u) << 16;
+
     constexpr uint32_t kErased = 0xFFFFFFFF;
 
     constexpr size_t kChunkData = 1024;
     constexpr size_t kChunkMap = kChunkData / 32;
     constexpr size_t kChunkFile = kChunkData + kChunkMap;
+
+    constexpr size_t kTrailer = 384;
 
     // The largest effect so far is 7.4 KB.
     constexpr uint32_t kMaxImage = 32 * 1024;
@@ -55,11 +62,13 @@ namespace modules
         uint32_t id;          // the effect's id, fnv1a(name)
         uint32_t version;     // of the effect
         uint32_t exports;     // how many table entries it relies on
-        uint32_t fileCrc;     // of the file after this header
+        uint32_t fileCrc;     // of the file between this header and the signature
         // Filled in by the lamp when the module is in place:
         uint32_t loadAddress;
         uint32_t imageCrc;    // of the image after this header, as relocated
-        uint32_t reserved[4];
+        uint32_t matrix;      // kMatrix of the build
+        uint32_t toggles;     // the lamp's: is it switched off, see switchedOff()
+        uint32_t reserved[2];
     };
 
     constexpr size_t kHeaderSize = 64;
@@ -84,10 +93,18 @@ namespace modules
 
     constexpr uint32_t crcEnd(uint32_t crc) { return ~crc; }
 
-    // How many chunks an image of `size` bytes is cut into, and the length of
-    // the file that carries it.
+    // Whether a module is switched off is kept in its own header, so it survives
+    // power loss and goes away with the module. Flash bits only go from 1 to 0
+    // without an erase: every change clears one more, and an odd number of
+    // cleared bits means off. 32 changes, then zero: a reinstall starts over.
+    inline bool switchedOff(uint32_t toggles) { return (__builtin_popcount(~toggles) & 1) != 0; }
+    constexpr uint32_t toggled(uint32_t toggles) { return toggles & (toggles - 1); }
+
+    // How many chunks an image of `size` bytes is cut into, where the signature
+    // starts and the length of the whole file.
     constexpr uint32_t chunkCount(uint32_t size) { return (size + kChunkData - 1) / kChunkData; }
-    constexpr uint32_t fileSize(uint32_t size) { return size + chunkCount(size) * kChunkMap; }
+    constexpr uint32_t trailerAt(uint32_t size) { return size + chunkCount(size) * kChunkMap; }
+    constexpr uint32_t fileSize(uint32_t size) { return trailerAt(size) + kTrailer; }
 
     // The image bytes in chunk n.
     constexpr uint32_t chunkBytes(uint32_t size, uint32_t n)
@@ -115,7 +132,10 @@ namespace modules
     inline Verdict judge(const Header& h, uint32_t exports, uint32_t arena)
     {
         if (h.magic != kMagic) return Verdict::NotModule;
-        if (h.formatTarget != (uint32_t(kFormat) << 16 | kTargetEsp8266)) return Verdict::WrongLamp;
+        if ((h.formatTarget & 0xFFFF) != kTargetEsp8266) return Verdict::WrongLamp;
+        // Before anything the format may have changed the meaning of.
+        if (h.formatTarget >> 16 != kFormat) return Verdict::OtherAbi;
+        if (h.matrix != kMatrix) return Verdict::WrongLamp;
         if (h.abi != kAbi || h.exports > exports) return Verdict::OtherAbi;
         if (h.size > kMaxImage || h.arena > arena) return Verdict::TooLarge;
         if (h.size <= kHeaderSize || h.size % 4 != 0) return Verdict::Broken;

@@ -30,13 +30,15 @@ namespace core
 {
     // ---- text ------------------------------------------------------------
 
+    // The descriptions themselves are in flash too: an effect built as a module
+    // (src/modules) carries them along and has no RAM for constants.
     struct Font
     {
-        const uint8_t* bits;     // flash: column masks, rowBytes each, bit 0 = top row
-        const uint8_t* offsets;  // flash: first column of each glyph, 16-bit little-endian
-        uint8_t height;          // rows of the cell
-        uint8_t ascent;          // rows from the top of the cell to the baseline
-        uint8_t rowBytes;        // 1 for up to 8 rows, 2 for up to 16
+        FlashField<const uint8_t*> bits;     // flash: column masks, rowBytes each, bit 0 = top row
+        FlashField<const uint8_t*> offsets;  // flash: first column of each glyph, 16-bit little-endian
+        FlashField<uint8_t> height;          // rows of the cell
+        FlashField<uint8_t> ascent;          // rows from the top of the cell to the baseline
+        FlashField<uint8_t> rowBytes;        // 1 for up to 8 rows, 2 for up to 16
     };
 
     // FontData.cpp. Not marked CORE_PROGMEM here, as with the polar table: the
@@ -51,12 +53,12 @@ namespace core
 
     // 5x8: capitals 6 rows tall, one row of descent. About three letters fit
     // the 16x16 matrix: the classic running-text font of the Russian lamps.
-    inline constexpr Font kFont5x8{kFont5x8Bits, kFont5x8Offsets, 8, 7, 1};
+    inline constexpr Font kFont5x8 CORE_PROGMEM{kFont5x8Bits, kFont5x8Offsets, 8, 7, 1};
     // 6x10: capitals 7 rows tall, two rows of descent; the most legible of
     // the three at lamp distance, under three letters on screen.
-    inline constexpr Font kFont6x10{kFont6x10Bits, kFont6x10Offsets, 10, 8, 2};
+    inline constexpr Font kFont6x10 CORE_PROGMEM{kFont6x10Bits, kFont6x10Offsets, 10, 8, 2};
     // 7x13 bold: capitals 9 rows tall, two of descent, two letters on screen.
-    inline constexpr Font kFont7x13B{kFont7x13BBits, kFont7x13BOffsets, 13, 11, 2};
+    inline constexpr Font kFont7x13B CORE_PROGMEM{kFont7x13BBits, kFont7x13BOffsets, 13, 11, 2};
 
     // Glyph indices: 0..94 ASCII 0x20..0x7E, 95..158 А..я, then Ё ё ° № « » — ….
     constexpr uint8_t kGlyphCount = 167;
@@ -110,10 +112,10 @@ namespace core
 
     struct DigitFont
     {
-        const uint8_t* rows;     // flash: `height` bytes per glyph, bit (width-1-x) = column x
-        uint8_t width;
-        uint8_t height;
-        uint8_t glyphs = kDigitDash + 1;
+        FlashField<const uint8_t*> rows;     // flash: `height` bytes per glyph, bit (width-1-x) = column x
+        FlashField<uint8_t> width;
+        FlashField<uint8_t> height;
+        FlashField<uint8_t> glyphs{kDigitDash + 1};
     };
 
     extern const uint8_t kDigits3x5Rows[];
@@ -121,10 +123,10 @@ namespace core
     extern const uint8_t kDigits5x7Rows[];
     extern const uint8_t kDigits3x7Rows[];
 
-    inline constexpr DigitFont kDigits3x5{kDigits3x5Rows, 3, 5};   // the classic 3x5
-    inline constexpr DigitFont kDigits4x5{kDigits4x5Rows, 4, 5};   // rounded, inside a seconds ring
-    inline constexpr DigitFont kDigits5x7{kDigits5x7Rows, 5, 7};   // large
-    inline constexpr DigitFont kDigits3x7{kDigits3x7Rows, 3, 7, 14};   // the front clock, below
+    inline constexpr DigitFont kDigits3x5 CORE_PROGMEM{kDigits3x5Rows, 3, 5};   // the classic 3x5
+    inline constexpr DigitFont kDigits4x5 CORE_PROGMEM{kDigits4x5Rows, 4, 5};   // rounded, inside a seconds ring
+    inline constexpr DigitFont kDigits5x7 CORE_PROGMEM{kDigits5x7Rows, 5, 7};   // large
+    inline constexpr DigitFont kDigits3x7 CORE_PROGMEM{kDigits3x7Rows, 3, 7, 14};   // the front clock, below
 
     // The front clock: hours over minutes as large as the lamp shows them.
     // From the front one sees columns 4..11 and hardly the outermost of them,
