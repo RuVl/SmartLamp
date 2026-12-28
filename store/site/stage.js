@@ -226,6 +226,7 @@ class Lamp {
             }
         }
         this.view.draw(px);
+        this.canvas.classList.add('lit');
         if (this.light && now - this.glowAt < GLOW_MS) return;
         this.glowAt = now;
         const to = lightOf(this.view.glow ?? meanOf(px));

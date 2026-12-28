@@ -601,7 +601,7 @@ function route() {
 // ------------------------------------------------------------------- start --
 
 function trouble(title, text) {
-    $('#hero-now').textContent = '';
+    document.body.classList.add('trouble');
     $('#shelves').replaceChildren();
     $('#blank').hidden = false;
     $('#blank').replaceChildren(h('h2', {}, title), h('p', {}, text),
@@ -609,6 +609,7 @@ function trouble(title, text) {
 }
 
 async function loadCatalog() {
+    document.body.classList.remove('trouble');
     $('#blank').hidden = true;
     $('#shelves').replaceChildren(h('p', {class: 'wait'}, 'Расставляю лампы…'));
     let answer;

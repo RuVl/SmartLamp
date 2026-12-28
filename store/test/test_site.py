@@ -186,6 +186,7 @@ def test_catalogue_troubles(site, mood, title):
     site.look(f'/{mood}/')
     expect(site.shop.locator('#blank h2')).to_have_text(title)
     expect(site.shop.get_by_role('button', name='Попробовать снова')).to_be_visible()
+    expect(site.shop.locator('#hero')).to_be_hidden()
     site.errors = [e for e in site.errors if '503' not in e]
 
 

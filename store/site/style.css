@@ -306,8 +306,12 @@ a.row-name:hover { color: var(--amber); }
 .bar.unsure i { width: 30%; animation: seek 1.9s ease-in-out infinite alternate; }
 @keyframes seek { to { transform: translateX(233%); } }
 
-.no-preview canvas { visibility: hidden; }
-canvas[data-dark] { opacity: .3; }
+/* a lamp nobody has lit yet: while the page loads, or where the picture cannot run */
+canvas:not(.lit) { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1692'%3E%3Cdefs%3E%3ClinearGradient id='g'%3E%3Cstop stop-color='%232c2021'/%3E%3Cstop offset='.4' stop-color='%23514040'/%3E%3Cstop offset='1' stop-color='%23281c1d'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath fill='url(%23g)' d='M139 118h722l-22 1396a339 122 0 0 1-678 0z'/%3E%3Cellipse cx='500' cy='118' rx='361' ry='15' fill='%235f4d4b'/%3E%3C/svg%3E") center / 100% 100% no-repeat; }
+.trouble .hero, .trouble .find { display: none; }
+.trouble .mine { padding-top: 66px; }
+.trouble .blank { padding-top: 96px; }
+.trouble .mine:not([hidden]) ~ .blank { padding-top: 34px; }
 
 @media (prefers-reduced-motion: reduce) {
     *, ::before, ::after { transition: none !important; animation: none !important; }
