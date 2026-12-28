@@ -290,6 +290,8 @@ function renderMine() {
     const former = FORMER.map(fnv1a).map(byId).filter((e) => e && ['free', 'noroom'].includes(at(e).code));
     const formerSize = former.reduce((n, e) => n + at(e).flash, 0);
     const notes = [
+        // Without an effect to blame the lamp sets them all aside until the next start.
+        lamp.note && !off.length ? note('bad', 'Лампа сообщает', sentence(lamp.note)) : null,
         ...off.map((m) => note('bad', `«${m.name}» выключен`,
             'Лампа дважды подряд перезапустилась, когда он горел, поэтому больше его не включает. Остальные эффекты работают.',
             act('Включить снова', () => command('enable', [m.id], () => bridge.enable(m.id))),

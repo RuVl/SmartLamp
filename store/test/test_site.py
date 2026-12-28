@@ -293,6 +293,8 @@ def test_switched_off_foreign_and_developer(site):
     site.lamp('crashed')
     expect(site.shop.locator('.note.bad')).to_contain_text('дважды подряд перезапустилась')
     expect(site.card('Ночной поезд').locator('.tag')).to_have_text('выключен после сбоя')
+    site.lamp('skipped')
+    expect(site.shop.locator('.notes')).to_contain_text('не загружены до следующего запуска')
     site.lamp('dev')
     expect(site.shop.locator('.notes')).to_contain_text('режим разработчика')
     expect(site.shop.locator('.installed')).to_contain_text('не из магазина')
