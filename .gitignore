@@ -20,3 +20,6 @@ out/
 
 # Review copies of the schematics; the .py and .svg are the source of truth.
 docs/schematics/*.png
+
+# Working notes and specs, not published yet
+.scratch/
