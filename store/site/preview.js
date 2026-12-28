@@ -158,24 +158,29 @@ export async function loadPreview(url = new URL('preview.wasm', import.meta.url)
 // more than fits its share of a frame: on a slow phone the cards take turns -
 // each runs at the right speed, with fewer frames - and scrolling stays smooth.
 
-const BUDGET_MS = 7;
-const LONGEST_STEP_MS = 100; // as on the lamp: a pause is not caught up with
+const BUDGET_MS = 9;
+const LONGEST_STEP_MS = 250; // a card's turn may be that long in coming; a pause is not caught up with
 const players = new Set();
 let queue = [];              // whose turn it is, longest waiting first
 let running = 0;
+let cardMs = 1;              // what a card costs here, lately
 
 function loop(now) {
     running = 0;
     if (!players.size || document.hidden) return; // visibilitychange starts it again
-    const deadline = performance.now() + BUDGET_MS;
-    const waiting = [];
+    const began = performance.now();
+    let drawn = 0;
+    queue = queue.filter((p) => players.has(p));
     for (const p of queue) {
-        if (!players.has(p)) continue;
-        if (performance.now() < deadline) p.tick(now); // the first always gets its turn
-        waiting.push(p);
+        if (drawn && ((drawn + 1) * cardMs > BUDGET_MS || performance.now() - began > BUDGET_MS)) break;
+        if (p.tick(now)) drawn++;
     }
-    waiting.sort((a, b) => a.drawn - b.drawn);
-    queue = waiting;
+    queue.sort((a, b) => a.drawn - b.drawn);
+    // The lamps draw in a microtask of their own, asked for above: only after
+    // it is the cost known.
+    if (drawn) queueMicrotask(() => {
+        cardMs += ((performance.now() - began) / drawn - cardMs) * 0.1;
+    });
     running = requestAnimationFrame(loop);
 }
 
@@ -207,24 +212,25 @@ export function play(view, lamp, {fps = 30, skip = 4000, motion = 'auto'} = {}) 
 
     const player = {
         drawn: 0, // when it last had its turn, for the loop's order
+        /** Its turn; true if there was something to draw. */
         tick(now) {
             if (!lamp.visible) {
                 last = 0;
-                return;
+                return false;
             }
-            if (last && now - last < interval) return;
+            if ((still && started) || (last && now - last < interval)) return false;
             player.drawn = now;
             if (!started) {
                 started = true;
                 view.skip(skip);
                 lamp.draw(view.pixels);
                 last = now;
-                return;
+                return true;
             }
-            if (still) return;
             view.step(last ? Math.min(now - last, LONGEST_STEP_MS) : 1000 / 60);
             last = now;
             lamp.draw(view.pixels);
+            return true;
         },
     };
 

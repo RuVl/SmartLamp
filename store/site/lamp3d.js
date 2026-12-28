@@ -488,13 +488,14 @@ class Gpu {
 // The same light on a coarse grid over the tube's outline, stretched into it by
 // the browser. What each LED adds to each cell depends only on the view, and
 // all cards of a page share one.
-const GRID = [28, 48];
+const FINE = [28, 48];   // 3.6 x 4.2 mm: single LEDs still show
+const COARSE = [16, 28]; // for a card, where a cell is a few pixels anyway
 const NEGLIGIBLE = 0.02; // against ~100 for the whole matrix: a lit LED's far tail
 
 const softViews = new Map();
 
-function softView(camera, spin) {
-    const key = [...camera.half, spin].map((v) => v.toFixed(3)).join();
+function softView(camera, spin, grid) {
+    const key = [...camera.half, spin, grid[0]].map((v) => v.toFixed(3)).join();
     const cached = softViews.get(key);
     if (cached) return cached;
 
@@ -517,7 +518,7 @@ function softView(camera, spin) {
     const xs = front.map((p) => p[0]), ys = front.map((p) => p[1]);
     const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 
-    const [gw, gh] = GRID;
+    const [gw, gh] = grid;
     const cells = Array.from({length: 256}, () => ({at: [], weight: []}));
     for (let j = 0; j < gh; j++)
         for (let i = 0; i < gw; i++) {
@@ -553,13 +554,41 @@ function softView(camera, spin) {
     return view;
 }
 
-let softCanvas = null;
-const softLight = new Float32Array(GRID[0] * GRID[1] * 3);
+// display() of every light there is, by its square root: the eye's own steps
+// are finest in the dark. 1 is full white; more only saturates.
+const SHADES = 2048;
+const shadeTables = new Map();
+
+function shadesFor(exposure) {
+    let t = shadeTables.get(exposure);
+    if (!t) shadeTables.set(exposure, t = Uint8Array.from({length: SHADES + 1}, (_, i) => Math.round(display((i / SHADES) ** 2, exposure))));
+    return t;
+}
+
+const softCanvases = new Map();
+
+function softCanvas(grid) {
+    let soft = softCanvases.get(grid);
+    if (!soft) {
+        const canvas = document.createElement('canvas');
+        [canvas.width, canvas.height] = grid;
+        const context = canvas.getContext('2d', {willReadFrequently: true}); // written every frame: keep it in memory
+        const image = context.createImageData(...grid);
+        image.data.fill(255);
+        soft = {canvas, context, image, light: new Float32Array(grid[0] * grid[1] * 3)};
+        softCanvases.set(grid, soft);
+    }
+    return soft;
+}
 
 function drawSoft(lamp) {
     const {canvas, context: c, leds, exposure} = lamp;
     const w = canvas.width, h = canvas.height;
-    const view = softView(cameraFor(w, h, lamp.zoom), lamp.spin);
+    const camera = cameraFor(w, h, lamp.zoom);
+    // The tube is 100 mm wide, 634 mm away.
+    const grid = 100 / 634 / camera.half[0] / 2 * w > 200 ? FINE : COARSE;
+    const view = softView(camera, lamp.spin, grid);
+    const soft = softCanvas(grid), softLight = soft.light;
     softLight.fill(0);
     const lid = [0, 0, 0];
     for (let i = 0; i < 256; i++) {
@@ -576,33 +605,30 @@ function drawSoft(lamp) {
         lid[1] += g * view.top[i];
         lid[2] += b * view.top[i];
     }
-    if (!softCanvas) {
-        softCanvas = document.createElement('canvas');
-        [softCanvas.width, softCanvas.height] = GRID;
-    }
-    const small = softCanvas.getContext('2d');
-    const image = small.createImageData(...GRID);
-    for (let i = 0, o = 0; o < image.data.length; i += 3, o += 4) {
-        for (let k = 0; k < 3; k++) image.data[o + k] = display(softLight[i + k], exposure);
-        image.data[o + 3] = 255;
-    }
-    small.putImageData(image, 0, 0);
+    const shades = shadesFor(exposure), out = soft.image.data;
+    for (let i = 0, o = 0; o < out.length; i += 3, o += 4)
+        for (let k = 0; k < 3; k++) out[o + k] = shades[Math.min(Math.sqrt(Math.max(softLight[i + k], 0)), 1) * SHADES | 0];
+    soft.context.putImageData(soft.image, 0, 0);
 
     c.globalCompositeOperation = 'source-over';
     c.clearRect(0, 0, w, h);
     if (lamp.table) {
-        // The table fades from the lamp's light at its foot to the dark.
+        // A pool of light around the foot, as flat as the table looks from here.
         const light = spill(leds);
-        const far = `rgb(${BACKGROUND.map((v) => v * 255)})`;
-        const near = `rgb(${light.map((v, k) => encode((Math.max(v, 0) * 2.2 + AMBIENT) * TABLE_COLOR[k] / Math.PI))})`;
-        const [fx, fy] = [view.foot[0] * w, view.foot[1] * h];
-        const glow = c.createRadialGradient(fx, fy, 0, fx, fy, w * 0.9);
-        glow.addColorStop(0, near);
-        glow.addColorStop(1, far);
-        c.fillStyle = far;
+        const near = light.map((v, k) => encode((Math.max(v, 0) * 2.2 + AMBIENT) * TABLE_COLOR[k] / Math.PI));
+        c.fillStyle = `rgb(${BACKGROUND.map((v) => v * 255)})`;
         c.fillRect(0, 0, w, h);
+        c.save();
+        c.translate(view.foot[0] * w, view.foot[1] * h);
+        c.scale(1, 0.36);
+        const radius = 0.62 * w * lamp.zoom;
+        const glow = c.createRadialGradient(0, 0, 0, 0, 0, radius);
+        glow.addColorStop(0, `rgba(${near}, 1)`);
+        glow.addColorStop(0.35, `rgba(${near}, 0.7)`);
+        glow.addColorStop(1, `rgba(${near}, 0)`);
         c.fillStyle = glow;
-        c.fillRect(0, h * 0.42, w, h);
+        c.fillRect(-radius, -radius, 2 * radius, 2 * radius);
+        c.restore();
     }
     const path = (points) => {
         c.beginPath();
@@ -615,7 +641,7 @@ function drawSoft(lamp) {
     c.imageSmoothingEnabled = true;
     c.imageSmoothingQuality = 'high';
     const [x0, y0, x1, y1] = view.box;
-    c.drawImage(softCanvas, x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h);
+    c.drawImage(soft.canvas, x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h);
     c.restore();
     path(view.lid);
     c.fillStyle = `rgb(${lid.map((v) => display(v, exposure))})`;
