@@ -49,6 +49,12 @@ namespace hal
                 strings_[key] = value;
             }
 
+            void remove(uint32_t key) override
+            {
+                ints_.erase(key);
+                strings_.erase(key);
+            }
+
         private:
             std::unordered_map<uint32_t, uint32_t> ints_;
             std::unordered_map<uint32_t, std::string> strings_;
