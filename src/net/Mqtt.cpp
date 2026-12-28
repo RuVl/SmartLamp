@@ -102,6 +102,7 @@ namespace net::mqtt
         constexpr uint8_t kDueLight = 1;     // HA light config: one category's effects
         constexpr uint8_t kDueCategory = 2;  // HA select config: the categories
         constexpr uint8_t kDueState = 4;
+        constexpr uint8_t kDueExtras = 8;    // HA: the small entities, extraConfig()
         constexpr uint32_t kDueRetryMs = 100;
         constexpr uint8_t kDueMaxTries = 30; // ~3 s; then the message is dropped, loudly
         constexpr uint8_t kNoCategory = 0xFF;
@@ -111,6 +112,7 @@ namespace net::mqtt
         uint32_t g_dueLastMs = 0;
         // The category whose effects the published light config lists.
         uint8_t g_lightCategory = kNoCategory;
+        uint8_t g_extra = 0; // the next of extraConfig()'s entities to publish
 
         bool publish(const String& topic, const String& payload, bool retain)
         {
@@ -265,6 +267,67 @@ namespace net::mqtt
             return publish(String(F("homeassistant/select/")) + name + F("/category/config"), serialize(doc), true);
         }
 
+        // The small entities of the same Home Assistant device, a message each.
+        // Another one is a row here; the light config has named the device.
+        struct Extra
+        {
+            const __FlashStringHelper* component;
+            const __FlashStringHelper* id;
+            const __FlashStringHelper* members; // what is its own in the JSON
+        };
+
+        bool extraConfig(uint8_t i, Extra& e)
+        {
+            switch (i)
+            {
+            case 0:
+                e = {F("select"), F("carousel"),
+                     F("\"name\":\"Менять эффекты\",\"cmd_t\":\"~/cmd/carousel\",\"stat_t\":\"~/state\""
+                       ",\"ops\":[\"Выкл\",\"5 минут\",\"15 минут\",\"30 минут\",\"60 минут\"]"
+                       ",\"val_tpl\":\"{{ value_json.carousel ~ ' минут' if value_json.carousel else 'Выкл' }}\"")};
+                return true;
+            case 1:
+                e = {F("switch"), F("shuffle"),
+                     F("\"name\":\"Вперемешку\",\"cmd_t\":\"~/cmd/shuffle\",\"pl_on\":\"1\",\"pl_off\":\"0\""
+                       ",\"stat_t\":\"~/state\",\"val_tpl\":\"{{ '1' if value_json.shuffle else '0' }}\"")};
+                return true;
+            case 2:
+                e = {F("switch"), F("favourite"),
+                     F("\"name\":\"В избранном\",\"cmd_t\":\"~/cmd/favourite\",\"pl_on\":\"1\",\"pl_off\":\"0\""
+                       ",\"stat_t\":\"~/state\",\"val_tpl\":\"{{ '1' if value_json.favourite else '0' }}\"")};
+                return true;
+            case 3:
+                e = {F("button"), F("next"), F("\"name\":\"Следующий эффект\",\"cmd_t\":\"~/cmd/next\"")};
+                return true;
+            default: return false;
+            }
+        }
+
+        bool publishExtra(const Extra& e)
+        {
+            const String& name = lampName();
+            const auto write = [&](auto&& o)
+            {
+                o.raw(F("{\"uniq_id\":\""));
+                o.body(name.c_str(), false);
+                o.raw('-');
+                o.raw(e.id);
+                o.raw(F("\",\"~\":\"lamp/"));
+                o.body(name.c_str(), false);
+                o.raw(F("\",\"avty_t\":\"~/avail\",\"dev\":{\"ids\":["));
+                quoted(o, name.c_str(), false);
+                o.raw(F("]},"));
+                o.raw(e.members);
+                o.raw('}');
+            };
+            Counter count;
+            write(count);
+            String payload;
+            if (!payload.reserve(count.n)) return false;
+            write(Writer{payload});
+            return publish(String(F("homeassistant/")) + e.component + '/' + name + '/' + e.id + F("/config"), payload, true);
+        }
+
         bool publishStateNow()
         {
             app::Lamp& lamp = app::lamp();
@@ -278,6 +341,9 @@ namespace net::mqtt
                 doc["effect"] = fs(fx->name());
                 doc["category"] = fs(core::categoryName(fx->category()));
             }
+            doc[F("favourite")] = fx != nullptr && lamp.favourites().has(fx->id());
+            doc[F("carousel")] = lamp.carousel();
+            doc[F("shuffle")] = lamp.shuffle();
             JsonObject params = doc["params"].to<JsonObject>();
             // Momentary kinds (a button, a spring joystick) and the text marker
             // have no state to report; the packed kinds go out unsigned.
@@ -321,6 +387,12 @@ namespace net::mqtt
                 sent = publishStateNow();
                 if (sent) g_due &= uint8_t(~kDueState);
             }
+            if (sent && (g_due & kDueExtras))
+            {
+                Extra e{};
+                if (!extraConfig(g_extra, e)) g_due &= uint8_t(~kDueExtras);
+                else if ((sent = publishExtra(e))) ++g_extra;
+            }
             if (sent || ++g_dueTries < kDueMaxTries)
             {
                 if (sent) g_dueTries = 0;
@@ -333,10 +405,12 @@ namespace net::mqtt
             // but only it: the ones behind it were never tried, and the
             // category config is queued once per connection. The light config
             // is marked as sent so it is not retried until the category changes.
-            const uint8_t refused = g_due & kDueLight ? kDueLight : g_due & kDueCategory ? kDueCategory : kDueState;
+            const uint8_t refused = g_due & kDueLight ? kDueLight : g_due & kDueCategory ? kDueCategory
+                : g_due & kDueState ? kDueState : kDueExtras;
             logWarn(String(F("MQTT: сообщение не помещается в буфер TCP, пропущено (")) + refused + ')');
             if (refused == kDueLight && fx != nullptr) g_lightCategory = uint8_t(fx->category());
-            g_due &= uint8_t(~refused);
+            if (refused == kDueExtras) ++g_extra; // only this one of them
+            else g_due &= uint8_t(~refused);
             g_dueTries = 0;
         }
 
@@ -345,6 +419,8 @@ namespace net::mqtt
         void handleCommand(const char* cmd, const String& value)
         {
             app::Lamp& lamp = app::lamp();
+            // The name stays in flash; a plain literal would sit in RAM.
+            const auto is = [cmd](PGM_P name) { return strcmp_P(cmd, name) == 0; };
 
             if (strcmp(cmd, "on") == 0)
             {
@@ -364,6 +440,14 @@ namespace net::mqtt
                 if (!lamp.selectCategory(value.c_str()))
                     logWarn(String(F("MQTT: неизвестная категория ")) + value);
             }
+            else if (is(PSTR("next"))) lamp.nextEffect();
+            else if (is(PSTR("favourite")))
+            {
+                if (!lamp.setFavourite(value.toInt() != 0)) logWarn(F("MQTT: в избранном нет места"));
+            }
+            // "15", or Home Assistant's "15 минут" and "Выкл".
+            else if (is(PSTR("carousel"))) lamp.setCarousel(value.toInt());
+            else if (is(PSTR("shuffle"))) lamp.setShuffle(value.toInt() != 0);
             else if (strncmp(cmd, "param/", 6) == 0)
             {
                 // A number, "#ff8000", "20..80", "30,-50"; any payload presses a
@@ -518,7 +602,8 @@ namespace net::mqtt
             client.subscribe((g_cmdPrefix + '#').c_str(), 1);
             publish(topic("avail"), F("online"), true);
             g_lightCategory = kNoCategory;
-            g_due = kDueLight | kDueCategory | kDueState;
+            g_due = kDueLight | kDueCategory | kDueState | kDueExtras;
+            g_extra = 0;
             g_dueTries = 0;
         }
 

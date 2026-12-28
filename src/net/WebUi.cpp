@@ -252,6 +252,40 @@ namespace net::web
                 lamp.selectEffect(core::Registry::at(category, g_uiEffect));
         }
 
+        // A change here decides which of these widgets are shown, hence the
+        // page rebuilds. Values go by pointer: nothing is in the database
+        // until the owner touches it.
+        void buildFavourites(sets::Builder& b)
+        {
+            app::Lamp& lamp = app::lamp();
+            const core::EffectInfo* current = lamp.selectedEffect();
+            if (current == nullptr) return;
+            const core::Favourites marked = lamp.favourites();
+
+            bool on = marked.has(current->id());
+            if (!on && !marked.hasRoom())
+                b.Label(F("В избранном уже 16 эффектов"));
+            else if (b.Switch(kIdFavourite, F("В избранном"), &on))
+                g_reloadPending = lamp.setFavourite(on);
+
+            uint8_t step = 0;
+            while (core::Carousel::kSteps[step] != lamp.carousel()) ++step;
+            if (b.Select(kIdCarousel, F("Менять эффекты"), F("Выкл;5 минут;15 минут;30 минут;60 минут"), &step) &&
+                step < sizeof(core::Carousel::kSteps))
+            {
+                lamp.setCarousel(core::Carousel::kSteps[step]);
+                g_reloadPending = true;
+            }
+            if (lamp.carousel() == 0) return;
+            if (marked.present() < 2)
+            {
+                b.Label(F("Добавьте в избранное хотя бы два"));
+                return;
+            }
+            bool shuffle = lamp.shuffle();
+            if (b.Switch(kIdShuffle, F("Вперемешку"), &shuffle)) lamp.setShuffle(shuffle);
+        }
+
         void buildLampMenu(sets::Builder& b)
         {
             app::Lamp& lamp = app::lamp();
@@ -265,6 +299,7 @@ namespace net::web
                 lamp.setBrightness(uint8_t(db.get(app::keys::kBrightness).toInt()));
 
             buildEffectSelects(b);
+            buildFavourites(b);
 
             // Everything below comes from the effect's Param declarations. The keys
             // are the same ones Lamp reads the parameters back from at boot.

@@ -51,8 +51,9 @@ PAGE_SELECT = 48         # one Select widget without its label and options (same
 # widget; a Text is an Input whose value is the whole text slot (added below).
 PAGE_KIND_EXTRA = {"Range": 16, "Joystick": 24, "Text": 8}
 # Heap that is not in the 2026-09-19 measurement (estimate): the text slot as a
-# GyverDB string entry (core::kTextMax + entry header) and SNTP's UDP pcb.
-IDLE_ADDED = 64 + 16 + 48
+# GyverDB string entry (core::kTextMax + entry header), SNTP's UDP pcb, and the
+# 8 B database entries of 16 favourites, the carousel and its order.
+IDLE_ADDED = 64 + 16 + 48 + 18 * 8
 # The lamp name is the owner's; discovery is checked with a name this long
 # (the default is "lamp-" + 4 hex digits = 9).
 LAMP_NAME_CHECK = 16
@@ -279,10 +280,13 @@ def page_model(root):
     zone_options = ";".join(zone_text(q * 15) for q in quarters)
     system = PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
         " · кадр эффекта 12,3 мс (макс 45,6)")
+    # "В избранном", "Менять эффекты" and, with the carousel on, "Вперемешку".
+    label, options = re.search(r'b\.Select\(kIdCarousel,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui).groups()
+    favourites = 3 * PAGE_SELECT + B(label) + B(options) + B("В избранном") + B("Вперемешку")
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
-        per_effect[name] = (PAGE_FIXED + system + cat_options + fx_options[cat] + 120 + widgets
+        per_effect[name] = (PAGE_FIXED + system + favourites + cat_options + fx_options[cat] + 120 + widgets
                             + log_total + log_widgets * 16)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # pushLog: journal + 2 status strings + 2 LEDs, then a copy in the WS queue
@@ -339,7 +343,7 @@ def check(source, target, env):
         n_effects, n_categories, largest_name, largest_count))
     print("  heap at boot            %6d  exact   DRAM_END - _heap_start" % heap0)
     print("  idle, everything up    -%6d  measured 2026-09-19 (includes NeoPixelBus %d B, %d-step)" % (IDLE_TAKEN, neo, steps))
-    print("  text slot, SNTP        -%6d  estimate (not in the measurement above)" % IDLE_ADDED)
+    print("  text slot, SNTP, marks -%6d  estimate (not in the measurement above)" % IDLE_ADDED)
     print("  = free at idle          %6d" % free_idle)
     print("  page build peak        -%6d  model   page %d B (%s, %d Log x %d) = %d chunks of %d" % (
         build_peak, page, worst_name, log_widgets, log_bytes, chunks, PACKET_SIZE))
