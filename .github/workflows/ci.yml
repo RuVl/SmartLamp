@@ -27,7 +27,7 @@ jobs:
   host:
     name: Тесты на компьютере
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +37,13 @@ jobs:
       - run: pio test -e native
       - run: pio run -e sim
       - run: python3 tools/tests/test_store.py
+      - name: Песочница
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          # Ubuntu 24.04 lets only listed programs make a sandbox without root.
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --unshare-all true
       - name: Проверка чужих эффектов держит удар
         run: |
           pio pkg install -g -p "$ESP8266_PLATFORM"
