@@ -110,7 +110,7 @@ namespace
             fir(f);
             house(f, 5, 6, 4);
             eaves(f);
-            for (uint8_t y : {uint8_t(kChimneyY - 1), kChimneyY}) f.at(kChimneyX, y) = CRGB(40, 12, 4);
+            for (uint8_t y = kChimneyY - 1; y <= kChimneyY; ++y) f.at(kChimneyX, y) = CRGB(40, 12, 4);
             house(f, 13, 4, 3);
             snow(f, moved);
             // The warm lights last: a flake in front of one turns it pink.
@@ -379,7 +379,7 @@ namespace
                 core::plot(f, x + i, 1, CRGB(120, 52, 10), core::Blend::Over, uint16_t(on * 3 / 4));
                 core::plot(f, x + i, 0, CRGB(70, 28, 6), core::Blend::Over, uint16_t(on / 2));
             }
-            for (int8_t side : {int8_t(-1), int8_t(2)})
+            for (int8_t side = -1; side <= 2; side += 3)
                 core::plot(f, x + side, 1, CRGB(80, 34, 8), core::Blend::Over, uint16_t(on / 3));
         }
 

@@ -29,4 +29,6 @@ namespace app::keys
     // Which set of effect defaults the saved values were last brought up to
     // (app/Defaults.cpp).
     constexpr uint32_t kDefaults = 0x64656676; // 'defv'
+    // Developer mode: unsigned effect modules are accepted (src/modules).
+    constexpr uint32_t kDeveloper = 0x6465766d; // 'devm'
 }

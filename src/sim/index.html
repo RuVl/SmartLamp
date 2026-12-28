@@ -795,7 +795,8 @@
 
     // The lamp's clock, refreshed once a second: the host time in the simulator.
     setInterval(async () => {
-        const state = await (await fetch('/api/state')).json();
+        const state = await fetch('/api/state').then(r => r.json(), () => null);
+        if (!state) return; // restarting
         document.getElementById('clock').textContent = state.clock || 'не задано';
     }, 1000);
 
@@ -825,6 +826,13 @@
     let n = 0, t = performance.now();
     const events = new EventSource('/events');
     events.addEventListener('state', load);
+    // Back after a restart, simulated or real: the catalogue may have changed.
+    let lost = false;
+    events.onerror = () => lost = true;
+    events.onopen = () => {
+        if (lost) load();
+        lost = false;
+    };
     events.onmessage = e => {
         const h = e.data;
         for (let i = 0; i < 256; i++) {
