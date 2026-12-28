@@ -5,6 +5,7 @@ store/site/lamp3d.js).
   python3 tools/wasm_check.py frames     # the same frames as the host renderer?
   python3 tools/wasm_check.py model      # the same lamp as in the simulator?
   python3 tools/wasm_check.py serve      # a page to look at: http://localhost:8267
+  uv run --no-project --with playwright --with pillow tools/wasm_check.py browser
 
 `frames` needs node. It plays every effect in WebAssembly and in the host
 renderer behind tools/preview.py ([env:preview]) with the same seed, params,
@@ -13,12 +14,18 @@ midnight, and twice with every param set at random. The previews run
 interleaved, as cards of one page do. Frames must be equal byte for byte. It
 prints the module's size and the time of a frame as well.
 
+`browser` needs a Chromium that Playwright has installed, a GPU and, for the
+simulator's three.js, the internet. It draws the same frames with lamp3d.js and
+with the simulator's own page and compares the pictures (they go to
+out/wasm_check.png: simulator, WebGL, fallback), then counts the frames a second
+each card gets on a phone's and a desktop's window with the processor slowed
+down six times. A phone's GPU it cannot imitate.
+
 `serve` shows src/wasm/test.html, which is not part of the storefront.
 """
 
 import argparse
 import calendar
-import functools
 import gzip
 import http.server
 import json
@@ -175,6 +182,127 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def server(port):
+    return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+# ---------------------------------------------------------------- browser ----
+GPU = ["--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist"]
+SHOWN = ["Белый свет", "Огонь", "Океан", "Светлячки", "Гирлянда", "Шум 3D"]
+TAKE_FRAMES = """names => names.map(name => {
+    const view = lib.create(lib.effects().find(e => e.name === name).id, {seed: 3, time: 1767616496000});
+    view.skip(9000);
+    const pixels = [...view.pixels];
+    view.free();
+    return pixels;
+})"""
+DRAW = """([pixels, mode]) => {
+    document.getElementById('shot')?.remove();
+    const canvas = document.createElement('canvas');
+    canvas.id = 'shot';
+    canvas.style = 'position: fixed; left: 0; top: 0; width: 420px; height: 520px; z-index: 9';
+    document.body.append(canvas);
+    mountLamp(canvas, {mode}).draw(new Uint8Array(pixels));
+}"""
+
+
+def simulator_page(browser):
+    """The simulator's page without the simulator: it is sent frames by hand."""
+    state = json.dumps({"categories": [], "effect": "", "category": "", "brightness": 50, "limit": 3000,
+                        "params": [], "text": "", "clock": ""})
+    with open(os.path.join(ROOT, "src/sim/index.html")) as f:
+        html = f.read()
+
+    def answer(route):
+        path = route.request.url.split(".test", 1)[1]
+        if path == "/":
+            route.fulfill(body=html, content_type="text/html")
+        elif path == "/api/state":
+            route.fulfill(body=state, content_type="application/json")
+        else:
+            route.fulfill(status=204)
+
+    page = browser.new_page(viewport={"width": 1280, "height": 1100})
+    page.route("http://sim.test/**", answer)
+    page.goto("http://sim.test/")
+    page.wait_for_selector("#view canvas", timeout=30000)
+    page.evaluate("document.getElementById('reset').style.display = 'none'")
+    return page
+
+
+def compare_pictures(browser, url):
+    from io import BytesIO
+
+    from PIL import Image, ImageChops
+
+    def shot(page, what):
+        page.wait_for_timeout(600)
+        im = Image.open(BytesIO(page.locator(what).screenshot())).convert("RGB")
+        return im.crop((0, 0, 420, 520))
+
+    ours = browser.new_page(viewport={"width": 1280, "height": 1100})
+    ours.goto(url + "?cards=0")
+    ours.wait_for_function("() => !!window.mountLamp")
+    frames = ours.evaluate(TAKE_FRAMES, SHOWN)
+    sim = simulator_page(browser)
+    sheet = Image.new("RGB", (3 * 420, 520 * len(SHOWN)))
+    ok = True
+    for row, (name, pixels) in enumerate(zip(SHOWN, frames)):
+        sim.evaluate("hex => simShowFrame(hex)", bytes(pixels).hex())
+        reference = shot(sim, "#view canvas")
+        sheet.paste(reference, (0, row * 520))
+        line = f"  {name}:"
+        for column, (mode, limit) in enumerate((("auto", 0.2), ("2d", 4)), 1):
+            ours.evaluate(DRAW, [pixels, mode])
+            picture = shot(ours, "#shot")
+            sheet.paste(picture, (column * 420, row * 520))
+            counts = ImageChops.difference(reference, picture).histogram()
+            total = 420 * 520 * 3
+            mean = sum((i % 256) * n for i, n in enumerate(counts)) / total
+            ok = ok and mean < limit
+            line += f" {'WebGL' if mode == 'auto' else 'fallback'} differs by {mean:.2f} levels on average;"
+        print(line.rstrip(";"))
+    sheet.save(os.path.join(ROOT, "out", "wasm_check.png"))
+    return ok
+
+
+def measure_cards(browser, url):
+    for window, ratio in (((412, 915), 2.6), ((1280, 1100), 1)):
+        for mode in ("", "&2d"):
+            context = browser.new_context(viewport={"width": window[0], "height": window[1]}, device_scale_factor=ratio)
+            page = context.new_page()
+            page.goto(url + "?big=0" + mode)
+            context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": 6})
+            page.wait_for_timeout(9000)
+            f = page.evaluate("window.figures")
+            print(f"  {window[0]}x{window[1]}, {'fallback' if mode else 'WebGL'}, processor 6x slower: {f['cards']} cards "
+                  f"at {f['perCard']:.0f} frames/s each, the page at {f['page']:.0f}")
+            context.close()
+
+
+def check_browser():
+    import glob
+    import threading
+
+    from playwright.sync_api import sync_playwright
+
+    if not os.path.exists(wasm.OUT):
+        wasm.build()
+    http_server = server(0)
+    threading.Thread(target=http_server.serve_forever, daemon=True).start()
+    url = f"http://localhost:{http_server.server_port}/"
+    found = sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome")))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=found[-1] if found else None, args=GPU)
+        try:
+            ok = compare_pictures(browser, url)
+            measure_cards(browser, url)
+        finally:
+            browser.close()
+            http_server.shutdown()
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -182,6 +310,7 @@ def main():
     f.add_argument("--wasm", help="a built module; built afresh by default")
     f.add_argument("--seconds", type=int, default=10, help="of each run; more finds what happens rarely")
     sub.add_parser("model", help="compare the lamp's model with the simulator's")
+    sub.add_parser("browser", help="compare the picture with the simulator's, count frames a second")
     s = sub.add_parser("serve", help="serve the test page")
     s.add_argument("--port", type=int, default=8267)
     a = ap.parse_args()
@@ -189,9 +318,11 @@ def main():
         ok = check_frames(os.path.abspath(a.wasm) if a.wasm else wasm.build(), a.seconds)
     elif a.cmd == "model":
         ok = check_model()
+    elif a.cmd == "browser":
+        ok = check_browser()
     else:
         print(f"http://localhost:{a.port}")
-        http.server.ThreadingHTTPServer(("127.0.0.1", a.port), functools.partial(Handler)).serve_forever()
+        server(a.port).serve_forever()
         ok = True
     sys.exit(0 if ok else 1)
 
