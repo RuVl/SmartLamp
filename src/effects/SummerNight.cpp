@@ -157,7 +157,7 @@ namespace
             {
                 const Q8 r = run - i * 150;
                 if (r < 0) break;
-                CRGB c(230, 220, 200);
+                CRGB c = core::rgb(230, 220, 200);
                 c.nscale8(scale8(life, uint8_t(255 - i * 42)));
                 core::pointWu(f, Q8(meteorX_) * 16 + dir * r, core::q8(15) - r * 5 / 8, c, core::Blend::Max);
             }

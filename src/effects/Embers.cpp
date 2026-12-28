@@ -283,7 +283,7 @@ namespace
             const Q8 y = sparkY_ + Q8((rise - 128) * 2 * 9);
             const Q8 x = sparkX_ + core::q8Sin(uint16_t(t * 330u), Q8(t));
             const uint8_t life = t < 30 ? uint8_t(t * 8) : uint8_t(255 - (t - 30));
-            CRGB c(255, 95, 12);
+            CRGB c = core::rgb(255, 95, 12);
             c = blend(CRGB(150, 10, 0), c, life).nscale8(life);
             core::discWu(f, core::wrapQ8(x), y, core::q8(0.7), c, core::Blend::Max);
         }

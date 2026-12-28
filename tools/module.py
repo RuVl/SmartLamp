@@ -106,6 +106,13 @@ def write_stubs(path, names):
     path.write_text("\n".join(lines) + "\n")
 
 
+def forbidden(tc, elf, work):
+    """The constants a module cannot have, as the numbers their author wrote."""
+    tc.tool("objcopy", "-O", "binary", "-j", ".forbidden", elf, work / "forbidden.bin")
+    data = (work / "forbidden.bin").read_bytes()
+    return " ".join(map(str, data[:24])) + (" ..." if len(data) > 24 else "")
+
+
 def build(tc, src, out_dir, version, tmp):
     text = src.read_text(encoding="utf-8")
     m = re.search(r'^REGISTER_EFFECT\((\w+), *"([^"]+)", *(\w+)\)', text, re.M)
@@ -127,7 +134,8 @@ def build(tc, src, out_dir, version, tmp):
              work / "effect.o", tmp / "stubs.o", *tmp.glob("const_*.o"), "-o", elf])
         sizes = tc.tool("size", "-A", elf)
         if re.search(r"^\.forbidden\s+[1-9]", sizes, re.M):
-            raise ModuleError("has data that needs RAM (.data/.bss/.rodata): mark constants CORE_PROGMEM")
+            raise ModuleError(f"has data that needs RAM, bytes {forbidden(tc, elf, work)}: write a colour as "
+                              "core::rgb(), a list in a loop as a plain loop, a table as CORE_PROGMEM")
         binary = work / f"{n}.bin"
         tc.tool("objcopy", "-O", "binary", "-j", ".image", elf, binary)
         images.append(binary.read_bytes())

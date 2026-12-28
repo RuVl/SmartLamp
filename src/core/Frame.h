@@ -13,6 +13,19 @@
 
 namespace core
 {
+    // A colour from constants, for a named variable: `CRGB c = core::rgb(12, 6, 3);`.
+    // CRGB's own constructor is constexpr, and from it GCC makes a constant in
+    // .rodata that it copies byte by byte. In the firmware that costs RAM; an
+    // effect built as a module has no RAM of its own and cannot be linked.
+    inline __attribute__((always_inline)) CRGB rgb(uint8_t r, uint8_t g, uint8_t b)
+    {
+        CRGB c;
+        c.r = r;
+        c.g = g;
+        c.b = b;
+        return c;
+    }
+
     class Frame
     {
     public:

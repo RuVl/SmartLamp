@@ -282,9 +282,9 @@ namespace
             CRGB lit;
             // White by day, pink at the ends of it, fading into a dark veil
             // through the twilight - no step anywhere on the way.
-            const CRGB day = CRGB(130, 145, 165);
-            const CRGB pink = CRGB(220, 70, 46);
-            const CRGB veil = CRGB(14, 16, 28);
+            const CRGB day = core::rgb(130, 145, 165);
+            const CRGB pink = core::rgb(220, 70, 46);
+            const CRGB veil = core::rgb(14, 16, 28);
             constexpr int32_t kPink = -12 * 256, kDay = 26 * 256, kVeil = -30 * 256;
             if (e >= kDay) lit = day;
             else if (e > kPink) lit = blend(pink, day, uint8_t((e - kPink) * 255 / (kDay - kPink)));

@@ -269,10 +269,10 @@ namespace
                 for (uint8_t x = y < 6 ? 5 : 6; x <= (y < 6 ? 10 : 9); ++x)
                     f.at(x, y) = (y < 7 && x > 6 && x < 9) ? bib_ : c;
             // The shadow under the chin keeps the face and the bib apart.
-            for (uint8_t x : {uint8_t(7), uint8_t(8)}) f.at(x, 8) = CRGB(coat_).nscale8_video(150);
+            for (uint8_t x = 7; x <= 8; ++x) f.at(x, 8) = CRGB(coat_).nscale8_video(150);
             // Breathing in fills the flanks out, the chest most of all.
-            for (uint8_t x : {uint8_t(4), uint8_t(11)}) core::plot(f, x, 4, c, core::Blend::Over, uint16_t(breath * 3 / 8));
-            for (uint8_t x : {uint8_t(5), uint8_t(10)})
+            for (uint8_t x = 4; x <= 11; x += 7) core::plot(f, x, 4, c, core::Blend::Over, uint16_t(breath * 3 / 8));
+            for (uint8_t x = 5; x <= 10; x += 5)
             {
                 core::plot(f, x, 6, c, core::Blend::Over, uint16_t(90 + breath * 5 / 8));
                 core::plot(f, x, 7, c, core::Blend::Over, uint16_t(breath / 2));
@@ -360,7 +360,7 @@ namespace
             const CRGB c = blend(CRGB(eye).nscale8_video(uint8_t(120 + scale8(open, 135))), CRGB(coat_).nscale8_video(90), blink);
             const Q8 ey = core::q8(kHeadY + 1) + (gazeY_ >> 8) / 4;
             const Q8 look = dx + (gazeX_ >> 8) * 3 / 8;
-            for (uint8_t e : {uint8_t(1), uint8_t(4)})
+            for (uint8_t e = 1; e <= 4; e += 3)
             {
                 core::pointWu(f, core::q8(kHeadX + e) + look, ey, c, core::Blend::Over);
                 const int32_t corner = kHeadX + (e == 1 ? 0 : 5);

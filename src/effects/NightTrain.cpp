@@ -325,7 +325,7 @@ namespace
         // wide enough open for the river and the moon to stay in sight.
         void truss(core::Frame& f, Q8 from) const
         {
-            const CRGB iron(5, 3, 3);
+            const CRGB iron = core::rgb(5, 3, 3);
             const Q8 length = core::q8(int(CORE_READ_BYTE(&kSight[kBridge][0])));
             for (uint8_t x = kLeft; x <= kRight; ++x)
             {
@@ -357,7 +357,7 @@ namespace
                 const uint16_t pane = strip((at < 0 ? 0 : at % core::q8(5)) - core::q8(2.5), core::q8(1));
                 for (uint8_t y = kSill; y < 11; ++y)
                 {
-                    CRGB c(34, 13, 5);
+                    CRGB c = core::rgb(34, 13, 5);
                     if (y >= 9) c = CRGB(6, 3, 3);
                     else if (y >= 4 && y <= 7) c = blend(c, CRGB(255, 132, 30), uint8_t(pane > 255 ? 255 : pane));
                     core::plot(f, x, y, c, core::Blend::Over, wall);
@@ -390,7 +390,7 @@ namespace
                 const uint16_t pane = strip((at < 0 ? 0 : at % core::q8(5)) - core::q8(2.5), core::q8(1.2));
                 for (uint8_t y = kSill; y < 10; ++y)
                 {
-                    CRGB c(5, 6, 9);
+                    CRGB c = core::rgb(5, 6, 9);
                     if (y >= 5 && y <= 7) c = blend(c, CRGB(255, 128, 28), uint8_t(pane > 255 ? 255 : pane));
                     core::plot(f, x, y, c, core::Blend::Over, side);
                 }

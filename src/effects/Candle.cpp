@@ -167,7 +167,7 @@ namespace
         // that cools while the smoke rises.
         void wick(core::Frame& f, uint8_t alive)
         {
-            CRGB c(12, 6, 3);
+            CRGB c = core::rgb(12, 6, 3);
             if (blowMs_ != kIdle && blowMs_ < kRelightMs)
             {
                 const uint16_t t = blowMs_ < kGoneMs ? 0 : uint16_t(blowMs_ - kGoneMs);
