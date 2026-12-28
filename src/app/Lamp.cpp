@@ -1,5 +1,8 @@
 #include "Lamp.h"
 
+#include <alloca.h>
+#include <string.h>
+
 #include <algorithm>
 
 #include "Defaults.h"
@@ -76,6 +79,7 @@ namespace app
     void Lamp::tick(uint32_t nowMs)
     {
         handle(hal::button().poll(), nowMs);
+        tickBeacon(nowMs);
         if (textDirty_.load(std::memory_order_relaxed))
         {
             textDirty_.store(false, std::memory_order_relaxed);
@@ -159,6 +163,26 @@ namespace app
         uint8_t brightness = litOn_ ? brightnessScaled_.load(std::memory_order_relaxed) : 0;
         applyTransition(dtMs, brightness);
 
+        CRGB* effectsOwn = nullptr;
+        if (beacon_.active())
+        {
+            // An effect that builds on its previous frame must not find the
+            // beacon in it, so its own frame is put back after the output. On
+            // the stack: 768 bytes of the 2 KB that loop() never uses
+            // (docs/memory.md), and the effect's render() has returned.
+            if (drawing)
+            {
+                effectsOwn = static_cast<CRGB*>(alloca(sizeof(pixels_)));
+                memcpy(static_cast<void*>(effectsOwn), pixels_, sizeof(pixels_));
+            }
+            // A dark lamp glows too. An effect dimmer than that is scaled down
+            // by as much as the frame's brightness goes up.
+            const uint8_t shown = std::max(brightness,
+                core::gammaCorrect(core::Beacon::percent(brightnessPercent_, core::env().clock)));
+            beacon_.draw(frame, nowMs, uint8_t(brightness * 255u / shown));
+            brightness = shown;
+        }
+
         if (status() != Status::Ok)
         {
             // A dark lamp still has to show that it is waiting for WiFi. A lit
@@ -179,6 +203,7 @@ namespace app
         // Effects draw at full range; the supply limit is applied here, once, to the finished frame.
         brightness = core::limitBrightness(pixels_, kPixelCount, brightness, currentLimitMa_);
         hal::ledDriver().show(brightness, hal::Output::Light);
+        if (effectsOwn != nullptr) memcpy(static_cast<void*>(pixels_), effectsOwn, sizeof(pixels_));
         countFrame(nowMs);
     }
 
@@ -505,6 +530,28 @@ namespace app
         markChanged();
     }
 
+    BeaconOut Lamp::takeBeacon()
+    {
+        const BeaconOut out = beaconOut_;
+        beaconOut_ = BeaconOut::None;
+        return out;
+    }
+
+    void Lamp::tickBeacon(uint32_t nowMs)
+    {
+        beacon_.step(nowMs);
+        if (beaconPressed_.load(std::memory_order_relaxed))
+        {
+            beaconPressed_.store(false, std::memory_order_relaxed);
+            if (beacon_.answer(nowMs)) beaconOut_ = BeaconOut::Answer;
+            else if (beacon_.maySend(nowMs)) beaconOut_ = BeaconOut::Greeting;
+        }
+        if (beacon_.calling() == calling_) return;
+        calling_ = beacon_.calling();
+        markChanged();
+        activated_ = true; // the panel's button changes its meaning: rebuild
+    }
+
     void Lamp::turnCarousel(uint32_t nowMs)
     {
         const bool busy = ownerBusy_.load(std::memory_order_relaxed);
@@ -560,6 +607,19 @@ namespace app
 
     void Lamp::handle(hal::Gesture g, uint32_t nowMs)
     {
+        const bool holding = g == hal::Gesture::HoldTick || g == hal::Gesture::HoldEnd;
+        if (holding && holdAnswered_) return;
+        // Whatever the touch would have done, on a lamp that is being called
+        // it says "seen". A hold that was already going on does not.
+        if (g != hal::Gesture::None && !holding)
+        {
+            holdAnswered_ = beacon_.calling() && g == hal::Gesture::HoldStart;
+            if (beacon_.answer(nowMs))
+            {
+                beaconOut_ = BeaconOut::Answer;
+                return;
+            }
+        }
         switch (g)
         {
         // The most frequent action gets the simplest gesture; the previous
@@ -568,7 +628,8 @@ namespace app
             break;
         case hal::Gesture::DoubleClick: nextEffect();
             break;
-        case hal::Gesture::TripleClick: break; // ping - lands with the pairing phase (docs/mqtt.md)
+        case hal::Gesture::TripleClick: pressBeacon();
+            break;
         case hal::Gesture::HoldStart:
             // Each hold sweeps the opposite way from the previous one, so
             // dimming never means going all the way up first.

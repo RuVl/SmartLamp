@@ -17,6 +17,7 @@
 
 #include <atomic>
 
+#include "core/Beacon.h"
 #include "core/Env.h"
 #include "core/Favourites.h"
 #include "core/Frame.h"
@@ -29,6 +30,9 @@ namespace app
     // What the corner pixel tells the owner. Anything but Ok is drawn over the
     // effect so the lamp can be diagnosed without opening the case.
     enum class Status : uint8_t { Ok, AccessPoint, NoWifi, NoBroker, Updating };
+
+    // What the beacon (core/Beacon.h) has for the paired lamp.
+    enum class BeaconOut : uint8_t { None, Greeting, Answer };
 
     // What the active effect's render() costs on this board, in microseconds:
     // an exponential average over the last quarter second or so, and the
@@ -150,6 +154,16 @@ namespace app
 
         [[nodiscard]] int16_t utcOffset() const;
 
+        // --- the beacon (core/Beacon.h): the paired lamp and this one ---
+        // Triple tap, the panel's button and cmd/beacon: greets the paired
+        // lamp or, if this one is being called, answers. From any context.
+        void pressBeacon() { beaconPressed_.store(true, std::memory_order_relaxed); }
+
+        // What to tell the paired lamp, once; for net/Mqtt.cpp, which reports
+        // back through beacon(). Both from loop() only.
+        BeaconOut takeBeacon();
+        [[nodiscard]] core::Beacon& beacon() { return beacon_; }
+
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
 
@@ -212,6 +226,8 @@ namespace app
 
         void turnCarousel(uint32_t nowMs);
 
+        void tickBeacon(uint32_t nowMs);
+
         void applyTransition(uint16_t dtMs, uint8_t& brightnessOut);
 
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
@@ -257,6 +273,11 @@ namespace app
         bool changed_ = false;
         int8_t holdDirection_ = 1;
         uint32_t lastHoldStepMs_ = 0;
+        std::atomic<bool> beaconPressed_{false};
+        core::Beacon beacon_; // loop() only, like the three after it
+        BeaconOut beaconOut_ = BeaconOut::None;
+        bool calling_ = false; // beacon_.calling() as the panel and MQTT know it
+        bool holdAnswered_ = false; // this hold was the answer, not a dimmer
         core::Carousel carousel_; // tick() only
         uint8_t carouselMinutes_ = 0;
         std::atomic<bool> ownerBusy_{false}; // picked or tuned an effect: count anew

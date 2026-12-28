@@ -1,5 +1,7 @@
 #include "hal/LedDriver.h"
 
+#include <algorithm>
+
 #include "core/PostFX.h"
 
 #include "SimFrame.h"
@@ -21,6 +23,9 @@ namespace hal
             // in snapshot() the way the board's driver applies it.
             void show(uint8_t brightness, Output output) override
             {
+                // What the strip latched: the lamp may put the frame back
+                // as the effect left it right after (the beacon does).
+                std::copy_n(pixels_, std::min(count_, kPixels), latched_);
                 brightness_ = brightness;
                 output_ = output;
             }
@@ -29,13 +34,12 @@ namespace hal
 
             static void snapshot(uint8_t* out, const uint16_t* indexMap)
             {
-                constexpr uint16_t kPixels = MATRIX_WIDTH * MATRIX_HEIGHT;
                 for (uint16_t i = 0; i < kPixels; ++i)
                 {
                     // i walks the matrix; the map says where that cell sits on the strip.
                     const uint16_t s = indexMap[i];
-                    const bool have = pixels_ != nullptr && s < count_;
-                    const CRGB c = have ? pixels_[s] : CRGB::Black;
+                    const bool have = s < std::min(count_, kPixels);
+                    const CRGB c = have ? latched_[s] : CRGB::Black;
                     const CRGB o = output_ == Output::Light
                         ? core::toStrip(c, brightness_)
                         : CRGB(scale8(c.r, brightness_), scale8(c.g, brightness_), scale8(c.b, brightness_));
@@ -46,7 +50,10 @@ namespace hal
             }
 
         private:
+            static constexpr uint16_t kPixels = MATRIX_WIDTH * MATRIX_HEIGHT;
+
             static inline CRGB* pixels_ = nullptr;
+            static inline CRGB latched_[kPixels];
             static inline uint16_t count_ = 0;
             static inline uint8_t brightness_ = 0;
             static inline Output output_ = Output::Light;
