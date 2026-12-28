@@ -102,6 +102,7 @@ namespace net::mqtt
         constexpr uint8_t kDueLight = 1;     // HA light config: one category's effects
         constexpr uint8_t kDueCategory = 2;  // HA select config: the categories
         constexpr uint8_t kDueState = 4;
+        constexpr uint8_t kDueForget = 8;    // what is retained under the previous address
         constexpr uint32_t kDueRetryMs = 100;
         constexpr uint8_t kDueMaxTries = 30; // ~3 s; then the message is dropped, loudly
         constexpr uint8_t kNoCategory = 0xFF;
@@ -290,6 +291,30 @@ namespace net::mqtt
             return publish(topic("state"), serialize(doc), true);
         }
 
+        // A renamed lamp starts anew under another address, while the broker
+        // keeps the old messages for ever: Home Assistant would show a second
+        // lamp that never answers. An empty retained message erases one. Asked
+        // on connecting and not on renaming, when the broker may be away.
+        bool forgetOldAddress()
+        {
+            const String old = hal::dbString(kMqttAddress);
+            const String none;
+            if (!publish(String(F("homeassistant/light/")) + old + F("/config"), none, true) ||
+                !publish(String(F("homeassistant/select/")) + old + F("/category/config"), none, true) ||
+                !publish(topicOf(old, "state"), none, true) ||
+                !publish(topicOf(old, "avail"), none, true)) return false;
+            hal::database().set(kMqttAddress, lampAddress());
+            return true;
+        }
+
+        void checkAddress()
+        {
+            const String old = hal::dbString(kMqttAddress);
+            if (old == lampAddress()) return;
+            if (old.isEmpty()) hal::database().set(kMqttAddress, lampAddress());
+            else g_due |= kDueForget;
+        }
+
         // Sends what is due, in order; stops at the first message that does not
         // fit yet. The light config goes before a state naming an effect from a
         // new category, so Home Assistant never sees an effect it cannot list.
@@ -301,7 +326,12 @@ namespace net::mqtt
             g_dueLastMs = nowMs;
 
             bool sent = true;
-            if (g_due & kDueLight)
+            if (g_due & kDueForget)
+            {
+                sent = forgetOldAddress();
+                if (sent) g_due &= uint8_t(~kDueForget);
+            }
+            if (sent && (g_due & kDueLight))
             {
                 sent = fx != nullptr && publishLight(fx->category());
                 if (sent)
@@ -332,7 +362,9 @@ namespace net::mqtt
             // but only it: the ones behind it were never tried, and the
             // category config is queued once per connection. The light config
             // is marked as sent so it is not retried until the category changes.
-            const uint8_t refused = g_due & kDueLight ? kDueLight : g_due & kDueCategory ? kDueCategory : kDueState;
+            const uint8_t refused = g_due & kDueForget ? kDueForget
+                : g_due & kDueLight ? kDueLight
+                : g_due & kDueCategory ? kDueCategory : kDueState;
             logWarn(String(F("MQTT: сообщение не помещается в буфер TCP, пропущено (")) + refused + ')');
             if (refused == kDueLight && fx != nullptr) g_lightCategory = uint8_t(fx->category());
             g_due &= uint8_t(~refused);
@@ -529,6 +561,7 @@ namespace net::mqtt
             publish(topic("avail"), F("online"), true);
             g_lightCategory = kNoCategory;
             g_due = kDueLight | kDueCategory | kDueState;
+            checkAddress();
             g_dueTries = 0;
         }
 

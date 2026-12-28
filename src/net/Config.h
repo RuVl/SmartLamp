@@ -26,6 +26,8 @@ namespace net
     constexpr size_t kMqttPass = "mqtt_pass"_h;
     constexpr size_t kLampName = "lamp_name"_h;
     constexpr size_t kPairName = "pair_name"_h;
+    // The address the broker last knew the lamp under. Not in the panel.
+    constexpr size_t kMqttAddress = "mqtt_addr"_h;
     constexpr size_t kPanelPass = "panel_pass"_h;
 
     // The port to dial for what the database holds. An emptied number field is
