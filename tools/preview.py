@@ -1005,7 +1005,7 @@ def cmd_perf(args, effects):
               f"{by_class['float'] / factor:.0f}x more on the lamp than this factor assumes: an effect")
         print("     flagged float/double/div is underestimated by however much of its time those take.")
     print(f"     Budget: {EFFECT_BUDGET_MS:g} ms of the 16.7 ms frame. The lamp's own figure is in the panel, "
-          "Система -> Состояние («кадр эффекта»).")
+          "Система -> Для мастера, Состояние («кадр эффекта»).")
     print()
 
     rows.sort(key=lambda r: r["worst"]["best_ns"], reverse=True)

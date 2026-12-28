@@ -57,7 +57,8 @@ async def main():
             ident = int(a, 16) if a.startswith("0x") else su(a)
             await ws.send(frame("click", ident, "", auth)); await drain()
         elif cmd == "mem":
-            # Full page load; the "Память" label carries free/min/block/stack as text.
+            # Full page load; the "Память" label carries free/min/block/stack as text
+            # (outside the mem firmware only after "set ui_service 1").
             import re
             got = b""
             async def drain_mem(timeout=1.5):

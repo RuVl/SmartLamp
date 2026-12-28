@@ -63,6 +63,7 @@ namespace net
     constexpr size_t kIdWifiReconnect = "ui_wifi_reconnect"_h;
     constexpr size_t kIdMqttReconnect = "ui_mqtt_reconnect"_h;
     constexpr size_t kIdRestart = "ui_restart"_h;
+    constexpr size_t kIdService = "ui_service"_h;
 
     // What people read: as typed in the panel, "lamp-a4f2" from the MAC until
     // then. Cut to 24 Russian letters: it goes into the Home Assistant config,

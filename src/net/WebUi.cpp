@@ -54,6 +54,16 @@ namespace net::web
         uint8_t g_uiEffect = 0;
         uint8_t g_uiZone = 0;
 
+        // The journals, the memory and the cost of a frame: for whoever builds
+        // or mends lamps. To everyone else they look like something gone wrong,
+        // so they are shown on demand, until the restart. The bench firmware
+        // reads its figures off the page (tools/stress) and starts with them.
+#ifdef LAMP_MEMLOG
+        bool g_service = true;
+#else
+        bool g_service = false;
+#endif
+
         // The UTC offsets in use somewhere, in quarter hours, west to east.
         // The panel offers these; the lamp stores minutes, so the list can grow
         // without touching saved settings. In flash: indexed at run time.
@@ -290,7 +300,7 @@ namespace net::web
             // Paragraph, not Label: a Label is one line on the right and the
             // status with an IP, RSSI and a reason does not fit it.
             b.Paragraph(kIdWifiState, "Состояние", wifi::status());
-            b.Log(kIdWifiLog, wifiLog());
+            if (g_service) b.Log(kIdWifiLog, wifiLog());
             if (b.Button(kIdWifiReconnect, "Переподключить")) g_pending = Pending::WifiReconnect;
         }
 
@@ -303,7 +313,7 @@ namespace net::web
             if (b.Pass(kMqttPass, "Пароль")) trimVal(kMqttPass);
             b.LED(kIdMqttLed, "Подключено", mqtt::connected());
             b.Paragraph(kIdMqttState, "Состояние", mqtt::status());
-            b.Log(kIdMqttLog, mqttLog());
+            if (g_service) b.Log(kIdMqttLog, mqttLog());
             if (b.Button(kIdMqttReconnect, "Переподключить")) g_pending = Pending::MqttReconnect;
         }
 
@@ -318,8 +328,11 @@ namespace net::web
             info += F(" · RSSI ");
             info += WiFi.RSSI();
             info += F(" · ");
-            info += app::lamp().fps();
-            info += F(" к/с · ");
+            if (g_service)
+            {
+                info += app::lamp().fps();
+                info += F(" к/с · ");
+            }
             const core::Clock& clock = core::env().clock;
             if (clock.valid)
             {
@@ -334,7 +347,7 @@ namespace net::web
             // What the effect's render() takes of the 16.7 ms frame, average
             // and worst of the last seconds (app::Lamp::RenderCost).
             const app::RenderCost cost = app::lamp().renderCost();
-            if (cost.frames != 0)
+            if (g_service && cost.frames != 0)
             {
                 info += F(" · кадр эффекта ");
                 info += msText(cost.avgUs);
@@ -380,26 +393,30 @@ namespace net::web
                     app::lamp().setSummerTime(app::lamp().summerTime());
             }
 
-            String mem;
-            mem += F("свободно ");
-            mem += ESP.getFreeHeap();
-            mem += F(" · минимум ");
-            mem += g_minFreeHeap;
-            mem += F(" · блок ");
-#ifdef ESP8266
-            mem += ESP.getMaxFreeBlockSize();
-            mem += F(" · стек loop ");
-            mem += ESP.getFreeContStack();
-#else
-            mem += ESP.getMaxAllocHeap();
-#endif
-            b.Paragraph(kIdMem, "Память, байт", mem);
-
             if (b.Button(kIdRestart, "Применить и перезагрузить")) g_pending = Pending::Restart;
-            // The full journal lives here only; the WiFi and MQTT pages get
-            // their own short ones - every Log widget is its buffer's size in
-            // the page and in each pushLog() packet, see docs/memory.md.
-            b.Log(kIdLog, log());
+            if (b.Switch(kIdService, "Для мастера", &g_service)) b.reload();
+            if (g_service)
+            {
+                String mem;
+                mem += F("свободно ");
+                mem += ESP.getFreeHeap();
+                mem += F(" · минимум ");
+                mem += g_minFreeHeap;
+                mem += F(" · блок ");
+#ifdef ESP8266
+                mem += ESP.getMaxFreeBlockSize();
+                mem += F(" · стек loop ");
+                mem += ESP.getFreeContStack();
+#else
+                mem += ESP.getMaxAllocHeap();
+#endif
+                b.Paragraph(kIdMem, "Память, байт", mem);
+
+                // The full journal lives here only; the WiFi and MQTT pages get
+                // their own short ones - every Log widget is its buffer's size in
+                // the page and in each pushLog() packet, see docs/memory.md.
+                b.Log(kIdLog, log());
+            }
             memlog::sampleStack();
         }
 
@@ -494,15 +511,18 @@ namespace net::web
         if (now - last < kLogPushMs || !pushSlot()) return false;
         last = now;
         // The Logger overload streams the journal straight into the packet: no
-        // 1 KB String copy on the heap for every push.
-        settings.updater()
-            .update(kIdLog, log())
-            .update(kIdWifiLog, wifiLog())
-            .update(kIdMqttLog, mqttLog())
-            .update(kIdWifiState, wifi::status())
+        // 768 B String copy on the heap for every push.
+        auto packet = settings.updater(); // sent when it goes out of scope
+        packet.update(kIdWifiState, wifi::status())
             .update(kIdMqttState, mqtt::status())
             .update(kIdWifiLed, wifi::connected())
             .update(kIdMqttLed, mqtt::connected());
+        if (g_service)
+        {
+            packet.update(kIdLog, log())
+                .update(kIdWifiLog, wifiLog())
+                .update(kIdMqttLog, mqttLog());
+        }
         return true;
     }
 

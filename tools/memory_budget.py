@@ -279,7 +279,8 @@ def page_model(root):
 
     zone_options = ";".join(zone_text(q * 15) for q in quarters)
     summer_label = re.search(r'b\.Switch\(app::keys::kSummerTime,\s*"([^"]+)"', webui).group(1)
-    system = PAGE_SELECT + B(summer_label) + PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
+    service_label = re.search(r'b\.Switch\(kIdService,\s*"([^"]+)"', webui).group(1)
+    system = PAGE_SELECT + B(service_label) + PAGE_SELECT + B(summer_label) + PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
         " · кадр эффекта 12,3 мс (макс 45,6)")
     per_effect = {}
     for name, cat, params in fx:
