@@ -8,7 +8,7 @@ store/site/lamp3d.js).
 
 `frames` needs node. It plays every effect in WebAssembly and in the host
 renderer behind tools/preview.py ([env:preview]) with the same seed, params,
-clock, text and brightness, ten seconds each: at the defaults, over a New Year's
+clock, text and brightness, ten seconds each (--seconds): at the defaults, over a New Year's
 midnight, and twice with every param set at random. The previews run
 interleaved, as cards of one page do. Frames must be equal byte for byte. It
 prints the module's size and the time of a frame as well.
@@ -36,7 +36,6 @@ import wasm  # noqa: E402
 ROOT = wasm.ROOT
 HOST = os.path.join(ROOT, ".pio", "build", "preview", "program")
 FRAME = 16 * 16 * 3
-SECONDS = 10
 FPS = 60
 
 
@@ -71,8 +70,8 @@ def unix_ms(text):
     return calendar.timegm((*map(int, date.split("-")), *map(int, clock.split(":")))) * 1000
 
 
-def host_frames(job, out):
-    cmd = [HOST, "--effect", job["effect"], "--seconds", str(SECONDS), "--fps", str(FPS), "--seed", str(job["seed"]),
+def host_frames(job, out, seconds):
+    cmd = [HOST, "--effect", job["effect"], "--seconds", str(seconds), "--fps", str(FPS), "--seed", str(job["seed"]),
            "--text", job["text"], "--out", out]
     if job["timeText"]:
         cmd += ["--time", job["timeText"]]
@@ -85,8 +84,6 @@ def host_frames(job, out):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(r.stderr)
-    with open(out, "rb") as f:
-        return f.read()
 
 
 def difference(a, b):
@@ -96,18 +93,20 @@ def difference(a, b):
     return first, max(deltas), len(deltas) / len(a)
 
 
-def check_frames(module):
+def check_frames(module, seconds):
     subprocess.run(["pio", "run", "-e", "preview", "-s"], cwd=ROOT, check=True)
     effects = [json.loads(line) for line in
                subprocess.run([HOST, "--list"], capture_output=True, text=True, check=True).stdout.splitlines()]
-    with tempfile.TemporaryDirectory() as tmp:
+    # Not in /tmp, which may be memory: two minutes of every effect is 2 GB.
+    os.makedirs(os.path.join(ROOT, "out"), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "out")) as tmp:
         jobs = []
         for e in effects:
             for what, seed, sets, presses, text, time, brightness in cases(e):
                 jobs.append({"effect": e["name"], "what": what, "seed": seed, "sets": sets,
                              "presses": [(k, at * 1000) for k, at in presses], "text": text, "timeText": time,
-                             "time": time and unix_ms(time), "brightness": brightness, "frames": SECONDS * FPS,
-                             "out": os.path.join(tmp, f"{len(jobs)}.wasm.rgb")})
+                             "time": time and unix_ms(time), "brightness": brightness, "frames": seconds * FPS,
+                             "out": os.path.join(tmp, f"{len(jobs)}.rgb")})
         jobs_file = os.path.join(tmp, "jobs.json")
         with open(jobs_file, "w") as f:
             json.dump(jobs, f)
@@ -117,11 +116,11 @@ def check_frames(module):
             sys.exit(r.stderr)
         report = json.loads(r.stdout)
         with ThreadPoolExecutor(max_workers=4) as pool:
-            expected = list(pool.map(lambda j: host_frames(j, j["out"][:-8] + "host.rgb"), jobs))
+            list(pool.map(lambda j: host_frames(j, j["out"] + ".host", seconds), jobs))
         bad = 0
-        for job, host in zip(jobs, expected):
-            with open(job["out"], "rb") as f:
-                ours = f.read()
+        for job in jobs:
+            with open(job["out"], "rb") as f, open(job["out"] + ".host", "rb") as g:
+                ours, host = f.read(), g.read()
             if ours == host:
                 continue
             bad += 1
@@ -138,7 +137,7 @@ def check_frames(module):
     if names != listed:
         bad += 1
         print("  the catalogue differs from preview --list")
-    print(f"{len(effects)} effects, {len(jobs)} runs of {SECONDS * FPS} frames: "
+    print(f"{len(effects)} effects, {len(jobs)} runs of {seconds * FPS} frames: "
           f"{len(jobs) - bad} equal byte for byte, {bad} not")
     with open(module, "rb") as f:
         data = f.read()
@@ -181,12 +180,13 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("frames", help="compare the frames with the host renderer's")
     f.add_argument("--wasm", help="a built module; built afresh by default")
+    f.add_argument("--seconds", type=int, default=10, help="of each run; more finds what happens rarely")
     sub.add_parser("model", help="compare the lamp's model with the simulator's")
     s = sub.add_parser("serve", help="serve the test page")
     s.add_argument("--port", type=int, default=8267)
     a = ap.parse_args()
     if a.cmd == "frames":
-        ok = check_frames(os.path.abspath(a.wasm) if a.wasm else wasm.build())
+        ok = check_frames(os.path.abspath(a.wasm) if a.wasm else wasm.build(), a.seconds)
     elif a.cmd == "model":
         ok = check_model()
     else:
