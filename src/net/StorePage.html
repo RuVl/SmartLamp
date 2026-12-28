@@ -282,13 +282,11 @@ function ask({title, kids, yes, no, risk, ready}) {
     (form.querySelector("input") || form.firstChild).focus();
     box.setAttribute("closedby", "closerequest");
     box.oncancel = null;
-    box.onclose = () => done(box.returnValue === "yes");
+    box.onclose = () => box.open || done(box.returnValue === "yes"); // open: the event of the window before
   });
 }
 
 function show(...kids) {
-  // Never close() just to open again: the close event comes later and would
-  // answer the next question.
   box.returnValue = "";
   box.replaceChildren(...kids);
   if (!box.open) box.showModal();
@@ -609,9 +607,13 @@ async function change(gone, items, title) {
     " Выберите " + (names.length > 1 ? "их" : "его") + " в панели."] : ["Удалено: " + gone.map(m => quote(m.name)).join(", ") + "."]);
 }
 
+// The storefront shows the result itself; without one, say it here.
 async function finished(title, lines) {
   tellState();
-  await ask({title, no: "Закрыть", kids: lines.map(t => el("p", {textContent: t}))});
+  if (greeted) {
+    box.onclose = null;
+    box.close();
+  } else await ask({title, no: "Закрыть", kids: lines.map(t => el("p", {textContent: t}))});
 }
 
 // The lamp has looked at the file and said no: trying again will not help.
@@ -728,11 +730,10 @@ function parseStore(text) {
 }
 
 function note() {
-  const parts = [];
-  if (state && state.dev) parts.push("Режим разработчика: лампа поставит и эффекты без подписи магазина.");
-  if (store.href !== parseStore(STORE_URL).href) parts.push("Витрина: " + store.href);
-  $("note").textContent = parts.join(" ");
-  $("note").hidden = !parts.length;
+  // That developer mode is on, the storefront says; that it is not the usual
+  // storefront, it may not.
+  $("note").textContent = "Режим разработчика. Витрина не магазина: " + store.href;
+  $("note").hidden = store.href === parseStore(STORE_URL).href;
 }
 
 async function start() {

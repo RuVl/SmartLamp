@@ -253,6 +253,12 @@ class Page:
     def click(self, name):
         self.box.get_by_role("button", name=name, exact=True).click()
 
+    def done(self):
+        """The installation has ended well: the storefront knows, the window is gone."""
+        self.asked = getattr(self, "asked", 0) + 1
+        assert self.result(self.asked)["ok"], self.result(self.asked)
+        self.box.wait_for(state="hidden")
+
     def shot(self, name):
         if SHOTS:
             size = self.page.viewport_size["width"]
@@ -273,10 +279,7 @@ def check_one(open, shop, lamp):
     assert not lamp.posts, "changed before the click"
     p.click("Установить")
     p.title("Устанавливаем")
-    p.title("Готово")
-    p.shot("done")
-    p.click("Закрыть")
-    assert p.result()["ok"]
+    p.done()
     assert lamp.installed().get(AURORA) == "ok" and lamp.restarts == 1
     steps = [m for m in p.heard() if m["type"] == "progress"]
     assert steps and steps[-1]["done"] == steps[-1]["total"]
@@ -296,24 +299,21 @@ def check_batch(open, shop, lamp):
     p.shot("work")
     p.box.get_by_text("перезапускается").wait_for(timeout=60000)
     p.shot("restart")
-    p.title("Готово")
-    p.click("Закрыть")
+    p.done()
     assert len(lamp.installed()) == 12 and lamp.restarts == 1, (len(lamp.installed()), lamp.restarts)
 
     newer(shop, CANDLE)
     p.say(type="update")
     p.title("Обновить «Свеча»")
     p.click("Обновить")
-    p.title("Готово")
-    p.click("Закрыть")
+    p.done()
     assert next(m for m in lamp.state()["list"] if m["id"] == CANDLE)["version"] == 2
 
     p.say(type="remove", id=TRAIN)
     p.title("Удалить «Ночной поезд»")
     p.shot("remove")
     p.click("Удалить")
-    p.title("Готово")
-    p.click("Закрыть")
+    p.done()
     assert TRAIN not in lamp.installed() and len(lamp.installed()) == 11
 
 
@@ -352,7 +352,7 @@ def check_bad_wifi(open, shop, lamp):
     p.say(type="install", ids=[AURORA, TRAIN])
     p.title("Установить 2 эффекта")
     p.click("Установить")
-    p.title("Готово", timeout=110000)
+    p.done()
     lamp.lose = lambda method, path: None
     assert lamp.installed() == {AURORA: "ok", TRAIN: "ok"}, lamp.installed()
 
@@ -387,7 +387,7 @@ def check_full(open, shop, lamp):
     assert p.box.get_by_role("button", name="Установить").is_disabled()
     p.box.get_by_label("Свеча").check()
     p.click("Установить")
-    p.title("Готово")
+    p.done()
     assert lamp.installed() == {TRAIN: "ok", AURORA: "ok"}, lamp.installed()
 
 
@@ -476,7 +476,7 @@ def check_password(open, shop, lamp):
     p.say(type="install", ids=[AURORA])
     p.title("Установить")
     p.click("Установить")
-    p.title("Готово")
+    p.done()
     assert lamp.installed() == {AURORA: "ok"}
     told = json.dumps(p.heard())
     assert str(secret) not in told and f"{secret:x}" not in told
@@ -520,7 +520,7 @@ def check_crashed(open, shop, lamp):
     p.title("Включить «Северное сияние»")
     p.shot("enable")
     p.click("Включить")
-    p.title("Готово")
+    p.done()
 
 
 crashed_options = ["--crash", "Северное сияние", "--crash-after", "1"]
