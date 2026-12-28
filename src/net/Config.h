@@ -35,6 +35,9 @@ namespace net
     constexpr size_t kIdEffect = "ui_effect"_h;
     constexpr size_t kIdZone = "ui_zone"_h;
     constexpr size_t kIdSleep = "ui_sleep"_h;
+    constexpr size_t kIdQuiet = "ui_quiet"_h;
+    constexpr size_t kIdQuietFrom = "ui_quiet_from"_h;
+    constexpr size_t kIdQuietTo = "ui_quiet_to"_h;
     constexpr size_t kIdWifiLed = "ui_wifi_led"_h;
     constexpr size_t kIdWifiState = "ui_wifi_state"_h;
     constexpr size_t kIdMqttLed = "ui_mqtt_led"_h;

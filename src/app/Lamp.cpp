@@ -31,8 +31,8 @@ namespace app
 
         hal::storage().initInt(app::keys::kPower, 1);
         hal::storage().initInt(app::keys::kBrightness, 50);
-        hal::storage().initInt(app::keys::kNight, 0);
-        if (const int32_t night = hal::storage().getInt(app::keys::kNight, 0); (night & app::keys::kNightAsleep) != 0)
+        const int32_t night = hal::storage().getInt(app::keys::kNight, int32_t(core::QuietHours{}.word()));
+        if ((night & app::keys::kNightAsleep) != 0)
         {
             // The power went while the lamp was putting somebody to sleep.
             hal::storage().setInt(app::keys::kNight, night & ~app::keys::kNightAsleep);
@@ -76,6 +76,7 @@ namespace app
         activate(wantEffect_);
         litOn_ = wantOn_;
         startTransition(Transition::FadingIn);
+        routine_.begin(core::QuietHours::of(uint32_t(night & ~app::keys::kNightAsleep)));
         changed_ = true;
     }
 
@@ -168,9 +169,7 @@ namespace app
         const auto level = uint16_t(light * (stepTransition(dtMs) + 1u) >> 8);
         uint8_t brightness = uint8_t(level >> 8);
 
-        // While the lamp puts somebody to sleep the pixel would be the
-        // brightest thing in the room; an update is always worth knowing about.
-        if (status() == Status::Updating || (status() != Status::Ok && !routine_.fading()))
+        if (showsStatus(dtMs))
         {
             // A dark lamp still has to show that it is waiting for WiFi. A lit
             // one keeps its own brightness - the floor used to lift the whole
@@ -339,9 +338,38 @@ namespace app
         if (transition_ != Transition::FadingOut) startTransition(Transition::FadingOut);
     }
 
+    bool Lamp::showsStatus(uint16_t dtMs)
+    {
+        const Status s = status();
+        // From the first trouble on: one that turns into another (no WiFi, then
+        // the access point, then no WiFi again) must not light up anew each time.
+        if (s == Status::Ok) troubleMs_ = 0;
+        else if (troubleMs_ < kDarkStatusMs) troubleMs_ += dtMs;
+
+        if (s == Status::Ok) return false;
+        if (s == Status::Updating) return true; // do not unplug it now
+        // At night, and while the lamp puts somebody to sleep, the pixel would
+        // be the brightest thing in the room.
+        if (routine_.quiet() || routine_.fading()) return false;
+        return isOn() || troubleMs_ < kDarkStatusMs;
+    }
+
+    void Lamp::saveNight()
+    {
+        const auto word = int32_t(routine_.quietHours().word());
+        hal::storage().setInt(app::keys::kNight, routine_.sleepLeft() != 0 ? word | app::keys::kNightAsleep : word);
+    }
+
+    void Lamp::setQuietHours(const core::QuietHours& q)
+    {
+        routine_.setQuiet(q);
+        saveNight();
+        markChanged();
+    }
+
     void Lamp::stepRoutine(uint32_t nowMs, uint16_t dtMs)
     {
-        const bool ranOut = routine_.step(nowMs, dtMs, isOn(), transition_ == Transition::FadingOut);
+        const bool ranOut = routine_.step(nowMs, dtMs, core::env().clock, isOn(), transition_ == Transition::FadingOut);
         if (ranOut && isOn())
         {
             wantOn_.store(false, std::memory_order_relaxed);
@@ -353,11 +381,7 @@ namespace app
 
         const uint8_t left = routine_.sleepLeft();
         if (left == sleepShown_) return;
-        if ((left == 0) != (sleepShown_ == 0))
-        {
-            const int32_t night = hal::storage().getInt(app::keys::kNight, 0) & ~app::keys::kNightAsleep;
-            hal::storage().setInt(app::keys::kNight, left != 0 ? night | app::keys::kNightAsleep : night);
-        }
+        if ((left == 0) != (sleepShown_ == 0)) saveNight();
         sleepShown_ = left;
         markChanged(); // subscribers see the minutes run down
     }

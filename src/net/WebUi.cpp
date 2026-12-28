@@ -262,7 +262,8 @@ namespace net::web
             if (b.Switch(app::keys::kPower, "Питание"))
                 lamp.setPower(db.get(app::keys::kPower).toBool());
 
-            if (b.Slider(app::keys::kBrightness, "Яркость", 0, 100, 1, "%"))
+            // At night the slider still moves and is saved; say why the light does not follow.
+            if (b.Slider(app::keys::kBrightness, lamp.quiet() ? F("Яркость (сейчас тихие часы)") : F("Яркость"), 0, 100, 1, "%"))
                 lamp.setBrightness(uint8_t(db.get(app::keys::kBrightness).toInt()));
 
             buildEffectSelects(b);
@@ -398,6 +399,7 @@ namespace net::web
         void build(sets::Builder& b)
         {
             buildLampMenu(b);
+            routineMenu(b);
             buildWifiMenu(b);
             buildMqttMenu(b);
             buildSystemMenu(b);

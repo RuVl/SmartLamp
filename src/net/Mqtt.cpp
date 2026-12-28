@@ -269,7 +269,7 @@ namespace net::mqtt
 
         // One Home Assistant entity each for the sleep timer and what else
         // Routine.h holds; one message at a time, like everything here.
-        constexpr uint8_t kNightConfigs = 1;
+        constexpr uint8_t kNightConfigs = 2;
 
         bool publishNight(uint8_t which)
         {
@@ -279,6 +279,16 @@ namespace net::mqtt
             const __FlashStringHelper* id = nullptr;
             switch (which)
             {
+            case 0:
+                component = F("number");
+                id = F("quiet");
+                doc["name"] = F("Тихие часы: не ярче");
+                doc["cmd_t"] = F("~/cmd/quiet/limit");
+                doc["val_tpl"] = F("{{ value_json.quiet.limit }}");
+                doc["unit_of_meas"] = F("%");
+                doc["min"] = 0;
+                doc["max"] = 100;
+                break;
             default:
                 component = F("number");
                 id = F("sleep");
@@ -297,6 +307,13 @@ namespace net::mqtt
                            serialize(doc), true);
         }
 
+        String timeText(uint16_t minutes)
+        {
+            char hhmm[6];
+            snprintf_P(hhmm, sizeof(hhmm), PSTR("%02u:%02u"), minutes / 60 % 24, minutes % 60);
+            return hhmm;
+        }
+
         bool publishStateNow()
         {
             app::Lamp& lamp = app::lamp();
@@ -311,6 +328,11 @@ namespace net::mqtt
                 doc["category"] = fs(core::categoryName(fx->category()));
             }
             doc["sleep"] = lamp.sleepLeft();
+            const core::QuietHours q = lamp.quietHours();
+            JsonObject quiet = doc["quiet"].to<JsonObject>();
+            quiet["limit"] = q.percent;
+            quiet["from"] = timeText(q.from);
+            quiet["to"] = timeText(q.to);
             JsonObject params = doc["params"].to<JsonObject>();
             // Momentary kinds (a button, a spring joystick) and the text marker
             // have no state to report; the packed kinds go out unsigned.
@@ -383,6 +405,18 @@ namespace net::mqtt
 
         // ----------------------------------------------------------------- inbound --
 
+        // cmd/quiet/limit 0..100, 0 for none; cmd/quiet/from, cmd/quiet/to "23:00".
+        bool quietCommand(const char* field, const String& value)
+        {
+            core::QuietHours q = app::lamp().quietHours();
+            if (strcmp(field, "limit") == 0) q.percent = uint8_t(constrain(value.toInt(), 0, 100));
+            else if (strcmp(field, "from") == 0 && core::parseTime(value.c_str(), q.from)) {}
+            else if (strcmp(field, "to") == 0 && core::parseTime(value.c_str(), q.to)) {}
+            else return false;
+            app::lamp().setQuietHours(q);
+            return true;
+        }
+
         void handleCommand(const char* cmd, const String& value)
         {
             app::Lamp& lamp = app::lamp();
@@ -398,6 +432,11 @@ namespace net::mqtt
             else if (strcmp(cmd, "sleep") == 0)
             {
                 lamp.sleep(uint8_t(constrain(value.toInt(), 0, core::Routine::kMaxSleepMinutes)));
+            }
+            else if (strncmp(cmd, "quiet/", 6) == 0)
+            {
+                if (!quietCommand(cmd + 6, value))
+                    logWarn(String(F("MQTT: неверная команда ")) + cmd + '=' + value);
             }
             else if (strcmp(cmd, "effect") == 0)
             {

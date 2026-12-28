@@ -94,6 +94,11 @@ namespace app
         // Minutes until then, 0 when no timer runs.
         [[nodiscard]] uint8_t sleepLeft() const { return routine_.sleepLeft(); }
 
+        // At night no brighter than this, whatever the slider says.
+        void setQuietHours(const core::QuietHours& q);
+        [[nodiscard]] core::QuietHours quietHours() const { return routine_.quietHours(); }
+        [[nodiscard]] bool quiet() const { return routine_.quiet(); }
+
         // What the owner chose last. The matrix catches up after the fade.
         [[nodiscard]] const core::EffectInfo* selectedEffect() const
         {
@@ -207,6 +212,12 @@ namespace app
         // The sleep timer: its end, and what the database knows of it.
         void stepRoutine(uint32_t nowMs, uint16_t dtMs);
 
+        // Writes kNight: the quiet hours and the mark of a running sleep timer.
+        void saveNight();
+
+        // Whether the corner pixel may light now.
+        bool showsStatus(uint16_t dtMs);
+
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
 
         void markChanged() { changed_ = true; }
@@ -225,6 +236,9 @@ namespace app
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;
+        // How long a switched-off lamp goes on showing a trouble: long enough to
+        // look at it and see, not all night in a bedroom.
+        static constexpr uint32_t kDarkStatusMs = 10 * 60000UL;
         // Holding the pad sweeps 0→100 in about three seconds.
         static constexpr uint16_t kHoldStepMs = 30;
         // An override that stops arriving gives the lamp back on its own: a
@@ -272,6 +286,7 @@ namespace app
 
         core::Routine routine_;
         uint8_t sleepShown_ = 0; // sleepLeft() as last published
+        uint32_t troubleMs_ = 0; // since the status was last Ok, up to kDarkStatusMs
 
         bool overriding_ = false;
         uint32_t overrideAtMs_ = 0;

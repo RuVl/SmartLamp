@@ -26,7 +26,7 @@ namespace {
         // Monday, 5 January 2026, plus days.
         Rig(int hour, int minute, int day = 0) : startS(1767571200LL + (day * 24 + hour) * 3600LL + minute * 60) {
             hal::simClock(&clock);
-            for (const uint32_t key : {app::keys::kPower, app::keys::kNight}) hal::storage().setInt(key, key == app::keys::kPower);
+            for (const uint32_t key : {app::keys::kPower, app::keys::kNight}) hal::storage().setInt(key, key == app::keys::kPower ? 1 : int32_t(core::QuietHours{}.word()));
             hal::storage().setInt(app::keys::kBrightness, 50);
             hal::storage().setInt(app::keys::kEffect, int32_t(core::Registry::find("Белый свет")->id()));
             boot();
@@ -125,6 +125,83 @@ namespace {
         rig.run(15 * kMinute - 3000);
         TEST_ASSERT_LESS_THAN_UINT32(30, rig.light());
     }
+
+    core::QuietHours quiet(uint8_t percent) {
+        core::QuietHours q;
+        q.percent = percent;
+        return q;
+    }
+
+    void test_dark_lamp_shows_a_trouble_for_ten_minutes() {
+        Rig rig(12, 0);
+        rig.lamp->setStatus(app::Status::NoWifi);
+        rig.lamp->setPower(false);
+        uint32_t most = 0;
+        for (int i = 0; i < 9 * 60; ++i) {
+            rig.run(1000);
+            if (rig.light() > most) most = rig.light();
+        }
+        TEST_ASSERT_GREATER_THAN_UINT32(10, most);
+        // The access point comes and goes meanwhile: the same trouble.
+        rig.lamp->setStatus(app::Status::AccessPoint);
+        rig.run(2 * kMinute);
+        for (int i = 0; i < 1000; ++i) {
+            rig.run(50);
+            TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        }
+        rig.lamp->setStatus(app::Status::Updating);
+        rig.run(1000);
+        TEST_ASSERT_GREATER_THAN_UINT32(0, rig.light());
+        // Solved and back again: a new one.
+        rig.lamp->setStatus(app::Status::Ok);
+        rig.run(1000);
+        rig.lamp->setStatus(app::Status::NoWifi);
+        rig.run(1000);
+        TEST_ASSERT_GREATER_THAN_UINT32(0, rig.light());
+    }
+
+    void test_quiet_night() {
+        Rig rig(22, 59);
+        rig.lamp->setQuietHours(quiet(10));
+        rig.run(20000);
+        const uint32_t evening = rig.light();
+        rig.run(kMinute);
+        const uint32_t night = rig.light();
+        TEST_ASSERT_LESS_THAN_UINT32(evening / 5, night);
+        TEST_ASSERT_GREATER_THAN_UINT32(0, night);
+        rig.lamp->setBrightness(80); // saved, but no brighter now
+        rig.run(1000);
+        TEST_ASSERT_EQUAL_UINT32(night, rig.light());
+        TEST_ASSERT_EQUAL_INT32(80, saved(app::keys::kBrightness));
+        // Switched off it is dark, whatever is wrong with the network.
+        rig.lamp->setPower(false);
+        rig.lamp->setStatus(app::Status::NoBroker);
+        rig.run(1000);
+        for (int i = 0; i < 200; ++i) {
+            rig.run(50);
+            TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        }
+    }
+
+    void test_power_cut_in_quiet_hours_does_not_dazzle() {
+        Rig rig(3, 0);
+        rig.lamp->setQuietHours(quiet(10));
+        rig.run(20000);
+        const uint32_t night = rig.light();
+        const uint32_t bootedAt = rig.now;
+        rig.startS += bootedAt / 1000; // the board counts from zero again
+        rig.now = 0;
+        rig.boot(false);
+        for (int i = 0; i < 400; ++i) {
+            rig.run(50);
+            TEST_ASSERT_LESS_OR_EQUAL_UINT32(night, rig.light());
+        }
+        rig.tellTime();
+        for (int i = 0; i < 400; ++i) {
+            rig.run(50);
+            TEST_ASSERT_LESS_OR_EQUAL_UINT32(night, rig.light());
+        }
+    }
 }
 
 int main() {
@@ -133,5 +210,8 @@ int main() {
     RUN_TEST(test_power_cut_during_sleep_comes_back_dark);
     RUN_TEST(test_command_during_the_fade_keeps_the_lamp_on);
     RUN_TEST(test_no_status_pixel_in_the_fade);
+    RUN_TEST(test_dark_lamp_shows_a_trouble_for_ten_minutes);
+    RUN_TEST(test_quiet_night);
+    RUN_TEST(test_power_cut_in_quiet_hours_does_not_dazzle);
     return UNITY_END();
 }
