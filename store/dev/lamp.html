@@ -98,17 +98,15 @@
 
     async function put(ids) {
         const list = ids.map((id) => store.find((e) => e.id === id)).filter(Boolean);
-        const total = list.reduce((n, e) => n + e.builds[0].size, 0);
-        let done = 0;
-        for (const e of list) for (let sent = 0; sent < e.builds[0].size; sent += K) {
-            tell({type: 'progress', id: e.id, done, total});
+        for (const {id, builds: [{size: total}]} of list) for (let done = 0; done < total;) {
+            tell({type: 'progress', id, done, total});
             await wait(180);
-            done += Math.min(K, e.builds[0].size - sent);
+            done = Math.min(total, done + K);
             if (q.get('fate') === 'fail' && done > total / 2) throw 'загрузка прервалась';
             if (q.get('fate') === 'refuse') throw 'подпись не подходит';
             if (q.get('fate') === 'dies') await new Promise(() => {});
+            if (done === total) tell({type: 'progress', id, done, total});
         }
-        tell({type: 'progress', id: list.at(-1).id, done: total, total});
         await wait(2500);
         lamp.list = [...lamp.list.filter((m) => !ids.includes(m.id)), ...list.map((e) => module(e))];
     }

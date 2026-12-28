@@ -10,7 +10,8 @@ const SHOW_FIRST = ['Угли', 'Северное сияние', 'Дождь н�
     'Ночной поезд', 'Свеча'];
 const CATEGORIES = ['Свет', 'Пламя', 'Вода', 'Небо', 'Сцены', 'Переливы', 'Симуляции', 'Текст и время'];
 const HERO_MS = 45000;      // the big lamp changes its effect by itself
-const LOST_MS = 90000;      // nothing from the lamp for so long means it is gone
+const LOST_MS = 120000;     // nothing from the lamp for so long means it is gone
+const ASK_MS = 300000;      // a question in the lamp's window nobody answers
 const DONE_MS = 7000;
 const LIST_SHORT = 6;
 
@@ -23,7 +24,7 @@ let silent = false;         // opened from a lamp that does not answer
 let filter = 'all', query = '';
 let listOpen = false;
 const picked = new Set();
-let busy = null;            // {what, ids, stage: 'ask' | 'work' | 'restart', id, share}
+let busy = null;            // {what, ids, stage: 'ask' | 'work' | 'restart', id, share, written}
 let notice = null;          // {good, title, text}
 let noticeTimer = 0, lostTimer = 0;
 const dock = $('#dock');    // held here: it moves in and out of the sheet, which is emptied
@@ -203,6 +204,9 @@ function setFilter(name) {
     filter = name;
     renderChips();
     renderShelves();
+    // From the middle of a long page the new choice would start out of sight.
+    const top = $('#shelves').getBoundingClientRect().top + scrollY - $('#find').offsetHeight;
+    if (scrollY > top) scrollTo({top});
 }
 
 function renderChips() {
@@ -325,7 +329,7 @@ function renderMine() {
 function command(what, ids, send) {
     if (busy || !lamp) return;
     dismiss();
-    busy = {what, ids, stage: 'ask', id: ids[0], share: 0};
+    busy = {what, ids, stage: 'ask', id: ids[0], share: 0, written: new Set()};
     send();
     heard();
     renderLamp();
@@ -335,7 +339,8 @@ function command(what, ids, send) {
 // Any word from the lamp's page puts the alarm off.
 function heard() {
     clearTimeout(lostTimer);
-    if (busy) lostTimer = setTimeout(() => finish({ok: false, error: '', lost: true}), LOST_MS);
+    if (busy?.stage === 'ask') lostTimer = setTimeout(() => finish({ok: false, cancelled: true}), ASK_MS);
+    else if (busy) lostTimer = setTimeout(() => finish({ok: false, lost: true}), LOST_MS);
 }
 
 const install = (ids) => command('install', ids, () => bridge.install(ids));
@@ -663,15 +668,20 @@ if (new URLSearchParams(location.search).get('lamp') === '1') {
             lamp = state;
             silent = false;
             if (busy?.stage === 'restart') heard();
+            if (notice?.retry) dismiss();
             if (effects.length) renderChips();
             if (['mine', 'updates'].includes(filter)) renderShelves();
             renderLamp();
         },
         onProgress({id, done, total}) {
-            if (!busy) busy = {what: 'install', ids: [id], id, share: 0};
+            busy ??= {what: 'install', ids: [id], written: new Set()};
             busy.id = id;
-            busy.share = total ? Math.min(1, done / total) : 0;
-            busy.stage = total && done >= total ? 'restart' : 'work';
+            // The lamp's page counts every effect from zero; the bar shows the whole
+            // batch. After the last one the lamp restarts.
+            if (total && done >= total) busy.written.add(id);
+            const parts = busy.written.size + (busy.written.has(id) || !total ? 0 : done / total);
+            busy.share = Math.min(1, parts / busy.ids.length);
+            busy.stage = busy.share < 1 ? 'work' : 'restart';
             heard();
             renderDock();
         },
