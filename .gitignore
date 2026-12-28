@@ -11,6 +11,9 @@ compile_commands.json
 # Generated from src/sim/index.html by src/sim/page.py (pre-build script).
 src/sim/page.h
 
+# Generated from src/net/StorePage.html by src/net/StorePage.py (pre-build script).
+src/net/StorePageData.h
+
 # Local build secrets, see secrets.ini.example
 secrets.ini
 

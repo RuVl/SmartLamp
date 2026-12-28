@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>Магазин эффектов</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#21171a;--card:#2e2124;--line:#4b383a;--text:#f7ebdc;--dim:#c2ad9b;--warm:#ffb765;--bad:#ff9b7c}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;height:100dvh;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 max(12px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left));border-bottom:1px solid var(--line)}
+header a{padding:12px 8px;color:var(--warm);text-decoration:none;white-space:nowrap}
+h1{flex:1;min-width:0;margin:0;font-size:16px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#link{color:var(--dim);font-size:14px;white-space:nowrap}
+#link::before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:#7ccf8a}
+#link.off::before{background:var(--bad)}
+#note{padding:8px 12px;background:#3d2a17;color:#ffd9a3;font-size:14px;overflow-wrap:anywhere}
+main{position:relative;flex:1;min-height:0}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
+#cover{position:absolute;inset:0;overflow:auto;padding:24px 16px calc(24px + env(safe-area-inset-bottom));background:var(--bg)}
+#cover>div{max-width:520px;margin:0 auto}
+h2{margin:0 0 8px;font-size:20px;line-height:1.3;overflow-wrap:anywhere}
+p{margin:0 0 12px;overflow-wrap:anywhere;white-space:pre-line}
+.dim{color:var(--dim)}
+.bad{color:var(--bad)}
+button{min-height:44px;padding:8px 18px;border:1px solid var(--line);border-radius:10px;background:none;color:inherit;font:inherit;cursor:pointer}
+button.main{border-color:var(--warm);background:var(--warm);color:#251500;font-weight:600}
+button.risk{border-color:var(--bad);background:var(--bad);color:#2a0a04;font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--warm);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+ul{margin:12px 0;padding:0;list-style:none}
+li{display:flex;align-items:center;gap:10px;min-height:48px;border-top:1px solid var(--line)}
+li>span:first-of-type,li label{flex:1;min-width:0;overflow-wrap:anywhere}
+li label{display:flex;align-items:center;gap:10px;min-height:48px}
+li small{color:var(--dim);font-size:14px;text-align:right}
+li button{min-height:40px;padding:4px 12px}
+input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:var(--warm)}
+input[type=password]{width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:inherit;font:inherit}
+.bar{display:flex;gap:2px;height:12px;margin-bottom:8px;border-radius:6px;overflow:hidden;background:var(--line)}
+.bar i{background:#8d8175}
+.bar i+i{background:var(--warm)}
+progress{width:100%;height:8px;margin:4px 0 8px;border:0;border-radius:4px;overflow:hidden;background:var(--line);accent-color:var(--warm)}
+progress::-webkit-progress-bar{background:var(--line)}
+progress::-webkit-progress-value{background:var(--warm)}
+progress::-moz-progress-bar{background:var(--warm)}
+dialog{width:min(480px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:20px;overflow:auto;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--text)}
+dialog h2:focus{outline:0}
+/* A long list scrolls by itself: the question and the buttons stay in sight. */
+form{display:flex;flex-direction:column;max-height:calc(100dvh - 66px)}
+form ul{overflow:auto;min-height:100px}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+@media(max-width:560px){
+dialog{width:100%;max-width:100%;margin:auto 0 0;padding-bottom:calc(20px + env(safe-area-inset-bottom));border-width:1px 0 0;border-radius:16px 16px 0 0}
+dialog .row button{flex:1}
+}
+</style>
+</head>
+<body>
+<header><a href="/">‹ Панель</a><h1>Магазин эффектов</h1><span id="link" role="status">связь…</span></header>
+<div id="note" hidden></div>
+<main><iframe id="shop" title="Витрина эффектов" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups" hidden></iframe><div id="cover"><div><p class="dim">Открываем витрину…</p></div></div></main>
+<dialog id="box" aria-labelledby="ask"></dialog>
+<noscript><p>Магазину нужен JavaScript.</p></noscript>
+<script>
+"use strict";
+// The lamp's side of the store. The storefront in the frame comes from the
+// internet and only says what the person tapped there; its address may be shared
+// with other people's pages. So this page believes nothing it says but effect
+// ids, reads the names and files from the catalogue itself, and changes the lamp
+// only after a click in its own window. The panel password never leaves this
+// page except to the lamp.
+
+const STORE_URL = "__STORE_URL__";
+const PIECE = 1056, TRAILER = 384; // the module file, src/modules/Format.h
+const MAX_FILE = 64 * 1024;
+// The effects that were built in before the store.
+const MOVED = ["Лавовая лампа", "Костёр", "Свеча", "Угли", "Дождь на стекле", "Небо за окном",
+  "Северное сияние", "Кот на окне", "Летняя ночь", "Листопад", "Ночной поезд", "Плющ"];
+
+const $ = id => document.getElementById(id);
+const shop = $("shop"), cover = $("cover").firstChild, box = $("box");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const kb = n => Math.round(n / 1024) + " КБ";
+const quote = s => "«" + s + "»";
+const many = (n, one, few, lots) => n + " " + (n % 10 === 1 && n % 100 !== 11 ? one :
+  n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20) ? few : lots);
+const effects = n => many(n, "эффект", "эффекта", "эффектов");
+
+let store = null;      // URL of the storefront, with "/" at the end
+let state = null;      // the lamp's last answer to GET /module
+let busy = false;      // a dialog or an installation is on
+let greeted = false;   // the storefront has said hello
+let helloTimer = 0;
+let failure = null;    // title and text of the screen shown instead of the storefront
+let moved = false;     // the storefront's address leads to another site
+
+// Words for the person. Anything else thrown is a fault of ours or the browser's.
+class Say extends Error {}
+
+function el(tag, props, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+}
+
+// ---------------------------------------------------------------- lamp ----
+
+// The panel keeps the hash of its password here, as a number.
+let auth = 0;
+try { auth = Number(JSON.parse(localStorage.getItem("auth"))) || 0; } catch (e) { /* no storage */ }
+
+function passHash(text) {
+  let h = 0;
+  for (const c of new TextEncoder().encode(text)) h = (Math.imul(h, 33) + c) >>> 0;
+  return h;
+}
+
+// status 0: the lamp did not answer.
+async function lamp(method, path, query, body, timeout) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), timeout || 5000);
+  try {
+    const q = new URLSearchParams(query);
+    if (auth) q.set("auth", auth.toString(16));
+    const r = await fetch(path + "?" + q, {method, body, signal: stop.signal, cache: "no-store"});
+    return {status: r.status, text: await r.text()};
+  } catch (e) {
+    return {status: 0, text: ""};
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+const LOST = "Лампа не отвечает. Проверьте, что она включена и телефон в той же сети WiFi.";
+
+// The lamp's state, or null if it does not answer. Asks for the password if needed.
+async function look() {
+  for (;;) {
+    const r = await lamp("GET", "/module", {}, undefined, 4000);
+    if (r.status === 401) {
+      await askPassword();
+      continue;
+    }
+    let s = null;
+    if (r.status === 200) try { s = JSON.parse(r.text); } catch (e) { /* cut short */ }
+    $("link").className = s ? "" : "off";
+    $("link").textContent = s ? "на связи" : "нет связи";
+    if (s) state = s;
+    return s;
+  }
+}
+
+async function mustLook() {
+  for (let i = 0; i < 6; i++) {
+    const s = await look();
+    if (s) return s;
+    await sleep(500 * (i + 1));
+  }
+  throw new Say(LOST);
+}
+
+async function refresh() {
+  if (await look()) tellState();
+  return state;
+}
+
+const flashOf = m => m.flash || Math.ceil(m.size / 4096) * 4096;
+const own = s => s.list.filter(m => m.state !== "builtin");
+
+// ---------------------------------------------------------- storefront ----
+
+function tell(message) {
+  if (greeted) shop.contentWindow.postMessage(Object.assign({v: 1}, message), store.origin);
+}
+const tellState = () => state && tell({type: "state", state});
+
+addEventListener("message", e => {
+  if (!store || e.source !== shop.contentWindow || !e.data || e.data.v !== 1) return;
+  if (e.origin !== store.origin) {
+    // The address answered with a redirect: whoever is there now is not the
+    // storefront this lamp was told to trust.
+    if (!greeted) elsewhere(e.origin);
+    return;
+  }
+  const m = e.data;
+  if (m.type === "hello") {
+    greeted = true;
+    clearTimeout(helloTimer);
+    failure = null;
+    $("cover").hidden = true;
+    shop.hidden = false;
+    tellState();
+    return;
+  }
+  if (!greeted) return;
+  const id = v => Number.isInteger(v) && v >= 0 && v <= 0xFFFFFFFF;
+  if (m.type === "install" && Array.isArray(m.ids)) run(() => install(m.ids.filter(id).slice(0, 64)));
+  else if (m.type === "remove" && id(m.id)) run(() => remove(m.id));
+  else if (m.type === "enable" && id(m.id)) run(() => enable(m.id));
+  else if (m.type === "update") run(() => install(null));
+  else if (m.type === "restore") run(() => install(null, true));
+});
+
+function openShop() {
+  greeted = moved = false;
+  failure = null;
+  $("cover").hidden = false;
+  cover.replaceChildren(el("p", {className: "dim", textContent: "Открываем витрину…"}));
+  // Not display:none: some browsers do not lay out, or even delay, such a frame.
+  shop.hidden = false;
+  const u = new URL(store);
+  u.searchParams.set("lamp", "1");
+  shop.src = u.href;
+  clearTimeout(helloTimer);
+  helloTimer = setTimeout(noShop, 12000);
+  // A failed frame looks like a loaded one from here; the catalogue tells the
+  // two apart, and long before the timer.
+  catalog().catch(() => greeted || noShop());
+}
+
+function elsewhere(origin) {
+  moved = true;
+  fail("Витрина переехала", "Лампа ждала её на " + store.origin + ", а открылась страница с " + origin +
+    ". С чужого адреса лампа ничего не ставит. Новый адрес придёт с обновлением прошивки.");
+}
+
+function noShop() {
+  if (greeted || moved) return;
+  const ap = location.hostname === "192.168.4.1";
+  if (ap) fail("Здесь нет интернета", "Телефон подключён к точке доступа самой лампы. Настройте в панели домашний WiFi, " +
+    "вернитесь в него и откройте магазин снова.");
+  else if (!navigator.onLine) fail("Нет интернета", "Витрина открывается из интернета. Проверьте подключение телефона или компьютера.");
+  else fail("Витрина не открылась", "Нет интернета или сайт витрины (" + store.host + ") сейчас недоступен или переехал. Попробуйте чуть позже.");
+}
+
+// Without the storefront the person can still see and clear the lamp's memory.
+function fail(title, text) {
+  failure = [title, text];
+  clearTimeout(helloTimer);
+  shop.hidden = true;
+  $("cover").hidden = false;
+  cover.replaceChildren(
+    el("h2", {textContent: title}), el("p", {className: "dim", textContent: text}),
+    el("div", {className: "row"}, el("button", {className: "main", textContent: "Попробовать снова", onclick: openShop})));
+  if (!state) return;
+  const s = state, mine = own(s), all = s.firmware + s.modules + s.free;
+  const part = n => el("i", {style: "width:" + 100 * n / all + "%"});
+  cover.append(s.note ? el("p", {textContent: s.note, style: "margin-top:32px"}) : "",
+    el("h2", {textContent: "Память лампы", style: "margin-top:32px"}),
+    el("div", {className: "bar"}, part(s.firmware), part(s.modules)),
+    el("p", {className: "dim", textContent: "система " + kb(s.firmware) + " · эффекты " + kb(s.modules) + " · свободно " + kb(s.free)}),
+    el("ul", {}, ...mine.map(m => el("li", {},
+      el("span", {textContent: m.name}), el("small", {textContent: m.state === "off" ? "отключён" : kb(flashOf(m))}),
+      m.state === "off" ? el("button", {textContent: "Включить", onclick: () => run(() => enable(m.id))}) : "",
+      el("button", {textContent: "Удалить", onclick: () => run(() => remove(m.id))})))));
+}
+
+// -------------------------------------------------------------- dialog ----
+
+// Shows a question and waits. Resolves to true for the main button. `kids` may
+// disable that button through `ready`.
+function ask({title, kids, yes, no, risk, ready}) {
+  return new Promise(done => {
+    const go = yes && el("button", {className: risk ? "risk" : "main", textContent: yes, disabled: true, type: "submit"});
+    const back = no && el("button", {textContent: no, type: "button", onclick: () => box.close()});
+    const form = el("form", {onsubmit: e => {
+      e.preventDefault();
+      if (go && !go.disabled) box.close("yes");
+    }}, el("h2", {id: "ask", textContent: title, tabIndex: -1, autofocus: true}), ...kids, el("div", {className: "row"}, ...[go, back].filter(Boolean)));
+    // The storefront knows when this window opens and could have the person
+    // tapping right where the button appears.
+    let armed = false;
+    const check = () => { if (go) go.disabled = !armed || (ready && !ready()); };
+    form.addEventListener("input", check);
+    setTimeout(() => { armed = true; check(); }, 600);
+    show(form);
+    (form.querySelector("input") || form.firstChild).focus();
+    box.setAttribute("closedby", "closerequest");
+    box.oncancel = null;
+    box.onclose = () => done(box.returnValue === "yes");
+  });
+}
+
+function show(...kids) {
+  // Never close() just to open again: the close event comes later and would
+  // answer the next question.
+  box.returnValue = "";
+  box.replaceChildren(...kids);
+  if (!box.open) box.showModal();
+}
+
+// A window that stays until the work is over; Esc does not close it.
+function work(title) {
+  const line = el("p", {className: "dim"}), bar = el("progress", {max: 1, value: 0});
+  line.setAttribute("aria-live", "polite");
+  box.onclose = null;
+  box.oncancel = e => e.preventDefault();
+  box.setAttribute("closedby", "none");
+  show(el("h2", {id: "ask", textContent: title}), bar, line,
+    el("p", {textContent: "Не закрывайте страницу и не выключайте лампу."}));
+  return (text, part) => {
+    line.textContent = text;
+    if (part === undefined) bar.removeAttribute("value");
+    else bar.value = part;
+  };
+}
+
+async function askPassword() {
+  let wrong = false;
+  const wasOpen = box.open; // in the middle of an installation the password cannot change
+  if (wasOpen) throw new Say("Лампа больше не принимает пароль панели. Обновите страницу.");
+  for (;;) {
+    const input = el("input", {type: "password", autocomplete: "current-password"});
+    input.setAttribute("aria-label", "Пароль панели");
+    const ok = await ask({title: "Пароль панели", yes: "Войти", no: "В панель", ready: () => input.value !== "", kids: [
+      el("p", {className: wrong ? "bad" : "dim",
+        textContent: wrong ? "Пароль не подошёл." : "Тот же, что для настроек лампы. Витрина его не увидит."}), input]});
+    if (!ok) {
+      location.href = "/";
+      await new Promise(() => {}); // the page is leaving
+    }
+    auth = passHash(input.value);
+    const r = await lamp("GET", "/module", {});
+    if (r.status !== 401) break;
+    wrong = true;
+  }
+  try { localStorage.setItem("auth", JSON.stringify(auth)); } catch (e) { /* asked again next time */ }
+}
+
+// One request at a time: what comes while a window is open is dropped, the
+// storefront cannot pile up windows.
+async function run(job) {
+  if (busy) return;
+  busy = true;
+  let error = "", cancelled = false;
+  try {
+    cancelled = await job() === false;
+  } catch (e) {
+    if (!(e instanceof Say)) console.error(e);
+    error = e instanceof Say ? e.message : "Что-то пошло не так. Обновите страницу и попробуйте снова.";
+    removeEventListener("beforeunload", hold);
+    await ask({title: "Не получилось", kids: [el("p", {textContent: error})], no: "Понятно"});
+  }
+  tell({type: "result", ok: !error && !cancelled, error, cancelled});
+  busy = false; // the person may be tapping the next one already
+  await refresh().catch(() => {});
+  if (failure) fail(...failure); // with the new list of effects
+}
+
+const hold = e => e.preventDefault();
+
+// ----------------------------------------------------------- catalogue ----
+
+let shelf = null;
+
+async function load(url, timeout, limit) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), timeout);
+  try {
+    const r = await fetch(url, {signal: stop.signal, cache: "no-cache", credentials: "omit"});
+    if (new URL(r.url).origin !== store.origin) {
+      if (!greeted) elsewhere(new URL(r.url).origin);
+      throw new Say("Сайт витрины переехал на другой адрес. Лампа узнает его с обновлением прошивки.");
+    }
+    if (!r.ok) throw new Say("Сайт витрины ответил ошибкой " + r.status + ".");
+    const b = await r.arrayBuffer();
+    if (b.byteLength > limit) throw new Say("Сайт витрины прислал не тот файл.");
+    return b;
+  } catch (e) {
+    throw e instanceof Say ? e : new Say("Не удалось скачать с сайта витрины. Проверьте интернет.");
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function catalog(fresh) {
+  if (shelf && !fresh) return shelf;
+  const text = new TextDecoder().decode(await load(new URL("catalog.json", store), 10000, 4e6));
+  let c;
+  try { c = JSON.parse(text); } catch (e) { throw new Say("Каталог витрины не читается."); }
+  if (c.schema !== 1 || !Array.isArray(c.effects)) throw new Say("Каталог новее, чем понимает лампа. Обновите её прошивку.");
+  return shelf = c;
+}
+
+// The file of this effect that this lamp can run.
+function buildFor(e, s) {
+  return (e.builds || []).find(b => b.target === s.target && b.format === s.format && b.abi === s.abi &&
+    String(b.matrix) === String(s.matrix) && b.exports <= s.exports && b.arena <= s.arena);
+}
+
+const K = [];
+for (let n = 2; K.length < 64; n++) {
+  let prime = true;
+  for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+  if (prime) K.push(n);
+}
+const frac = x => (x - Math.floor(x)) * 0x100000000 | 0;
+
+// The browser's own SHA-256 is only there for https pages, and a lamp is http.
+function sha256(data) {
+  const h = K.slice(0, 8).map(p => frac(Math.sqrt(p))), k = K.map(p => frac(Math.cbrt(p)));
+  const all = new Uint8Array(data.length + 72 >> 6 << 6);
+  all.set(data);
+  all[data.length] = 0x80;
+  const v = new DataView(all.buffer), w = new Int32Array(64);
+  v.setUint32(all.length - 4, data.length * 8);
+  const rot = (x, n) => x >>> n | x << 32 - n;
+  for (let at = 0; at < all.length; at += 64) {
+    for (let i = 0; i < 64; i++) {
+      if (i < 16) { w[i] = v.getInt32(at + i * 4); continue; }
+      const a = w[i - 15], b = w[i - 2];
+      w[i] = w[i - 16] + w[i - 7] + (rot(a, 7) ^ rot(a, 18) ^ a >>> 3) + (rot(b, 17) ^ rot(b, 19) ^ b >>> 10);
+    }
+    let [a, b, c, d, e, f, g, x] = h;
+    for (let i = 0; i < 64; i++) {
+      const t = x + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + (e & f ^ ~e & g) + k[i] + w[i] | 0;
+      const u = (rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + (a & b ^ a & c ^ b & c) | 0;
+      x = g; g = f; f = e; e = d + t | 0; d = c; c = b; b = a; a = t + u | 0;
+    }
+    [a, b, c, d, e, f, g, x].forEach((n, i) => { h[i] = h[i] + n | 0; });
+  }
+  return h.map(n => (n >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+async function download(item) {
+  // Only from the storefront's own directory, whatever the catalogue says.
+  const url = new URL(item.build.file, store);
+  if (!url.href.startsWith(store.href)) throw new Say("В каталоге неверный адрес файла " + quote(item.name) + ".");
+  const data = new Uint8Array(await load(url, 20000, MAX_FILE));
+  if (data.length <= TRAILER || data.length !== item.build.size || sha256(data) !== String(item.build.sha256).toLowerCase())
+    throw new Say("Файл " + quote(item.name) + " скачался с ошибкой. Попробуйте ещё раз.");
+  return data;
+}
+
+// ------------------------------------------------------------- install ----
+
+function plan(ids, moved, s, c) {
+  const have = new Map(own(s).map(m => [m.id, m]));
+  const builtin = new Set(s.builtin || []);
+  const items = [], misfit = [];
+  for (const e of c.effects) {
+    if (e.builtin || builtin.has(e.id)) continue;
+    const old = have.get(e.id);
+    const wanted = ids ? ids.includes(e.id) : moved ? !old && MOVED.includes(e.name) :
+      old && (e.version > old.version || old.state === "abi" || old.state === "broken");
+    if (!wanted) continue;
+    const build = buildFor(e, s);
+    if (!build) misfit.push(e.name);
+    else if (!old || old.version !== e.version || old.state !== "ok") items.push({id: e.id, name: e.name, version: e.version, build, old});
+  }
+  // While an update is written its old version still takes its place, and gives
+  // it back only after a restart: change() then restarts half way.
+  let free = s.free, lowest = free;
+  for (const i of items.sort((a, b) => !a.old - !b.old)) {
+    lowest = Math.min(lowest, free -= flashOf(i.build));
+    if (i.old) free += flashOf(i.old);
+  }
+  return {items, misfit, lack: Math.max(0, -lowest)};
+}
+
+async function install(ids, moved) {
+  let s = await mustLook();
+  const c = await catalog(true);
+  const {items, misfit, lack} = plan(ids, moved, s, c);
+  const misfitText = misfit.length && "Для " + (misfit.length > 1 ? "этих эффектов" : "этого эффекта") +
+    " нужна другая прошивка лампы: " + misfit.map(quote).join(", ") + ".";
+  if (!items.length) {
+    await ask({title: misfit.length ? "Не подходит этой лампе" : "Всё уже на месте", no: "Понятно", kids: [
+      el("p", {textContent: misfitText || (ids ? c.effects.some(e => ids.includes(e.id)) ? "Эффект уже установлен." : "Этого эффекта в каталоге больше нет." : moved ? "Прежние эффекты уже в лампе." : "Все эффекты свежие.")})]});
+    return false;
+  }
+  if (s.next) s = await otherTab();
+
+  const fresh = items.some(i => !i.old);
+  const one = items.length === 1 ? items[0] : null;
+  const kids = [];
+  if (one) kids.push(el("p", {textContent: "Займёт " + kb(flashOf(one.build)) + ", свободно " + kb(s.free) + "."}));
+  else kids.push(el("p", {textContent: "Займут " + kb(items.reduce((n, i) => n + flashOf(i.build), 0)) + ", свободно " + kb(s.free) + "."}),
+    el("ul", {}, ...items.map(i => el("li", {}, el("span", {textContent: i.name}), el("small", {textContent: kb(flashOf(i.build))})))));
+  if (misfitText) kids.push(el("p", {className: "dim", textContent: misfitText}));
+
+  // Not enough room: say what could go, and let it go in the same step.
+  const extra = own(s).filter(m => !items.some(i => i.id === m.id)), boxes = [];
+  const picked = () => extra.filter((m, i) => boxes[i] && boxes[i].checked);
+  const enough = () => picked().reduce((n, m) => n + flashOf(m), 0) >= lack;
+  if (lack) {
+    if (extra.reduce((n, m) => n + flashOf(m), 0) < lack) {
+      await ask({title: "Не хватает места", no: "Понятно", kids: [el("p", {textContent: "Нужно ещё " + kb(lack) + ". " + (items.length > 1 ?
+        "Поставьте эффекты по одному, начиная с самых нужных." : "Даже если удалить остальные эффекты, этот не поместится.")})]});
+      return false;
+    }
+    kids.push(el("p", {className: "bad", textContent: "Не хватает " + kb(lack) + ". Отметьте, что удалить:"}),
+      el("ul", {}, ...extra.sort((a, b) => flashOf(b) - flashOf(a)).map(m => {
+        const check = el("input", {type: "checkbox"});
+        boxes.push(check);
+        return el("li", {}, el("label", {}, check, m.name), el("small", {textContent: kb(flashOf(m))}));
+      })), el("p", {className: "dim", textContent: "Вместе с эффектом удалятся его настройки."}));
+  }
+  kids.push(el("p", {className: "dim", textContent: "В конце лампа перезапустится, это несколько секунд."}));
+  const verb = fresh ? "Установить" : "Обновить";
+  if (!await ask({title: verb + " " + (one ? quote(one.name) : effects(items.length)) + "?", kids, yes: verb, no: "Отмена",
+    ready: () => !lack || enough()})) return false;
+
+  await change(picked(), items, fresh ? "Устанавливаем" : "Обновляем");
+}
+
+async function otherTab() {
+  // An abandoned upload is forgotten by the lamp in ten seconds.
+  for (let i = 0; i < 14; i++) {
+    const s = await mustLook();
+    if (!s.next) return s;
+    await sleep(1000);
+  }
+  throw new Say("В лампу уже что-то устанавливают с другой вкладки или другого устройства. Дождитесь конца и повторите.");
+}
+
+async function remove(id) {
+  const s = await mustLook(), m = own(s).find(m => m.id === id);
+  if (!m) throw new Say("Этого эффекта в лампе уже нет.");
+  if (!await ask({title: "Удалить " + quote(m.name) + "?", yes: "Удалить", no: "Отмена", risk: true, kids: [
+    el("p", {textContent: "Освободится " + kb(flashOf(m)) + ". Настройки эффекта тоже удалятся."}),
+    el("p", {className: "dim", textContent: "Лампа перезапустится, это несколько секунд."})]})) return false;
+  await change([m], [], "Удаляем");
+}
+
+async function enable(id) {
+  const s = await mustLook(), m = own(s).find(m => m.id === id);
+  if (!m) throw new Say("Этого эффекта в лампе уже нет.");
+  if (!await ask({title: "Включить " + quote(m.name) + " снова?", yes: "Включить", no: "Отмена", kids: [
+    el("p", {textContent: "Лампа отключила его после двух сбоев подряд. Если сбои повторятся, она отключит его опять."}),
+    el("p", {className: "dim", textContent: "Лампа перезапустится, это несколько секунд."})]})) return false;
+  const step = work("Включаем " + quote(m.name));
+  await order("/module/enable", {id});
+  const after = await comeBack(step);
+  const now = after.list.find(x => x.id === id);
+  if (!now || now.state !== "ok") throw new Say("Эффект не включился.");
+  await finished("Готово", [quote(m.name) + " снова в списке эффектов."]);
+}
+
+// Everything that changes the lamp: downloads first, so that a lost internet
+// connection changes nothing; removals; uploads; one restart. The place of what
+// was removed is free only after a restart, so a full lamp needs one between.
+async function change(gone, items, title) {
+  const step = work(title);
+  addEventListener("beforeunload", hold);
+  for (const [n, i] of items.entries()) {
+    step("Скачиваем " + quote(i.name) + "…", items.length > 1 ? n / items.length : undefined);
+    i.data = await download(i);
+  }
+  const total = items.reduce((n, i) => n + i.data.length, 0), failed = [];
+  let done = 0, changed = false, freed = false, lost = null;
+  const settle = async () => { // what has been written shows up only after this
+    await order("/module/restart", {});
+    changed = freed = false;
+    return comeBack(step);
+  };
+  try {
+    for (const m of gone) {
+      step("Удаляем " + quote(m.name) + "…");
+      await erase(m);
+      changed = freed = true;
+    }
+    for (const i of items) {
+      for (let again = freed; ; again = false) {
+        if (again && state.free < flashOf(i.build)) {
+          again = false;
+          await settle();
+        }
+        try {
+          await upload(i, sent => {
+            step("Записываем " + quote(i.name) + "…", (done + sent) / total);
+            tell({type: "progress", id: i.id, done: sent, total: i.data.length});
+          });
+          i.written = changed = true;
+          freed = freed || !!i.old;
+        } catch (e) {
+          // This effect is refused; the others may still be fine.
+          if (!(e instanceof Refused)) throw e;
+          if (again && /мест/.test(e.message)) { // enough in all, but in pieces
+            await settle();
+            continue;
+          }
+          failed.push(quote(i.name) + ": " + e.message);
+        }
+        break;
+      }
+      done += i.data.length;
+    }
+  } catch (e) {
+    lost = e;
+  }
+  if (changed) try {
+    await settle();
+  } catch (e) {
+    lost = lost || e;
+  }
+  if (!lost)
+    for (const i of items)
+      if (i.written && !state.list.some(m => m.id === i.id && m.state === "ok")) failed.push(quote(i.name) + ": лампа его не запустила.");
+  removeEventListener("beforeunload", hold);
+  if (lost) throw lost;
+  if (failed.length) throw new Say(failed.join("\n"));
+  const names = items.map(i => quote(i.name));
+  await finished("Готово", items.length ? [(names.length > 3 ? effects(names.length) : names.join(", ")) + " в лампе." +
+    " Выберите " + (names.length > 1 ? "их" : "его") + " в панели."] : ["Удалено: " + gone.map(m => quote(m.name)).join(", ") + "."]);
+}
+
+async function finished(title, lines) {
+  tellState();
+  await ask({title, no: "Закрыть", kids: lines.map(t => el("p", {textContent: t}))});
+}
+
+// The lamp has looked at the file and said no: trying again will not help.
+class Refused extends Say {}
+
+const hint = text => text + (/мест/.test(text) ? ". Удалите ещё какой-нибудь эффект: свободное место разбито на куски" : "") + ".";
+
+// A request that ends in a restart. The lamp may be busy (409), or already on
+// its way down, and then the answer is lost.
+async function order(path, query) {
+  for (let n = 0, silent = 0; n < 20 && silent < 3; n++) {
+    const r = await lamp("POST", path, query);
+    if (r.status === 202) return;
+    if (r.status === 0) silent++;
+    await sleep(500);
+  }
+}
+
+async function erase(m) {
+  for (let i = 0; i < 40; i++) {
+    const r = await lamp("POST", "/module/remove", {id: m.id, more: 1});
+    if (r.status === 401) await askPassword();
+    for (let k = 0; k < 10; k++) {
+      await sleep(100);
+      const s = await look();
+      if (!s) break;
+      if (!s.list.some(x => x.id === m.id)) return;
+      if (s.error) throw new Say("Не удалось удалить " + quote(m.name) + ": " + s.error + ".");
+    }
+  }
+  throw new Say("Не удалось удалить " + quote(m.name) + ". " + LOST);
+}
+
+// A piece is taken when `next` in the lamp's state has moved past it. Answers
+// get lost on WiFi, so after any doubt the state decides: send again, go on, or
+// start the file over.
+async function upload(item, progress) {
+  const data = item.data, body = data.length - TRAILER;
+  const last = body; // offset of the trailer
+  let at = 0, before = 0, quiet = 0, clashes = 0, slow = 0, restarts = 0;
+  progress(0);
+  while (true) {
+    const end = at === last ? data.length : Math.min(at + PIECE, body);
+    const r = await lamp("POST", "/module", {at, more: 1}, data.subarray(at, end));
+    if (r.status === 401) await askPassword();
+    if (r.status === 202) {
+      quiet = clashes = slow = 0;
+      progress(end);
+      if (at !== last) {
+        before = at;
+        at = end;
+        await sleep(25); // the flash write; asked too early, the lamp says 409
+        continue;
+      }
+    }
+    // The last piece, a refusal, or no answer.
+    for (;;) {
+      const s = await look();
+      if (!s) {
+        if (++quiet > 12) throw new Say("Лампа перестала отвечать на середине установки. Прежние эффекты целы.");
+        await sleep(Math.min(300 * quiet, 2000));
+        continue;
+      }
+      if (s.error && at > 0) throw new Refused(hint(s.error)); // at 0 it may be an old one
+      if (at === last && s.next === 0 && s.list.some(m => m.id === item.id && m.version === item.version)) return;
+      if (s.next === at) {
+        if (r.status === 202) { // taken, still being written or its signature checked
+          if (++clashes > 100) throw new Say("Лампа слишком долго записывает " + quote(item.name) + ".");
+          await sleep(100);
+          continue;
+        }
+      } else if (at > 0 && s.next === before && ++slow < 30) { // still writing the piece before
+        await sleep(100);
+        continue;
+      } else if (s.next === end && at !== last) { // taken, only the answer got lost
+        before = at;
+        at = end;
+        progress(at);
+      } else {
+        // The lamp restarted or dropped the upload, or someone else began one.
+        if (++restarts > 3) throw new Say(s.next ? "Установке мешает другая вкладка или другое устройство. Закройте их и повторите." :
+          "Связь с лампой всё время рвётся. Подойдите ближе к роутеру или к лампе и повторите.");
+        if (s.next) await otherTab();
+        at = before = slow = 0;
+        progress(0);
+      }
+      if (r.status !== 0 && ++clashes > 100) throw new Say("Лампа не принимает файл " + quote(item.name) + ".");
+      await sleep(60);
+      break;
+    }
+  }
+}
+
+async function comeBack(step) {
+  step("Лампа перезапускается…");
+  await sleep(2000); // until it goes down it still answers
+  for (const end = Date.now() + 90000; Date.now() < end;) {
+    const s = await look();
+    if (s && !s.done) return s;
+    await sleep(700);
+  }
+  throw new Say("Лампа не вернулась после перезапуска. Подождите минуту и обновите страницу. Если не помогло, выключите её из розетки и включите снова.");
+}
+
+// --------------------------------------------------------------- start ----
+
+function parseStore(text) {
+  let u;
+  try { u = new URL(text); } catch (e) { return null; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  u.search = u.hash = "";
+  if (!u.pathname.endsWith("/")) u.pathname += "/";
+  return u;
+}
+
+function note() {
+  const parts = [];
+  if (state && state.dev) parts.push("Режим разработчика: лампа поставит и эффекты без подписи магазина.");
+  if (store.href !== parseStore(STORE_URL).href) parts.push("Витрина: " + store.href);
+  $("note").textContent = parts.join(" ");
+  $("note").hidden = !parts.length;
+}
+
+async function start() {
+  busy = true;
+  store = parseStore(STORE_URL);
+  const other = new URLSearchParams(location.search).get("url");
+  if (!other) openShop();
+  while (!await look()) {
+    if (!other && !greeted) $("link").textContent = "нет связи";
+    await sleep(2000);
+  }
+  if (other) {
+    // Such a link can come from anywhere.
+    const u = parseStore(other);
+    if (!state.dev) await ask({title: "Адрес из ссылки не открыт", no: "Понятно", kids: [
+      el("p", {textContent: "Другую витрину лампа открывает только в режиме разработчика. Покажем обычную."})]});
+    else if (u && await ask({title: "Открыть другую витрину?", yes: "Открыть", no: "Обычная", risk: true, kids: [
+      el("p", {textContent: u.href}), el("p", {className: "dim", textContent:
+        "Включён режим разработчика: эффекты оттуда магазин не проверял. Продолжайте, если это ваш адрес."})]})) store = u;
+    openShop();
+  }
+  note();
+  tellState();
+  busy = false;
+  if (failure) fail(...failure); // now with the memory
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !busy) refresh(); });
+}
+start();
+</script>
+</body>
+</html>
