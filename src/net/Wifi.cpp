@@ -213,4 +213,6 @@ namespace net::wifi
     }
 
     bool accessPointUp() { return (WiFi.getMode() & WIFI_AP) != 0; }
+
+    bool configured() { return !hal::database().get(kWifiSsid).toString().isEmpty(); }
 }

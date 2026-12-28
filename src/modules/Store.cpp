@@ -12,6 +12,7 @@
 #include "core/Registry.h"
 #include "hal/Storage.h"
 #include "net/Log.h"
+#include "rollback/Rollback.h"
 
 // What a module's random16() ends up calling (ModulePrefix.h).
 extern "C" uint16_t module_random16() { return random16(); }
@@ -345,6 +346,7 @@ namespace modules
         case Step::Done:
             if (nowMs - g_doneMs < kRestartMs) return;
             hal::storage().flush();
+            rollback::beforeRestart();
             ESP.restart();
             return;
         case Step::Idle: break;

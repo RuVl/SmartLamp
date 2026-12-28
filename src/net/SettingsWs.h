@@ -23,7 +23,10 @@
 #include <SettingsAsync.h>
 #pragma GCC diagnostic pop
 
+#include <atomic>
 #include <new>
+
+#include "rollback/Rollback.h"
 
 namespace net
 {
@@ -59,6 +62,15 @@ namespace net
 
         void tick()
         {
+            // The restart below installs the uploaded image: the moment to set
+            // the running firmware aside. It takes seconds, so not in the
+            // upload's own callback. Without a copy the upload still counts:
+            // whoever sends a file by hand has it to send again.
+            if (otaRestart_)
+            {
+                otaRestart_ = false;
+                rollback::beforeRestart();
+            }
             SettingsAsync::tick();
             ws_.cleanupClients();
         }
@@ -70,6 +82,7 @@ namespace net
 
         const AsyncWebServerRequest* ota_ = nullptr; // the upload that owns Update
         bool otaDone_ = false;
+        std::atomic<bool> otaRestart_{false}; // set in the sys context, taken in tick()
 
         // Settings' own handler has two faults:
         //  - it asks Update for all the free flash instead of the image's size,
@@ -89,7 +102,9 @@ namespace net
                     if (!allowed(r)) return r->send(401);
                     const bool ok = ota_ == r && otaDone_;
                     r->send(ok ? 200 : 500);
-                    if (ok) restart();
+                    if (!ok) return;
+                    otaRestart_ = true; // before restart(), which tick() acts on too
+                    restart();
                 },
                 [this](AsyncWebServerRequest* r, const String&, size_t index, uint8_t* data, size_t len, bool final)
                 {

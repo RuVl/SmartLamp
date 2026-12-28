@@ -33,6 +33,7 @@
 #include "core/Registry.h"
 #include "hal/Database.h"
 #include "hal/Storage.h"
+#include "rollback/Rollback.h"
 
 namespace net::web
 {
@@ -442,7 +443,10 @@ namespace net::web
         {
             case Pending::WifiReconnect: wifi::reconnect(); break;
             case Pending::MqttReconnect: mqtt::reconnect(); break;
-            case Pending::Restart: ESP.restart(); break;
+            case Pending::Restart:
+                rollback::beforeRestart();
+                ESP.restart();
+                break;
             case Pending::None: break;
         }
     }
