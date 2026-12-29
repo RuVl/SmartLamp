@@ -178,7 +178,7 @@ namespace net::update
             {
                 // One write: in several, each would wait for the answer to the
                 // one before it, which made the download three times as long.
-                char request[400]; // kOut in SelfUpdateWire.cpp
+                char request[400]; // fits kOut in SelfUpdateWire.cpp
                 int n = snprintf_P(request, sizeof(request),
                                    PSTR("GET %s%s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SmartLamp\r\nRange: bytes=%u-"),
                                    address_.base, path, address_.host, unsigned(from));
