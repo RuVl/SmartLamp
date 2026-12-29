@@ -379,22 +379,21 @@ def router(args):
     air = os.path.join(args.work, "router")
     lamp = Lamp(args, used, router=HOME, router_off="0-60,90-160", packets=air)
     at = lamp.until(AP_OPEN, seconds=3000)
-    opened = beacons(air)
-    expect(opened and 48 < opened[0] < 60, f"the lamp's own network appears {opened[0]:.0f} s after the start")
     at = lamp.until(CONNECTED, seconds=3000, after=at)
     expect(True, "the router came up after that: connected without a restart")
     at = lamp.until(AP_OPEN, seconds=6000, after=at)
     lamp.until(CONNECTED, seconds=9000, after=at)
     time.sleep(5)
     expect(lamp.uart().count("reset:") == 1, "it was gone for more than a minute: connected again, no restart")
-    seen = beacons(air)
+    flash = lamp.off()
+    expect(HOME[1].encode() in flash[FS:FS_END], "the network is still saved")
+    seen = beacons(air)  # the file is complete only now
+    expect(49 < seen[0] < 60, f"the lamp's own network appears {seen[0]:.0f} s after the start")
     gaps = [(a, b) for a, b in zip(seen, seen[1:]) if b - a > 20]
     expect(len(gaps) == 1, f"the lamp's network was up twice, away in between: {gaps}")
     spans = [t for t in seen if t > gaps[0][1]]
     longest = max(b - a for a, b in zip(spans, spans[1:]))
     print(f"  the longest pause between its beacons while the lamp looked for the router: {longest * 1000:.0f} ms")
-    flash = lamp.off()
-    expect(HOME[1].encode() in flash[FS:FS_END], "the network is still saved")
 
 
 def frames(path):

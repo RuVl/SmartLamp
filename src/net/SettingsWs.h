@@ -284,7 +284,9 @@ namespace net
             if (answer == nullptr) return busy(r);
             answering_ = answer;
             setPacketSize(kPiece);
-            parse(strtoul(given(r, F("auth")).c_str(), nullptr, 16), su::hash(given(r, F("action")).c_str()),
+            const size_t auth = strtoul(given(r, F("auth")).c_str(), nullptr, 16);
+            if (authenticate(auth)) usedMs_ = millis() | 1; // until the WebSocket is up
+            parse(auth, su::hash(given(r, F("action")).c_str()),
                   strtoul(given(r, F("id")).c_str(), nullptr, 16), given(r, F("value")));
             setPacketSize(1024); // as it was, for the WebSocket
             answering_ = nullptr;
