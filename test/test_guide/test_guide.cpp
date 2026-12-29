@@ -7,7 +7,7 @@
 #include <initializer_list>
 #include <vector>
 
-#include "app/Guide.cpp" // the native build compiles core/ and effects/ only
+#include "app/Guide.h"
 
 using app::Guide;
 using app::Scene;
