@@ -220,6 +220,10 @@ namespace app
         // begin(): the module loader notes whom to blame for a crash.
         void onActivate(void (*callback)(uint32_t effectId)) { activating_ = callback; }
 
+        // The quiet hours are the owner's word on how bright a night may be, for
+        // whatever is shown past the effect's own brightness too.
+        [[nodiscard]] uint8_t quietLimit(uint8_t percent) const;
+
         // Something is going on that a restart would spoil: the self-update waits.
         // After one the dawn would begin again for whoever has stopped it, a
         // lamp on the sleep timer comes back switched off (Keys.h), a countdown

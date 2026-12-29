@@ -716,10 +716,13 @@ namespace app
 
     uint8_t Lamp::beaconPercent() const
     {
-        const uint8_t p = core::Beacon::percent(brightnessPercent_, core::env().clock);
-        // The quiet hours are the owner's word on how bright a night may be.
+        return quietLimit(core::Beacon::percent(brightnessPercent_, core::env().clock));
+    }
+
+    uint8_t Lamp::quietLimit(uint8_t percent) const
+    {
         const uint8_t limit = routine_.quiet() ? routine_.quietHours().percent : 100;
-        return limit != 0 && limit < p ? limit : p;
+        return limit != 0 && limit < percent ? limit : percent;
     }
 
     void Lamp::turnCarousel(uint32_t nowMs)

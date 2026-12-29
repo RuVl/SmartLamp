@@ -17,6 +17,7 @@
 #include "Log.h"
 #include "Mqtt.h"
 #include "SelfUpdateFlow.h"
+#include "SelfUpdatePicture.h"
 #include "SelfUpdateWire.h"
 #include "StoreUrl.h"
 #include "WebUi.h"
@@ -149,7 +150,8 @@ namespace net::update
         void store(size_t key, uint32_t value) { hal::database().set(key, value); }
 
         constexpr uint32_t kQuietMs = 10 * 60 * 1000;
-        uint32_t g_panelMs = 0; // when the panel was last used, 0 if never
+        Patience g_patience;
+        bool g_inUse = false; // and it is worth waiting for
 
         bool g_light = false;
         volatile bool g_asked = false; // by a callback, until tick() sees it
@@ -240,7 +242,7 @@ namespace net::update
                 if (bad_ || Update.isRunning()) return false;
                 firmware_ = true;
                 imageAt_ = FS_PHYS_ADDR - sectorsUp(size);
-                first_ = true;
+                got_ = 0;
                 Update.runAsync(true); // no yield() of its own inside a write
                 // Update takes 4 KB for its buffer when it sees 8 KB free, and
                 // 256 bytes otherwise. The 4 KB are TLS's, so it is shown less.
@@ -259,9 +261,10 @@ namespace net::update
             {
                 if (firmware_)
                 {
-                    if (first_ && len < 4) return false;
-                    if (first_) flashMode_ = data[2];
-                    first_ = false;
+                    // The first piece may be a single byte: what came along with
+                    // the head of the answer.
+                    if (got_ <= 2 && got_ + len > 2) flashMode_ = data[2 - got_];
+                    got_ += uint32_t(len);
                     return Update.write(const_cast<uint8_t*>(data), len) == len;
                 }
                 // Flash takes whole words, the network brings what it likes.
@@ -337,10 +340,13 @@ namespace net::update
             {
                 s.running = kOwnBuild ? 0 : kRunning; // whatever the store has is news to an own build
                 s.lampId = ESP.getChipId();
+                const core::Clock& c = core::env().clock;
                 s.now = unixTime();
+                s.ofDay = c.hour * 3600u + c.minute * 60u + c.second;
                 s.newestIssued = stored(kUpdateIssued);
                 s.failed = stored(kUpdateFailed);
                 s.asked = asked;
+                s.automatic = hal::database().get(kUpdateAuto).toBool();
             }
 
             bool inUse() override { return owner() || app::lamp().engaged(); }
@@ -349,8 +355,8 @@ namespace net::update
             // state: home automation and the partner's lamp make those too.
             static bool owner()
             {
-                const uint32_t now = millis(), finger = app::lamp().handledMs();
-                return (g_panelMs != 0 && now - g_panelMs < kQuietMs) || (finger != 0 && now - finger < kQuietMs);
+                const uint32_t now = millis(), panel = web::usedMs(), finger = app::lamp().handledMs();
+                return (panel != 0 && now - panel < kQuietMs) || (finger != 0 && now - finger < kQuietMs);
             }
 
         private:
@@ -379,10 +385,10 @@ namespace net::update
             ::modules::FileHash hash_;
             uint32_t hold_[64];
             size_t held_ = 0;
-            uint32_t left_ = 0, writeAt_ = 0, next_ = 0, imageAt_ = 0;
+            uint32_t left_ = 0, writeAt_ = 0, next_ = 0, imageAt_ = 0, got_ = 0;
             uint8_t count_ = 0;
             uint8_t flashMode_ = 0;
-            bool firmware_ = false, first_ = false, ours_ = false, bad_ = false;
+            bool firmware_ = false, ours_ = false, bad_ = false;
         };
 
         // --- the schedule -----------------------------------------------------------
@@ -481,6 +487,22 @@ namespace net::update
             g_work->flow.start(nowMs);
         }
 
+        // A lamp that is off stays dark: nobody wants light at three in the
+        // morning, and a dark lamp does not look hung.
+        void goodbye()
+        {
+            app::Lamp& lamp = app::lamp();
+            if (!lamp.isOn()) return;
+            const uint32_t since = millis();
+            for (bool running = true; running; delay(1))
+            {
+                running = drawGoodbye(lamp.overrideFrame(millis()), millis() - since);
+                lamp.overrideBrightness(lamp.quietLimit(lamp.brightness()));
+                lamp.render(millis());
+            }
+            delay(50); // the last frame reaches the strip
+        }
+
         // The one way into a new firmware. Comes back only if there would be no
         // way out of it.
         void swap(const Release& r)
@@ -499,7 +521,7 @@ namespace net::update
             markBusy(false);
             hal::storage().flush();
             logInfo(String(F("Обновление: ставлю ")) + versionText(r.version));
-            app::lamp().setStatus(app::Status::Updating);
+            goodbye();
             ESP.restart();
         }
 
@@ -513,6 +535,7 @@ namespace net::update
             case Decision::Stale: return failed(nowMs, Error::BadFile); // some cache's; it will catch up
             case Decision::UpToDate: g_word = Word::Latest; break;
             case Decision::Failed: g_word = Word::FailedBefore; break;
+            case Decision::Offered: g_word = Word::Waiting; break;
             case Decision::Later:
             case Decision::Now:
             {
@@ -538,7 +561,7 @@ namespace net::update
             case Outcome::Ready:
                 // Minutes after the first look: the alarm may have begun since,
                 // or a hand has just stopped it.
-                if (!g_work->board.asked && g_work->board.inUse())
+                if (!g_work->board.asked && g_inUse)
                 {
                     g_word = Word::Waiting;
                     g_offered = flow.release().version;
@@ -593,10 +616,15 @@ namespace net::update
             return at >= trailer ? uint32_t(modules::kTrailer) : min(uint32_t(modules::kChunkFile), trailer - at);
         }
 
+        // The signature after the last piece waits up to 8 s for heap (kHeapWaitMs
+        // in Store.cpp) and takes a second: giving up sooner wastes one of the
+        // few attempts.
+        constexpr uint32_t kSettleMs = 12000;
+
         bool settle(uint32_t before)
         {
             const uint32_t startMs = millis();
-            while (modules::nextOffset() == before && modules::error() == nullptr && millis() - startMs < 5000)
+            while (modules::nextOffset() == before && modules::error() == nullptr && millis() - startMs < kSettleMs)
             {
                 modules::tick(millis());
                 delay(1);
@@ -668,7 +696,9 @@ namespace net::update
     void begin()
     {
         GyverDBFile& db = hal::database();
-        db.init(kUpdateAuto, true);
+        // Off until the way back from a firmware that does not start (docs/
+        // rollback.md) has been tried on a real lamp: then this becomes true.
+        db.init(kUpdateAuto, false);
         db.init(kUpdateIssued, 0);
         db.init(kUpdateTried, 0);
         db.init(kUpdateFailed, 0);
@@ -711,7 +741,7 @@ namespace net::update
 
     void tick(uint32_t nowMs)
     {
-        if (web::focused()) g_panelMs = nowMs | 1;
+        g_inUse = g_patience.wait(nowMs, LampBoard::owner() || app::lamp().engaged());
         if (g_work)
         {
             g_stepping = true;
@@ -758,7 +788,7 @@ namespace net::update
     String status()
     {
         String s(F("Версия " LAMP_VERSION));
-        if (kOwnBuild) s += F(", собственная сборка: сама не обновляется.");
+        if (kOwnBuild) s += F(", собственная сборка: сама не проверяет и не обновляется.");
         else if (stored(kUpdateDone) == kRunning && !hal::database().get(kUpdateNote).toString().isEmpty())
             s = s + F(". Новое: ") + hal::database().get(kUpdateNote).toString();
         else s += '.';
@@ -772,12 +802,13 @@ namespace net::update
         case Word::Latest: s += F("Новее в магазине нет."); break;
         case Word::Waiting:
             s = s + F("Есть версия ") + versionText(g_offered);
-            s += byItself ? F(", лампа поставит её сама в ближайшие дни.") : F(", её поставит кнопка ниже.");
+            s += byItself ? F(", лампа поставит её сама в одну из ближайших ночей.") : F(", её поставит кнопка ниже.");
             break;
-        case Word::Busy: s += F("Проверяю. Панель может закрыться на минуту-две и вернётся сама."); break;
+        case Word::Busy: s += F("Проверяю. Если есть новая версия, лампа поставит её: панель закроется на пару минут, "
+                                  "потом картинка замрёт секунд на десять. Не выключай лампу из розетки."); break;
         case Word::Error:
             s = s + F("Не получилось: ") + errorText(g_error) + '.';
-            if (byItself) s += F(" Лампа попробует ещё раз сама.");
+            if (!kOwnBuild) s += F(" Лампа попробует ещё раз сама.");
             break;
         case Word::FailedBefore:
             s = s + F("Версия ") + versionText(g_offered) + F(" на этой лампе не заработала, осталась прежняя.");

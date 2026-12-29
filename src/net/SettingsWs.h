@@ -76,6 +76,10 @@ namespace net
             ws_.cleanupClients();
         }
 
+        // When somebody with the password last sent something, 0 if never. An
+        // open panel does so every few seconds.
+        [[nodiscard]] uint32_t usedMs() const { return usedMs_; }
+
         void suspend()
         {
             ws_.closeAll();
@@ -201,6 +205,7 @@ namespace net
 
         AsyncWebSocket ws_{"/"};
         uint32_t replyTo_ = 0;
+        volatile uint32_t usedMs_ = 0;
 
         // One message in assembly, on the heap only while it is split. A
         // second client starting a split message of its own takes the slot;
@@ -249,6 +254,10 @@ namespace net
             if (!known && !forStrangers(header.action)) return;
             replyTo_ = client;
             parseWS(data, len);
+            WSHeader from;
+            if (len < sizeof(from)) return;
+            memcpy(&from, data, sizeof(from));
+            if (authenticate(from.auth)) usedMs_ = millis() | 1;
         }
 
         void dropPartial()

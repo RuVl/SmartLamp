@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "net/SelfUpdateFlow.h"
+#include "net/SelfUpdatePicture.h"
 
 using namespace net::update;
 
@@ -22,6 +23,7 @@ namespace
 
     constexpr uint32_t kDay = 24 * 3600;
     constexpr uint32_t kReleased = 1798400000;
+    constexpr uint32_t kHalfPastThree = 3 * 3600 + 1800;
     const Self kSelf{0, FSTR("1"), FSTR("16x16x1")};
 
     // Not SHA-256: any function of all the bytes in their order will do here.
@@ -62,12 +64,13 @@ namespace
         return b;
     }
 
-    // What tools/update_file.py makes, with a signature the fake board knows.
-    Bytes sign(const std::string& text)
+    // What tools/store.py makes, with a signature the fake board knows.
+    Bytes sign(const std::string& text, const std::string& what = "SmartLamp update file\n")
     {
         Bytes out = bytes(text);
         Hash h;
         h.start();
+        if (!what.empty()) h.add(reinterpret_cast<const uint8_t*>(what.data()), what.size());
         h.add(out.data(), out.size());
         uint8_t digest[32];
         h.end(digest);
@@ -92,7 +95,7 @@ namespace
 
         // --- the lamp ---
         uint32_t installedAbi = 1, newAbiNeeds = 0;
-        Situation s{parseVersion("2.0.9"), 0xF3B614, kReleased + 8 * kDay, 0, 0, false};
+        Situation s{parseVersion("2.0.9"), 0xF3B614, kReleased + 8 * kDay, kHalfPastThree, 0, 0, false, true};
         bool used = false;
         long failWrite = -1, writes = 0;
         int noMemory = 0;
@@ -302,7 +305,7 @@ void test_the_day_is_the_lamps_own_and_does_not_move()
 void test_decisions()
 {
     uint32_t at = 0;
-    Situation s{parseVersion("2.0.9"), 1234, kReleased + 8 * kDay, 100, 0, false};
+    Situation s{parseVersion("2.0.9"), 1234, kReleased + 8 * kDay, kHalfPastThree, 100, 0, false, true};
     const auto d = [&](const Release& r) { return decide(r, s, at); };
 
     TEST_ASSERT_TRUE(d(offered("2.1.0")) == Decision::Now);
@@ -316,7 +319,7 @@ void test_decisions()
 
     s.now = kReleased + updateDelay(s.lampId, parseVersion("2.1.0")) - 1;
     TEST_ASSERT_TRUE(d(offered("2.1.0")) == Decision::Later);
-    TEST_ASSERT_EQUAL_UINT32(s.now + 1, at);
+    TEST_ASSERT_EQUAL_UINT32(s.now + 1, at); // which is at night, too
     s.asked = true;
     TEST_ASSERT_TRUE(d(offered("2.1.0")) == Decision::Now);
     s.asked = false;
@@ -336,9 +339,70 @@ void test_decisions()
     r.ownWithdrawn = true; // no week for a lamp that runs a version taken back
     s.now = kReleased;
     TEST_ASSERT_TRUE(d(r) == Decision::Now);
+    s.ofDay = 12 * 3600; // but the night all the same, if the lamp knows when it is
+    TEST_ASSERT_TRUE(d(r) == Decision::Later);
+    TEST_ASSERT_TRUE(at >= s.now + 15 * 3600 && at < s.now + 17 * 3600);
+    s.asked = true;
+    TEST_ASSERT_TRUE(d(r) == Decision::Now);
+    s.asked = false;
+    s.now = 0;
+    TEST_ASSERT_TRUE(d(r) == Decision::Now);
+    s.now = kReleased;
+    s.ofDay = kHalfPastThree;
+    s.automatic = false; // the switch is off: the owner is told, nothing more
+    TEST_ASSERT_TRUE(d(r) == Decision::Offered);
+    TEST_ASSERT_TRUE(d(offered("2.1.0")) == Decision::Offered);
+    TEST_ASSERT_TRUE(d(offered("2.0.9")) == Decision::UpToDate);
+    s.automatic = true;
     r = offered("2.1.0");
     r.withdrawn = true;
     TEST_ASSERT_TRUE(d(r) == Decision::UpToDate);
+}
+
+void test_installs_at_night()
+{
+    // Whatever the hour and the lamp, the moment is at night, at most a day off,
+    // and does not move when the lamp looks again on the way there.
+    for (uint32_t now = 0; now < kDay; now += 611)
+        for (const uint32_t wait : {0u, 5u, 40000u, 500000u})
+            for (const uint32_t id : {0u, 5399u, 0xF3B614u})
+            {
+                const uint32_t t = kReleased + now, at = atNight(t + wait, t, now, id);
+                const uint32_t hour = (now + (at - t)) % kDay;
+                TEST_ASSERT_TRUE(at >= t + wait && at < t + wait + kDay + 5400);
+                TEST_ASSERT_TRUE(hour >= kNightFrom && hour < kNightTo);
+                TEST_ASSERT_EQUAL_UINT32(at, atNight(at, at, hour, id));
+            }
+}
+
+void test_the_owner_puts_it_off_for_a_day_at_most()
+{
+    Patience p;
+    uint32_t now = 0xFFFF0000u; // across the wrap
+    TEST_ASSERT_FALSE(p.wait(now, false));
+    const uint32_t start = now;
+    for (; now - start < Patience::kLimitMs; now += 60000) TEST_ASSERT_TRUE(p.wait(now, true));
+    for (int i = 0; i < 60 * 24 * 60; ++i, now += 60000) TEST_ASSERT_FALSE(p.wait(now, true)); // sixty days on
+    TEST_ASSERT_FALSE(p.wait(now, false));
+    TEST_ASSERT_TRUE(p.wait(now, true)); // somebody came back
+}
+
+void test_the_last_picture_is_left_standing()
+{
+    static CRGB pixels[256];
+    static uint16_t map[256];
+    core::Geometry g{};
+    g.width = g.height = 16;
+    for (uint16_t i = 0; i < 256; ++i) map[i] = i;
+    const core::Frame f(pixels, map, g);
+    uint32_t ms = 0;
+    while (drawGoodbye(f, ms) && ms < 60000) ms += 16;
+    TEST_ASSERT_TRUE(ms > 5000 && ms < 13000);
+    int top = 0, bottom = 0;
+    for (uint8_t y = 0; y < 16; ++y)
+        for (uint8_t x = 0; x < 16; ++x) (y < 8 ? bottom : top) += bool(f.at(x, y));
+    TEST_ASSERT_EQUAL_INT(0, bottom); // the text has gone, not stopped in the middle of a word
+    TEST_ASSERT_EQUAL_INT(64, top);
 }
 
 void test_paths_stay_inside_the_store()
@@ -401,6 +465,32 @@ void test_a_line_missing_twice_or_wrong_spoils_the_file()
     TEST_ASSERT_FALSE(reads(good + std::string(300, 'a') + "\n"));
     TEST_ASSERT_FALSE(reads(good + "module 1 2 3\n"));
     TEST_ASSERT_FALSE(reads(good.substr(0, good.size() - 1))); // the last line is not finished
+}
+
+void test_a_module_does_not_pass_for_an_update_file()
+{
+    // The same key signs both. A module may carry any text, its own first
+    // "line" is the header up to the first 0x0A.
+    Lamp lamp;
+    publish(lamp);
+    const Bytes file = lamp.files["update-1.slu"];
+    const std::string good(file.begin(), file.end() - long(kSignature));
+    const std::string header("SLM\x02\x00\x01\x10\x10", 8);
+    for (const std::string& t : {header + "\n" + good, header + std::string(40, '\0') + "\n" + good, "\n" + good, "unknown\n" + good,
+                                 "smartlamp-update 2\n" + good.substr(good.find('\n') + 1), " " + good,
+                                 good + std::string("a\0b\n", 4), "smartlamp-update 1" + std::string(1, '\0') + good.substr(18)})
+    {
+        ReleaseReader r(kSelf);
+        r.feed(reinterpret_cast<const uint8_t*>(t.data()), t.size());
+        TEST_ASSERT_FALSE(r.complete());
+        lamp.files["update-1.slu"] = sign(t); // even signed as an update file
+        TEST_ASSERT_TRUE(run(lamp).error == Error::BadFile);
+        assertUntouched(lamp);
+    }
+    lamp.files["update-1.slu"] = sign(good, ""); // a good text signed the way a module is
+    TEST_ASSERT_TRUE(run(lamp).error == Error::BadSignature);
+    lamp.files["update-1.slu"] = sign(good);
+    TEST_ASSERT_TRUE(run(lamp).outcome == Outcome::Ready);
 }
 
 // --- the whole way ---------------------------------------------------------------------
@@ -588,7 +678,7 @@ void test_not_now_leaves_the_panel_alone()
     lamp.s.now = kReleased;
     Run r = run(lamp);
     TEST_ASSERT_TRUE(r.outcome == Outcome::Decided && r.decision == Decision::Later);
-    TEST_ASSERT_TRUE(r.due > kReleased && r.due < kReleased + kSpreadS);
+    TEST_ASSERT_TRUE(r.due > kReleased && r.due < kReleased + kSpreadS + kDay + 5400);
     lamp.s.now = kReleased + 8 * kDay;
     lamp.used = true;
     TEST_ASSERT_TRUE(run(lamp).outcome == Outcome::InUse);
@@ -656,9 +746,13 @@ int main()
     RUN_TEST(test_versions_compare_as_numbers);
     RUN_TEST(test_the_day_is_the_lamps_own_and_does_not_move);
     RUN_TEST(test_decisions);
+    RUN_TEST(test_installs_at_night);
+    RUN_TEST(test_the_owner_puts_it_off_for_a_day_at_most);
+    RUN_TEST(test_the_last_picture_is_left_standing);
     RUN_TEST(test_paths_stay_inside_the_store);
     RUN_TEST(test_the_update_file_is_read);
     RUN_TEST(test_a_line_missing_twice_or_wrong_spoils_the_file);
+    RUN_TEST(test_a_module_does_not_pass_for_an_update_file);
     RUN_TEST(test_an_update_goes_through);
     RUN_TEST(test_a_new_abi_brings_the_installed_modules);
     RUN_TEST(test_whole_files_when_the_server_has_no_ranges_or_no_limit);
