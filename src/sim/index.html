@@ -507,6 +507,28 @@
         return 1 / s;
     })();
 
+    // The lid: the shade is closed on top with the same plastic. An estimate, not
+    // a measurement; store/site/lamp3d.js explains it and has the same numbers.
+    const LID_LEVEL = 2;    // the lid's mean light over that of the wall's upper end, all LEDs alike
+    const LID_REACH = 42.5; // mm down the matrix for a row's share to fall e times
+    const LID_SPREAD = 1.5; // how much an LED prefers its own side of the lid; 0 is not at all
+    const LID_RIM = 10;     // mm from the edge over which the wall's light takes over
+    // What a row adds at the middle of the lid, in the halo's unit.
+    const LID_ROWS = (() => {
+        const below = Array.from({length: 16}, (_, y) => LAMP.shadeHeight - LAMP.row0 - y * ROW_PITCH);
+        const rows = below.map((mm) => Math.exp(-mm / LID_REACH));
+        let wall = 0, lid = 0;
+        for (let y = 0; y < 16; y++)
+            for (let x = 0; x < 16; x++) {
+                const a = (x + 0.5 - 8) * TAU / 16;
+                const rho = Math.hypot(a * LAMP.shadeRadius / LAMP.haloStretch, below[y]);
+                wall += (LAMP.halo[Math.round(rho)] ?? 0) * LAMP.shade.at(-2);
+                // The circle that halves the lid's area stands for its mean.
+                lid += rows[y] * Math.exp(LID_SPREAD * Math.SQRT1_2 * Math.cos(a));
+            }
+        return rows.map((w) => w * LID_LEVEL * wall / lid);
+    })();
+
     // -------------------------------------------------------------- controls --
     const query = (url, body) => fetch(url, {method: 'POST', body: body});
 
@@ -1080,6 +1102,7 @@
             uCore: {value: dataTexture(new Float32Array(LAMP.core), LAMP.core.length, 1, THREE.RedFormat)},
             uShade: {value: dataTexture(new Float32Array(LAMP.shade), LAMP.shade.length, 1, THREE.RedFormat)},
             uHaloMap: {value: null},
+            uLid: {value: new Float32Array(16 * 3)},
             uNorm: {value: NORM},
             uExposure: {value: settings.exposure},
             uSrgb: {value: settings.srgb},
@@ -1136,13 +1159,17 @@
             }`));
         shade.position.y = HT / 2;
 
-        // The lid: the same plastic, lit from below by the light that reaches the
-        // top of the tube.
+        // The lid: the same plastic, lit from inside; see LID_LEVEL.
         const lid = new THREE.Mesh(new THREE.CircleGeometry(R, 96), material(HALO_MAP + `
+            uniform vec3 uLid[16]; // the matrix's light on the lid by column
             in vec3 vWorld;
             void main() {
-                vec3 v = haloMap(atan(vWorld.x, vWorld.z), SHADE_H - 1.0) * uNorm * 0.5;
-                fragColor = vec4(display(v), 1.0);
+                float phi = atan(vWorld.x, vWorld.z), r = length(vWorld.xz);
+                vec3 v = vec3(0.0);
+                for (int x = 0; x < 16; x++)
+                    v += uLid[x] * exp(${f(LID_SPREAD)} * r / SHADE_R * cos(phi - columnAngle(float(x))));
+                v = mix(v, haloMap(phi, SHADE_H), smoothstep(SHADE_R - ${f(LID_RIM)}, SHADE_R, r));
+                fragColor = vec4(display(v * uNorm), 1.0);
             }`));
         lid.rotation.x = -Math.PI / 2;
         lid.position.y = HT;
@@ -1175,6 +1202,9 @@
 
         onFrame = () => {
             ledTex.needsUpdate = true;
+            const onLid = uniforms.uLid.value.fill(0);
+            for (let i = 0; i < 256; i++)
+                for (let k = 0; k < 3; k++) onLid[(i & 15) * 3 + k] += leds[i * 4 + k] * LID_ROWS[i >> 4];
             renderer.setRenderTarget(haloMap);
             renderer.render(haloScene, haloCamera);
             renderer.setRenderTarget(null);
