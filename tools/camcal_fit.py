@@ -385,7 +385,7 @@ def scene_z(g: dict) -> np.ndarray:
 
 
 def splice(page: Path, model: dict) -> None:
-    """Write the model into the simulator's page between its markers."""
+    """Write the model into a page that draws the lamp, between its markers."""
     text = page.read_text()
     new, n = re.subn(r"/\*camcal:model\*/.*?/\*camcal:end\*/",
                      lambda _: "/*camcal:model*/" + json.dumps(model) + "/*camcal:end*/", text, flags=re.S)
