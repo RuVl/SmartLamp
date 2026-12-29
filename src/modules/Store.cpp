@@ -4,6 +4,7 @@
 
 #include <Arduino.h>
 #include <FastLED.h>
+#include <Updater.h>
 #include <user_interface.h>
 
 #include <atomic>
@@ -36,6 +37,11 @@ namespace modules
 
         // An install nobody continues is dropped, and its buffer with it.
         constexpr uint32_t kSessionMs = 10000;
+        // A batch whose client has gone before the restart it was made for: the
+        // lamp restarts by itself, or what was installed would stay out of the
+        // catalogue until somebody pulls the plug. Longer than the store page
+        // waits for a lamp it has lost in the middle (StorePage.html).
+        constexpr uint32_t kBatchMs = 90000;
         // Long enough for the client to read that it worked.
         constexpr uint32_t kRestartMs = 700;
         // How long a signature waits for heap: a page being built passes.
@@ -604,8 +610,13 @@ namespace modules
         }
 
         const Request request = g_request;
-        if (request == Request::None) return;
+        if (request == Request::None)
+        {
+            if (g_changed && millis() - g_touchedMs > kBatchMs && !Update.isRunning()) restartSoon();
+            return;
+        }
         carryOut(request);
+        g_touchedMs = millis();
         g_request = Request::None;
     }
 

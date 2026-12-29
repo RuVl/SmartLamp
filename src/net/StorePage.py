@@ -7,6 +7,7 @@ import base64
 import gzip
 import hashlib
 import re
+import shlex
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -25,8 +26,12 @@ def store_url():
     if env is None:
         given = sys.argv[1] if len(sys.argv) > 1 else None
     else:
-        found = [d[1] for d in env.get("CPPDEFINES", []) if isinstance(d, (list, tuple)) and d[0] == "STORE_URL"]
-        given = env.subst(str(found[-1])).replace("\\", "").strip('"') if found else None
+        # Not CPPDEFINES: a pre-script runs before PlatformIO has put the flags there.
+        flags = env.get("BUILD_FLAGS", [])
+        flags = env.subst(" ".join(flags if isinstance(flags, list) else [flags]))
+        words = shlex.split(re.sub(r"(^|\s)-D\s+", r"\1-D", flags))
+        found = [w.split("=", 1)[1] for w in words if w.startswith("-DSTORE_URL=")]
+        given = found[-1].strip('"') if found else None
     url = given or re.search(r'#define STORE_URL "([^"]+)"', Path("src/net/StoreUrl.h").read_text("utf-8")).group(1)
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or re.search(r'["\\<>\s]', url):

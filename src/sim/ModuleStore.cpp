@@ -33,6 +33,7 @@ namespace sim
 
         // The lamp's timings (Store.cpp).
         constexpr uint32_t kSessionMs = 10000;
+        constexpr uint32_t kBatchMs = 90000;
         constexpr uint32_t kRestartMs = 700;
         constexpr uint32_t kStableMs = 300000;
 
@@ -508,7 +509,12 @@ namespace sim
         case Step::Idle: break;
         }
 
-        if (request_ == Request::None) return;
+        if (request_ == Request::None)
+        {
+            if (changed_ && nowMs - touchedMs_ > kBatchMs) restartSoon();
+            return;
+        }
+        touchedMs_ = nowMs;
         const Request request = request_;
         request_ = Request::None;
         if (const char* why = carryOut(request)) return fail(why);
