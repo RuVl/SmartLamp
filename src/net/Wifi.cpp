@@ -105,7 +105,7 @@ namespace net::wifi
                     F(", RSSI ") + WiFi.RSSI() + F(" дБм"));
             hal::wallClock().resync();
             ota::start(); // idempotent
-            mdns::start(WiFi.localIP());
+            mdns::stop(); // run() starts it for this connection
             if (g_began) mqtt::reconnect();
             g_began = false;
             setup::onConnected();
@@ -153,7 +153,7 @@ namespace net::wifi
         {
             logInfo(F("WiFi: сеть не задана, работаю точкой доступа"));
             g_station.forget();
-            mdns::stop();
+            mdns::stop(); // before the station goes, see there
             WiFi.disconnect(); // and forget what the SDK may still have saved
             // The first-start page lists the networks around, which takes the
             // station; nobody else needs it.
@@ -265,6 +265,7 @@ namespace net::wifi
 
         if (up)
         {
+            mdns::run(now);
             g_lostSince = 0;
             g_lastLoggedReason = 0; // the next drop deserves a line again
             // The AP goes away once STA is up and comes back if STA is lost, so
