@@ -7,6 +7,7 @@
 #include "SelfUpdate.h"
 
 #include <Schedule.h>
+#include <eboot_command.h>
 #include <flash_hal.h>
 #include <time.h>
 
@@ -240,6 +241,7 @@ namespace net::update
             bool stageFirmware(uint32_t size) override
             {
                 if (bad_ || Update.isRunning()) return false;
+                eboot_command_clear(); // see arm(): it would point at what is overwritten now
                 firmware_ = true;
                 imageAt_ = FS_PHYS_ADDR - sectorsUp(size);
                 got_ = 0;
@@ -294,7 +296,12 @@ namespace net::update
                 return true;
             }
 
-            bool commit(const Release& r) override
+            // Tells the boot loader to copy the image. The command sits in RTC
+            // memory and any soft restart obeys it, a crash included, so it is
+            // given right before the restart that is meant, and drop() takes it
+            // back: left behind, it would sooner or later copy an image that is
+            // being overwritten by the next download, and only USB helps then.
+            bool arm(const Release& r)
             {
                 if (count_ > 0)
                 {
@@ -305,13 +312,18 @@ namespace net::update
                     const uint32_t magic = kStageMagic;
                     if (!writeFlash(kStage, h) || !writeFlash(kStage, magic)) return false;
                 }
-                ours_ = false;
                 return Update.end();
             }
 
             void drop() override
             {
-                if (ours_ && Update.isRunning()) Update.end(); // unfinished: only forgets it
+                if (ours_)
+                {
+                    // The only way to have Update forget an image. If all of it had
+                    // arrived this gives the command, good image or not.
+                    if (Update.isRunning()) Update.end();
+                    eboot_command_clear();
+                }
                 ours_ = false;
                 count_ = 0;
                 bad_ = false;
@@ -370,6 +382,7 @@ namespace net::update
                 if (count_ == kStageMax) return;
                 if (count_ == 0)
                 {
+                    eboot_command_clear(); // an upload's image may lie here
                     if (!ESP.flashEraseSector(kStage / kSector) || !ESP.flashEraseSector(kStage / kSector + 1)) return;
                     next_ = kStageFiles;
                 }
@@ -503,17 +516,11 @@ namespace net::update
             delay(50); // the last frame reaches the strip
         }
 
-        // The one way into a new firmware. Comes back only if there would be no
-        // way out of it.
-        void swap(const Release& r)
+        // The one way into a new firmware. Comes back only if it cannot be taken,
+        // and then the caller drops it.
+        void swap(LampBoard& board, const Release& r)
         {
-#ifdef LAMP_ROLLBACK
-            if (!rollback::beforeRestart([] { app::lamp().render(millis()); }))
-            {
-                rollback::dropStaged();
-                return;
-            }
-#endif
+            goodbye();
             // Known again only by this after the restart: did it take?
             store(kUpdateTried, r.version);
             store(kUpdateIssued, r.issued);
@@ -521,8 +528,24 @@ namespace net::update
             markBusy(false);
             hal::storage().flush();
             logInfo(String(F("Обновление: ставлю ")) + versionText(r.version));
-            goodbye();
-            ESP.restart();
+            bool good = board.arm(r);
+#ifdef LAMP_ROLLBACK
+            // Copies the running firmware aside, some seconds; the hourglass stays.
+            good = good && rollback::beforeRestart([]
+            {
+                app::Lamp& lamp = app::lamp();
+                if (lamp.overriding()) static_cast<void>(lamp.overrideFrame(millis()));
+                if (lamp.overriding()) lamp.overrideBrightness(lamp.quietLimit(lamp.brightness()));
+                lamp.render(millis());
+            });
+#endif
+            if (good)
+            {
+                ESP.restart();
+                for (;;) delay(100); // it takes a moment, and drop() must not run in it
+            }
+            store(kUpdateTried, 0);
+            app::lamp().endOverride();
         }
 
         void decided(uint32_t nowMs, const Flow& flow)
@@ -559,20 +582,9 @@ namespace net::update
             {
             case Outcome::Working: return;
             case Outcome::Ready:
-                // Minutes after the first look: the alarm may have begun since,
-                // or a hand has just stopped it.
-                if (!g_work->board.asked && g_inUse)
-                {
-                    g_word = Word::Waiting;
-                    g_offered = flow.release().version;
-                    later(nowMs, 15 * kMinuteMs);
-                    g_work->board.drop();
-                    g_work->board.light(false);
-                    break;
-                }
-                swap(flow.release());
+                swap(g_work->board, flow.release());
                 failed(nowMs, Error::Flash);
-                logWarn(F("Обновление: прежнюю прошивку не удалось сохранить, ничего не меняю"));
+                logWarn(F("Обновление: не удалось подготовить замену, остаётся прежняя прошивка"));
                 g_work->board.drop();
                 g_work->board.light(false);
                 break;

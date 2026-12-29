@@ -4,9 +4,11 @@
 // them. SelfUpdate.cpp is the real board.
 //
 // Order: read the signed update file and decide; module files the new firmware
-// will need; the firmware; read the staged image back and compare its hash;
-// commit. Up to the commit nothing the lamp runs from has been touched, so
-// giving up at any point is closing the connection and nothing else.
+// will need; the firmware; read the staged image back and compare its hash; ask
+// once more whether the lamp is in use. Nothing the lamp runs from has been
+// touched by then and nothing tells the boot loader to: that is the caller's,
+// right before it restarts. Until there giving up is closing the connection and
+// forgetting what was fetched.
 
 #include "SelfUpdatePlan.h"
 
@@ -63,8 +65,7 @@ namespace net::update
         virtual bool stageFirmware(uint32_t size) = 0;
         virtual bool write(const uint8_t* data, size_t len) = 0; // to the one staged last
         virtual bool readFirmware(uint32_t at, uint8_t* to, size_t len) = 0;
-        virtual bool commit(const Release& r) = 0; // the next restart swaps
-        virtual void drop() = 0; // forget whatever is staged
+        virtual void drop() = 0; // forget whatever is staged: no restart may install it
 
         // --- the lamp around it ---
         // Is there no room for a connection beside the panel and MQTT?
@@ -287,9 +288,9 @@ namespace net::update
     {
         Working,
         Decided, // nothing to do now, decision() says why
-        InUse,   // it is time, but the owner is at the panel
+        InUse,   // it is time, but the lamp is wanted for something else
         Failed,  // error() says why; nothing has changed
-        Ready,   // restart, and the lamp comes up with the new firmware
+        Ready,   // fetched and checked; the caller tells the boot loader and restarts
     };
 
     class Flow
@@ -416,7 +417,8 @@ namespace net::update
             b_.situation(s);
             decision_ = decide(release(), s, due_);
             if (decision_ != Decision::Now) return over(Outcome::Decided);
-            if (!s.asked && b_.inUse()) return over(Outcome::InUse);
+            asked_ = s.asked;
+            if (!asked_ && b_.inUse()) return over(Outcome::InUse);
             lighten();
             phase_ = Phase::Modules;
             index_ = 0;
@@ -479,7 +481,8 @@ namespace net::update
             if (readAt_ < release().size) return Outcome::Working;
             b_.hashEnd(hash_);
             if (memcmp(hash_, release().sha, sizeof(hash_)) != 0) return fail(Error::Changed);
-            if (!b_.commit(release())) return fail(Error::Flash);
+            // Minutes after the first look: the alarm may have begun since.
+            if (!asked_ && b_.inUse()) return over(Outcome::InUse);
             return over(Outcome::Ready);
         }
 
@@ -497,6 +500,6 @@ namespace net::update
         Outcome outcome_ = Outcome::Working;
         Decision decision_ = Decision::UpToDate;
         Error error_ = Error::None;
-        bool light_ = false, trusted_ = false;
+        bool light_ = false, trusted_ = false, asked_ = false;
     };
 }

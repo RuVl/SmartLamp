@@ -28,6 +28,7 @@
 #include <SettingsAsync.h>
 #pragma GCC diagnostic pop
 
+#include <eboot_command.h>
 #include <memory>
 #include <new>
 #include <vector>
@@ -186,6 +187,7 @@ namespace net
 
         const AsyncWebServerRequest* ota_ = nullptr; // the upload that owns Update
         bool otaDone_ = false;
+        bool otaAccepted_ = false; // the answer is out and the restart is due
         const __FlashStringHelper* refused_ = nullptr;
 
         // Settings' own handler has two faults:
@@ -207,6 +209,7 @@ namespace net
                     if (ota_ == r && otaDone_)
                     {
                         r->send(200);
+                        otaAccepted_ = true;
                         restart();
                         return;
                     }
@@ -221,13 +224,18 @@ namespace net
                     if (index == 0 && ota_ == nullptr && !Update.isRunning() && r->contentLength() <= kMaxUpload)
                     {
                         ota_ = r;
-                        otaDone_ = false;
+                        otaDone_ = otaAccepted_ = false;
                         r->onDisconnect([this, r]
                         {
                             if (ota_ != r) return;
                             if (Update.isRunning()) Update.end(); // unfinished: drops it
+                            // Cut between the last byte of the image and the end of the
+                            // request: nobody was told it worked, and no later restart
+                            // may take it up (LampBoard::arm in SelfUpdate.cpp).
+                            if (!otaAccepted_) eboot_command_clear();
                             ota_ = nullptr;
                         });
+                        eboot_command_clear(); // it would point at what is overwritten now
                         Update.runAsync(true);
                         Update.begin(r->contentLength(), U_FLASH);
                     }
