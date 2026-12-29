@@ -106,7 +106,7 @@ void test_made_passwords_are_typeable_and_differ()
         char p[firstrun::kPasswordLength + 1];
         memset(p, 'Z', sizeof(p));
         firstrun::makePassword(p, xorshift);
-        TEST_ASSERT_EQUAL(8, strlen(p));
+        TEST_ASSERT_EQUAL(12, strlen(p));
         TEST_ASSERT_TRUE(firstrun::validPassword(p));
         for (const char* c = p; *c; ++c)
         {
@@ -117,20 +117,33 @@ void test_made_passwords_are_typeable_and_differ()
         TEST_ASSERT_TRUE(seen != p);
         seen = p;
     }
-    // Evenly: 24000 letters over 15.
+    // Evenly: 36000 letters over 15.
     for (const char* c = firstrun::kLetters; *c; ++c)
     {
-        TEST_ASSERT_GREATER_THAN(1400, used[uint8_t(*c)]);
-        TEST_ASSERT_LESS_THAN(1800, used[uint8_t(*c)]);
+        TEST_ASSERT_GREATER_THAN(2200, used[uint8_t(*c)]);
+        TEST_ASSERT_LESS_THAN(2600, used[uint8_t(*c)]);
     }
 }
 
 void test_a_stuck_generator_byte_is_skipped()
 {
     int n = 0;
-    char p[9];
+    char p[firstrun::kPasswordLength + 1];
     firstrun::makePassword(p, [&n] { return ++n < 5 ? 0xFFFFFFFFu : 0u; });
-    TEST_ASSERT_EQUAL_STRING("aaaaaaaa", p);
+    TEST_ASSERT_EQUAL_STRING("aaaaaaaaaaaa", p);
+}
+
+void test_only_a_made_password_is_shown_in_groups()
+{
+    char out[64 + firstrun::kPasswordLength / firstrun::kGroup];
+    const auto shown = [&out](const char* p) { firstrun::grouped(out, p); return out; };
+    TEST_ASSERT_EQUAL_STRING("k7mt ax3w hdfk", shown("k7mtax3whdfk"));
+    TEST_ASSERT_EQUAL_STRING("owners-owner", shown("owners-owner"));
+    TEST_ASSERT_EQUAL_STRING("k7mtax3w", shown("k7mtax3w"));
+    TEST_ASSERT_EQUAL_STRING("smartlamp", shown("smartlamp"));
+    TEST_ASSERT_EQUAL_STRING("", shown(""));
+    const std::string longest(63, 'k');
+    TEST_ASSERT_EQUAL_STRING(longest.c_str(), shown(longest.c_str()));
 }
 
 void test_ota_never_listens_behind_the_public_password()
@@ -306,6 +319,7 @@ int main()
     RUN_TEST(test_a_used_lamp_keeps_what_its_old_firmware_used);
     RUN_TEST(test_made_passwords_are_typeable_and_differ);
     RUN_TEST(test_a_stuck_generator_byte_is_skipped);
+    RUN_TEST(test_only_a_made_password_is_shown_in_groups);
     RUN_TEST(test_ota_never_listens_behind_the_public_password);
     RUN_TEST(test_five_quick_power_ons_are_counted);
     RUN_TEST(test_ordinary_use_never_adds_up);

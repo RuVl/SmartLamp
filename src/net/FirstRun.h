@@ -17,7 +17,11 @@ namespace net::firstrun
     // 8/3, 9/g, r/p, u/v, c/o, e/a, z/2.
     inline const char kLetters[] CORE_PROGMEM = "adfhkmptwxy2347";
     constexpr uint8_t kLetterCount = sizeof(kLetters) - 1;
-    constexpr uint8_t kPasswordLength = 8; // the least WPA2 takes; 31 bits
+    // 47 bits. WPA2 takes eight characters, but 31 bits are guessed in minutes
+    // from a recorded handshake, and the panel behind this password holds the
+    // home WiFi's.
+    constexpr uint8_t kPasswordLength = 12;
+    constexpr uint8_t kGroup = 4;
 
     // `random` gives 32 random bits a call. out[kPasswordLength + 1].
     template <typename Random>
@@ -34,6 +38,27 @@ namespace net::firstrun
                 if (uint8_t(bits) < limit) out[n++] = char(CORE_READ_BYTE(&kLetters[uint8_t(bits) % kLetterCount]));
         }
         out[n] = 0;
+    }
+
+    // For reading off the matrix: "k7mt ax3w hdfk". Only what the lamp made up;
+    // a gap in the owner's own password would be read as a space of theirs.
+    // out[64 + kPasswordLength / kGroup].
+    inline void grouped(char* out, const char* pass)
+    {
+        const size_t n = strlen(pass);
+        bool made = n == kPasswordLength;
+        for (size_t i = 0; i < n && made; ++i)
+        {
+            made = false;
+            for (uint8_t k = 0; k < kLetterCount; ++k)
+                if (char(CORE_READ_BYTE(&kLetters[k])) == pass[i]) made = true;
+        }
+        for (size_t i = 0; i < n && i < 63; ++i)
+        {
+            if (made && i != 0 && i % kGroup == 0) *out++ = ' ';
+            *out++ = pass[i];
+        }
+        *out = 0;
     }
 
     enum class Lamp : uint8_t

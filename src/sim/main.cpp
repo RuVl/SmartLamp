@@ -269,7 +269,12 @@ int main(int argc, char** argv)
         reexec(argc, argv, dir, why);
     });
     app::lamp().begin();
-    if (options.fresh) app::lamp().guide(app::Scene::Setup, "lamp-a4f2", panel.c_str());
+    if (options.fresh)
+    {
+        char shown[64 + net::firstrun::kPasswordLength / net::firstrun::kGroup];
+        net::firstrun::grouped(shown, panel.c_str());
+        app::lamp().guide(app::Scene::Setup, "lamp-a4f2", shown);
+    }
 
     int result = 0;
     if (http.begin(uint16_t(options.port)))
