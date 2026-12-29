@@ -37,6 +37,14 @@ test('a bad entry is left out, a bad catalogue is refused', () => {
     assert.equal(readCatalog({schema: 1, effects: []}).effects.length, 0);
 });
 
+test('that everything fits is said only when it is so', () => {
+    const fits = (size) => readCatalog({schema: 1, effects: sample.effects, firmware: size && {size}}).roomForAll;
+    const sum = effects.reduce((n, e) => n + (e.builds[0]?.flash ?? 0), 0);
+    assert.equal(fits(0xff000 - sum), true);
+    assert.equal(fits(0xff000 - sum + 1), false);
+    assert.equal(fits(null), false);
+});
+
 test('only a lamp\'s answer is taken for one', () => {
     for (const bad of [null, 'x', {}, {list: []}, {list: 1, free: 5}]) assert.equal(readLamp(bad), null);
     const lamp = lampWith([own(embers), {id: -1, name: 'x'}, null, {id: 9, size: 5000, state: 'ok'}]);

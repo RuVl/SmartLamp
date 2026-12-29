@@ -101,7 +101,7 @@ def test_plain_link_only_shows(site):
     expect(site.card('Огонь').locator('.tag')).to_have_text('встроен')
     expect(site.shop.locator('.pick:visible')).to_have_count(0)
     expect(site.shop.locator('#mine')).to_be_hidden()
-    expect(site.shop.locator('#howto')).to_contain_text('«Магазин»')
+    expect(site.shop.locator('#howto')).to_contain_text('«Магазин эффектов»')
     site.card('Угли').locator('a').click()
     expect(site.shop.locator('.sheet-do')).to_contain_text('откройте панель своей лампы')
     expect(site.shop.locator('.sheet-do button')).to_have_count(0)
@@ -277,10 +277,10 @@ def test_update_all_and_restore(site):
     site.shop.get_by_role('button', name='Обновить всё').click()
     expect(site.shop.locator('#dock')).to_contain_text('Эффекты обновлены', timeout=10000)
     expect(site.shop.locator('.note.new')).to_have_count(0)
-    site.shop.get_by_role('button', name='Вернуть прежние эффекты').click()
-    expect(site.shop.locator('#dock')).to_contain_text('Прежние эффекты снова на лампе', timeout=20000)
+    site.shop.get_by_role('button', name='Поставить остальные').click()
+    expect(site.shop.locator('#dock')).to_contain_text('Набор на лампе', timeout=20000)
     assert [m['type'] for m in site.heard()] == ['update', 'restore']
-    expect(site.shop.get_by_role('button', name='Вернуть прежние эффекты')).to_have_count(0)
+    expect(site.shop.get_by_role('button', name='Поставить остальные')).to_have_count(0)
 
 
 @pytest.mark.parametrize('fate, text', [('fail', 'прервалась'), ('refuse', 'Обновите страницу')])
