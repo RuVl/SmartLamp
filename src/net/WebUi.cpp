@@ -361,7 +361,7 @@ namespace net::web
         {
             sets::Group group(b, F("Эффекты"));
             const bool building = b.build.isBuild();
-            b.Link(F("Магазин"), F("/store"));
+            b.Link(F("Магазин эффектов"), F("/store"));
 
             String text;
             if (building)
