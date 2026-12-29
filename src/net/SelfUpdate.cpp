@@ -349,7 +349,7 @@ namespace net::update
                 s.automatic = hal::database().get(kUpdateAuto).toBool();
             }
 
-            bool inUse() override { return owner() || app::lamp().engaged(); }
+            bool inUse() override { return g_inUse; }
 
             // At the panel, or with a finger on the lamp. Not every change of
             // state: home automation and the partner's lamp make those too.
@@ -772,8 +772,7 @@ namespace net::update
             web::refresh();
             return;
         }
-        if (!asked && (!hal::database().get(kUpdateAuto).toBool() || LampBoard::owner() || app::lamp().engaged()))
-            return later(nowMs, 15 * kMinuteMs);
+        if (!asked && g_inUse) return later(nowMs, 15 * kMinuteMs);
         start(nowMs, asked);
     }
 

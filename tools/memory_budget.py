@@ -48,6 +48,7 @@ PAGE_FIXED = 1_470       # header + WiFi/MQTT/System menus without the log (cali
 PAGE_OWNER = 130         # "Система": "erase everything" and its question, and the matrix check (since moved to the
                          # master's page); without a value a widget is 13 B, and 4 B + the UTF-8 text for a label
 PAGE_STORE = 330         # the "Эффекты" group (counted from its strings, with a developer switch that has moved)
+PAGE_OFF = 2 * 90         # "Включить «...» после сбоя": two effects switched off at once, 13 + 4 B and the text each
 PAGE_SELECT = 48         # one Select widget without its label and options (same as a Param widget)
 PAGE_HEAD = 120          # the packet's header and the closing brackets
 STATUS_TEXT = 160        # wifi::status() or mqtt::status(): the state, the last reason and an address
@@ -191,10 +192,12 @@ def param_kind(args):
 
 
 def effects(root):
-    """[(name, category, [(label, select options or '', kind)])] from src/effects, as the panel builds them."""
+    """[(name, category, [(label, select options or '', kind)])] from src/effects and the community's
+    in the store, as the panel builds them: a lamp may have them all."""
     shared = shared_options(root)
     found = []
-    for path in sorted(glob.glob(os.path.join(root, "src", "effects", "*.cpp"))):
+    for path in sorted(glob.glob(os.path.join(root, "src", "effects", "*.cpp")) +
+                       glob.glob(os.path.join(root, "store", "community", "**", "*.cpp"), recursive=True)):
         src = re.sub(r"//[^\n]*", "", open(path, encoding="utf-8").read())
         # An effect's PARAMs are the ones above its REGISTER_EFFECT (and below
         # the previous one, should a file ever hold more than one).
@@ -242,7 +245,7 @@ def state_model(root, fx, cats):
     body = function_body(re.sub(r"//[^\n]*", "", source), "publishStateNow")
     known = {"on": True, "brightness": 100, "favourite": False, "carousel": 60, "shuffle": False, "beacon": False,
              "sleep": 240, "quiet": {"limit": 100, "from": "00:00", "to": "00:00"},
-             "alarm": {"days": "weekdays", "at": "00:00", "dawn": 60, "brightness": 100, "now": False},
+             "alarm": {"days": "Каждый день", "at": "00:00", "dawn": 60, "brightness": 100, "now": False},
              "fps": 60, "rssi": -100}
     written = set(re.findall(r'doc\[(?:F\()?"(\w+)"', body))
     if written != set(known) | {"effect", "category", "params"}:
@@ -333,7 +336,7 @@ def page_model(root):
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
-        per_effect[name] = (PAGE_FIXED + PAGE_OWNER + PAGE_STORE + system + favourites + routine + cat_options + fx_options[cat]
+        per_effect[name] = (PAGE_FIXED + PAGE_OWNER + PAGE_STORE + PAGE_OFF + system + favourites + routine + cat_options + fx_options[cat]
                             + PAGE_HEAD + widgets)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # The packet buffer grows past PACKET_SIZE by up to one widget: the longest

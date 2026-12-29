@@ -82,7 +82,9 @@ namespace app
         const uint32_t saved = uint32_t(hal::storage().getInt(app::keys::kEffect, 0));
         const core::EffectInfo* info = startingEffect(saved, plain);
         plain_ = plain;
-        if (plain) wantEffect_ = info; // nobody chose it, so it is not saved
+        // Nobody chose a fallback, so it is not saved: the owner's effect may be
+        // a module that is switched off, and is to come back with it.
+        if (plain || info == nullptr || info->id() != saved) wantEffect_ = info;
         else selectEffect(info);
 
         // No render task exists yet, so the render side is set up directly: the

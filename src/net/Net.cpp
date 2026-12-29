@@ -58,6 +58,7 @@ namespace net
         void watchRenderCost()
         {
             app::Lamp& lamp = app::lamp();
+            if (lamp.dawn() || lamp.occupied()) return; // the frame is not the effect's
             const app::RenderCost cost = lamp.renderCost();
             if (!cost.settled()) return;
             if (cost.avgUs < kSlowRenderUs / 2) g_slowEffect = nullptr;

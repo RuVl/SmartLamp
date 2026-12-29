@@ -7,8 +7,8 @@
 //
 // render() runs from loop() while the setters are called from loop(), from
 // the panel's WebSocket callback and from the MQTT client - the latter two in
-// the SDK's sys context, which preempts loop(). There is no lock between
-// them. The setters never touch the transition: they store what the owner
+// the SDK's sys context, which gets its turn whenever loop() yields. There is
+// no lock between them. The setters never touch the transition: they store what the owner
 // wants (wantOn_, wantEffect_, single atomic words), and render() compares
 // that with what is on the matrix at the start of every frame and drives the
 // fade itself.

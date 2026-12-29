@@ -292,8 +292,8 @@ namespace net::web
             bool on = marked.has(current->id());
             if (!on && !marked.hasRoom())
                 b.Label(F("В избранном уже 16 эффектов"));
-            else if (b.Switch(kIdFavourite, F("В избранном"), &on))
-                g_reloadPending = lamp.setFavourite(on);
+            else if (b.Switch(kIdFavourite, F("В избранном"), &on) && lamp.setFavourite(on))
+                g_reloadPending = true;
 
             uint8_t step = 0;
             while (core::Carousel::kSteps[step] != lamp.carousel()) ++step;
@@ -390,9 +390,9 @@ namespace net::web
                 text = String();
                 if (building)
                 {
-                    text += F("«");
+                    text += F("Включить «");
                     text += fs(i.name);
-                    text += F("» отключён после двух сбоев. Включить снова");
+                    text += F("» после сбоя");
                 }
                 if (b.Button(i.id, text)) modules::requestEnable(i.id); // ends in a restart
             }

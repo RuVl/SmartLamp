@@ -483,6 +483,18 @@ namespace {
         noFavourites(rig);
     }
 
+    void test_a_missing_effect_stays_the_owners_choice() {
+        Rig rig(6, 39);
+        const int32_t module = int32_t(core::fnv1a("Эффект из магазина"));
+        hal::storage().setInt(app::keys::kEffect, module); // its module is switched off
+        rig.boot();
+        rig.run(5000);
+        TEST_ASSERT_TRUE(rig.lamp->effect() == core::Registry::fallback());
+        TEST_ASSERT_EQUAL_INT32(module, saved(app::keys::kEffect));
+        rig.lamp->selectEffect("Рассвет"); // a real choice replaces it
+        TEST_ASSERT_EQUAL_INT32(int32_t(core::fnv1a("Рассвет")), saved(app::keys::kEffect));
+    }
+
     void test_a_restart_waits_for_what_it_would_spoil() {
         Rig rig(6, 39);
         rig.run(1000);
@@ -530,6 +542,7 @@ int main() {
     RUN_TEST(test_one_touch_answers_and_stops_the_dawn);
     RUN_TEST(test_matrix_check_gives_the_lamp_back);
     RUN_TEST(test_after_repeated_crashes_nothing_brings_another_effect);
+    RUN_TEST(test_a_missing_effect_stays_the_owners_choice);
     RUN_TEST(test_a_restart_waits_for_what_it_would_spoil);
     return UNITY_END();
 }

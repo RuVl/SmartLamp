@@ -690,6 +690,11 @@ namespace net::mqtt
             const char* suffix = topic + g_prefix.length();
             if (strncmp_P(suffix, PSTR("cmd/"), 4) == 0) suffix += 4;
             else if (properties.retain) return; // an event of the past
+            // Neither is a press of a button a setting: the broker would repeat
+            // it at every connection, in the middle of the night too.
+            if (properties.retain && (strcmp_P(suffix, PSTR("next")) == 0 || strcmp_P(suffix, PSTR("beacon")) == 0 ||
+                                      strcmp_P(suffix, PSTR("sleep")) == 0))
+                return;
             if (strlen(suffix) >= sizeof(Command::topic)) return;
 
             if (g_commands.push(suffix, payload, len)) return;
