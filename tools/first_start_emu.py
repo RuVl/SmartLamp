@@ -484,8 +484,10 @@ def wipe(args):
     made = made_passwords(flash)
     expect(len(made) == 1, f"a new lamp with a password of its own: {made}")
     # The firmware included: what a builder has compiled in from secrets.ini is
-    # not a setting, and stays.
-    expect(flash[:FS] == bytes(used[:FS]), "below the filesystem not a byte has changed, the installed effects included")
+    # not a setting, and stays. Compared with the flash at the request: the new
+    # firmware's first start has written its function table for modules by then.
+    expect(asked[0x200000:0x208000] == modules and flash[:FS] == asked[:FS],
+           "below the filesystem not a byte has changed, the installed effects included")
     lamp = Lamp(args, flash, phone=made.pop())
     status, headers, _ = lamp.http("/")
     expect(status == 302 and headers["Location"].endswith("/setup"), "and the page of the first start")
