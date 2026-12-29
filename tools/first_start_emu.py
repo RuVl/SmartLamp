@@ -87,7 +87,8 @@ class Lamp:
         if phone is not None:
             cmd += ["--wifi-peer", "sta", "--wifi-pass", phone, "--net-forward", f"{args.port}:80"]
         elif router is not None:
-            cmd += ["--wifi-peer", "ap", "--wifi-ssid", router[0], "--wifi-pass", router[1]]
+            cmd += ["--wifi-peer", "ap", "--wifi-ssid", router[0], "--wifi-pass", router[1],
+                    "--net-forward", f"{args.port}:80"]
             router = None
         elif phone is None:
             cmd += ["--wifi-peer", "sta", "--wifi-pass", "not-the-password"]

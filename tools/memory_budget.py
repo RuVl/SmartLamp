@@ -366,9 +366,9 @@ class Page:
     def __init__(self, name, size, widest, push_packet):
         self.name, self.size, self.widest, self.push_packet = name, size, widest, push_packet
         self.chunks = -(-size // PACKET_SIZE)
-        # A page build inside the WebSocket callback: the packet buffer (grows
-        # past PACKET_SIZE by up to one widget), a malloc'd copy of every chunk
-        # in the client's queue and one pbuf copy of the first chunk in flight.
+        # A page build for a browser (net/PanelReply.h): the packet buffer (grows
+        # past a piece by up to one widget), every piece until the last is
+        # built, then lwIP's copy of what is on its way.
         self.build_peak = (HTTP_PIECE + 128 + widest) + size + -(-size // HTTP_PIECE) * 16 + TCP_SND_BUF + 300
         self.push_peak = push_packet * 2 + TCP_SND_BUF
         self.peak = self.build_peak + self.push_peak

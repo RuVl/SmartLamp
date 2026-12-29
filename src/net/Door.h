@@ -52,7 +52,9 @@ namespace net
             size_t unserved = 0; // nothing sent yet: their memory is still to be taken
             for (const tcp_pcb* p = tcp_active_pcbs; p != nullptr; p = p->next)
             {
-                if (p->local_port != kPort) continue;
+                // FIN_WAIT_2: all is sent and freed, the other side has yet to
+                // hang up. A slow one may take 20 s.
+                if (p->local_port != kPort || p->state == FIN_WAIT_2) continue;
                 ++inside;
                 if (p->state <= ESTABLISHED && p->snd_queuelen == 0) ++unserved;
             }
@@ -69,16 +71,17 @@ namespace net
             l->backlog = uint8_t(places + l->accepts_pending);
         }
 
-        // Closed connections whose last bytes nobody acknowledges: a phone that
-        // left the network with a page half loaded. lwIP would repeat them for
-        // minutes, and they are kilobytes. Call from loop().
+        // Hangs up on those who hold memory and take nothing: a phone that left
+        // the network with a page half loaded, whose last bytes lwIP would
+        // repeat for minutes, and a client that has stopped reading, which
+        // could keep its place for ever. Call from loop().
         void sweep()
         {
             for (tcp_pcb* p = tcp_active_pcbs; p != nullptr; p = p->next)
             {
-                const bool ours = p->local_port == kPort;
+                if (p->local_port != kPort) continue;
                 const bool closed = p->state == FIN_WAIT_1 || p->state == CLOSING || p->state == LAST_ACK;
-                if (!ours || !closed || p->nrtx < kRepeats) continue;
+                if (!(closed && p->nrtx >= kRepeats) && p->persist_backoff < kProbes) continue;
                 tcp_abort(p);
                 return; // the list has changed; the next one waits for the next frame
             }
@@ -86,7 +89,10 @@ namespace net
 
     private:
         static constexpr uint16_t kPort = 80;
-        static constexpr uint8_t kRepeats = 3; // some 5 s without a word
+        // Each comes to some 5 s: repeats without an answer, and questions
+        // whether the other side has room again (lwIP asks after 1.5, 3, 6 s).
+        static constexpr uint8_t kRepeats = 3;
+        static constexpr uint8_t kProbes = 3;
         // A request cannot be read in less.
         static constexpr size_t kLeast = 2048;
 
