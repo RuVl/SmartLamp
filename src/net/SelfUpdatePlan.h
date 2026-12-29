@@ -7,12 +7,14 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "core/Flash.h"
+
 namespace net::update
 {
     // --- small readers -------------------------------------------------------
 
     // A decimal number without sign or leading zeros, up to `max`. Moves s past it.
-    inline bool readNumber(const char*& s, uint32_t max, uint32_t& out)
+    constexpr bool readNumber(const char*& s, uint32_t max, uint32_t& out)
     {
         if (*s < '0' || *s > '9') return false;
         if (*s == '0' && s[1] >= '0' && s[1] <= '9') return false;
@@ -45,7 +47,7 @@ namespace net::update
     // "2.1.0" as one number that compares the way versions do. 0: not a version.
     using Version = uint32_t;
 
-    inline Version parseVersion(const char* s)
+    constexpr Version parseVersion(const char* s)
     {
         uint32_t major = 0, minor = 0, patch = 0;
         const bool good = readNumber(s, 255, major) && *s++ == '.' && readNumber(s, 4095, minor) && *s++ == '.' &&
@@ -86,21 +88,23 @@ namespace net::update
         bool withdrawn = false;    // the version the file offers: a slip of the store
     };
 
+    // Without initial values: for a local one GCC would keep a copy of the zeros
+    // in RAM, all 140 bytes.
     struct ModuleFile
     {
-        uint32_t id = 0;
-        uint32_t version = 0;
-        uint32_t size = 0;
-        uint8_t sha[32] = {};
-        char path[kPathMax + 1] = {};
+        uint32_t id;
+        uint32_t version;
+        uint32_t size;
+        uint8_t sha[32];
+        char path[kPathMax + 1];
     };
 
     // Which lamp this is, as the file spells it: "1" and "16x16x1".
     struct Self
     {
         Version version;
-        const char* target;
-        const char* matrix;
+        core::Flash target;
+        core::Flash matrix;
     };
 
     // Takes the text in pieces of any size, line by line. Nothing it read
@@ -150,22 +154,22 @@ namespace net::update
             if (value == nullptr) return; // unknown
             *value++ = 0;
             const char* v = value;
-            const auto key = [this](const char* k) { return strcmp(line_, k) == 0; };
+            const auto key = [this](core::Flash k) { return k.equals(line_); };
 
-            if (key("smartlamp-update")) take(kKind, strcmp(v, "1") == 0);
+            if (key(FSTR("smartlamp-update"))) take(kKind, strcmp(v, "1") == 0);
             // A later format may mean something else by the same words.
             else if ((seen_ & kKind) == 0) bad_ = true;
-            else if (key("target")) takeOwn(kTarget, strcmp(v, self_.target) == 0);
-            else if (key("matrix")) takeOwn(kMatrix, strcmp(v, self_.matrix) == 0);
-            else if (key("issued")) take(kIssued, readNumber(v, UINT32_MAX, r_.issued) && *v == 0);
-            else if (key("released")) take(kReleased, readNumber(v, UINT32_MAX, r_.released) && *v == 0);
-            else if (key("version")) take(kVersion, (r_.version = parseVersion(v)) != 0);
-            else if (key("abi")) take(kAbi, readNumber(v, UINT32_MAX, r_.abi) && *v == 0);
-            else if (key("size")) take(kSize, readNumber(v, kFirmwareMax, r_.size) && *v == 0 && r_.size > 0);
-            else if (key("sha256")) take(kSha, readHash(v, r_.sha) && *v == 0);
-            else if (key("file")) take(kPath, copyPath(v, r_.path));
-            else if (key("note")) copyNote(v);
-            else if (key("withdrawn"))
+            else if (key(FSTR("target"))) takeOwn(kTarget, self_.target.equals(v));
+            else if (key(FSTR("matrix"))) takeOwn(kMatrix, self_.matrix.equals(v));
+            else if (key(FSTR("issued"))) take(kIssued, readNumber(v, UINT32_MAX, r_.issued) && *v == 0);
+            else if (key(FSTR("released"))) take(kReleased, readNumber(v, UINT32_MAX, r_.released) && *v == 0);
+            else if (key(FSTR("version"))) take(kVersion, (r_.version = parseVersion(v)) != 0);
+            else if (key(FSTR("abi"))) take(kAbi, readNumber(v, UINT32_MAX, r_.abi) && *v == 0);
+            else if (key(FSTR("size"))) take(kSize, readNumber(v, kFirmwareMax, r_.size) && *v == 0 && r_.size > 0);
+            else if (key(FSTR("sha256"))) take(kSha, readHash(v, r_.sha) && *v == 0);
+            else if (key(FSTR("file"))) take(kPath, copyPath(v, r_.path));
+            else if (key(FSTR("note"))) copyNote(v);
+            else if (key(FSTR("withdrawn")))
             {
                 const Version w = parseVersion(v);
                 if (w == 0) bad_ = true;
@@ -173,7 +177,7 @@ namespace net::update
                 // Both orders: the list may come before the version, but does not.
                 if (w != 0 && w == r_.version) r_.withdrawn = true;
             }
-            else if (key("module")) module(v);
+            else if (key(FSTR("module"))) module(v);
         }
 
         void module(const char* v)
@@ -286,5 +290,12 @@ namespace net::update
         at = r.released + updateDelay(s.lampId, r.version);
         if (s.now == 0 || s.now < at) return Decision::Later;
         return Decision::Now;
+    }
+
+    // After failures in a row the next try comes later and later: a download
+    // that never passes its check must not wear the flash every hour.
+    constexpr uint32_t retryHours(uint8_t failures)
+    {
+        return failures == 0 ? 0 : failures > 5 ? 24 : 1u << (failures - 1);
     }
 }

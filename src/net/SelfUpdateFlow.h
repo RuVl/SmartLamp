@@ -67,6 +67,8 @@ namespace net::update
         virtual void drop() = 0; // forget whatever is staged
 
         // --- the lamp around it ---
+        // Is there no room for a connection beside the panel and MQTT?
+        virtual bool tight() = 0;
         // The panel and MQTT make room, only the effect goes on.
         virtual void light(bool on) = 0;
         virtual void situation(Situation& s) = 0;
@@ -219,30 +221,30 @@ namespace net::update
                 // "HTTP/1.1 206 Partial Content"
                 v = strchr(line_, ' ');
                 uint32_t code = 0;
-                if (strncmp(line_, "HTTP/1.", 7) == 0 && v != nullptr) readNumber(++v, 999, code);
+                if (field(FSTR("http/1.")) != nullptr && v != nullptr) readNumber(++v, 999, code);
                 status_ = code >= 100 ? uint16_t(code) : 999;
                 return;
             }
-            if ((v = field("content-length:")) != nullptr) haveLength_ = readNumber(v, UINT32_MAX, length_);
-            else if ((v = field("content-range:")) != nullptr)
+            if ((v = field(FSTR("content-length:"))) != nullptr) haveLength_ = readNumber(v, UINT32_MAX, length_);
+            else if ((v = field(FSTR("content-range:"))) != nullptr)
             {
                 // "bytes 0-1023/654032"
                 uint32_t last = 0;
-                if (strncmp(v, "bytes ", 6) != 0) return;
-                v += 6;
+                while (*v != ' ' && *v != 0) ++v;
+                while (*v == ' ') ++v;
                 if (!(readNumber(v, UINT32_MAX, from_) && *v++ == '-' && readNumber(v, UINT32_MAX, last) && *v++ == '/' &&
                       readNumber(v, UINT32_MAX, answerTotal_)))
                     answerTotal_ = 0;
             }
-            else if ((v = field("connection:")) != nullptr) close_ = (*v | 0x20) == 'c';
+            else if ((v = field(FSTR("connection:"))) != nullptr) close_ = (*v | 0x20) == 'c';
         }
 
         // The value of the header line if it is this one; names come in any case.
-        const char* field(const char* name) const
+        const char* field(core::Flash name) const
         {
             const char* s = line_;
-            for (; *name != 0; ++name, ++s)
-                if ((*s >= 'A' && *s <= 'Z' ? *s + 32 : *s) != *name) return nullptr;
+            for (size_t i = 0; name.at(i) != 0; ++i, ++s)
+                if ((*s >= 'A' && *s <= 'Z' ? *s + 32 : *s) != char(name.at(i))) return nullptr;
             while (*s == ' ') ++s;
             return s;
         }
@@ -301,6 +303,7 @@ namespace net::update
         {
             startedMs_ = nowMs;
             b_.drop();
+            if (b_.tight()) lighten();
             b_.hashStart();
             get_.start(planPath_, 0);
         }
@@ -340,6 +343,12 @@ namespace net::update
         static void consider(void* flow, const Release& r, const ModuleFile& m)
         {
             static_cast<Flow*>(flow)->b_.consider(r, m);
+        }
+
+        void lighten()
+        {
+            if (!light_) b_.light(true);
+            light_ = true;
         }
 
         Outcome over(Outcome o)
@@ -402,8 +411,7 @@ namespace net::update
             decision_ = decide(release(), s, due_);
             if (decision_ != Decision::Now) return over(Outcome::Decided);
             if (!s.asked && b_.inUse()) return over(Outcome::InUse);
-            light_ = true;
-            b_.light(true);
+            lighten();
             phase_ = Phase::Modules;
             index_ = 0;
             return next();

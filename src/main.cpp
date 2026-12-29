@@ -4,6 +4,7 @@
 #include "app/Lamp.h"
 #include "modules/Store.h"
 #include "net/Net.h"
+#include "net/SelfUpdate.h"
 
 namespace
 {
@@ -40,6 +41,7 @@ void setup()
                   kLedInverted, kLed4Step, kLedLeadPixels);
 #ifdef LAMP_MODULES
     modules::begin(); // the saved effect may be one of them
+    net::update::installStagedModules(); // and may be waiting to be put in
     app::lamp().onActivate(modules::effectStarting);
 #endif
     app::lamp().begin();

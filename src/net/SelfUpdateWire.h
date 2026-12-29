@@ -14,8 +14,19 @@
 
 #include <memory>
 
+#include "StoreUrl.h"
+
 namespace net::update
 {
+    // The scheme of STORE_URL is the switch: an http store builds without TLS.
+    constexpr bool secureUrl(const char* s)
+    {
+        for (const char* k = "https://"; *k != 0; ++k, ++s)
+            if (*s != *k) return false;
+        return true;
+    }
+    constexpr bool kSecure = secureUrl(STORE_URL);
+
     class Wire
     {
     public:
@@ -24,7 +35,7 @@ namespace net::update
 
         // Resolves, connects and shakes hands: about a second for TLS. Runs in
         // loop() and yields, but for two spells of ~0.3 s of arithmetic.
-        bool open(const char* host, uint16_t port, bool secure);
+        bool open(const char* host, uint16_t port);
         bool isOpen();
         size_t read(uint8_t* to, size_t max);
         bool send(const char* text, size_t len);
@@ -42,6 +53,9 @@ namespace net::update
     private:
         struct Tls;
 
+        bool shakeHands(const char* host);
+        size_t readTls(uint8_t* to, size_t max);
+        bool sendTls(const char* text, size_t len);
         bool pump(); // moves what can be moved; false when the connection is over
 
         WiFiClient tcp_;

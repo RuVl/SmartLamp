@@ -8,6 +8,7 @@
 #include "Mqtt.h"
 #include "Ota.h"
 #include "RawFrame.h"
+#include "SelfUpdate.h"
 #include "WebUi.h"
 #include "Wifi.h"
 #include "app/Lamp.h"
@@ -38,6 +39,9 @@ namespace net
             const bool first = g_lastLoopMs == 0;
             g_lastLoopMs = nowMs;
             if (first || gap < kStallMs) return;
+#ifdef LAMP_MODULES
+            if (update::working()) return; // it renders while it holds loop()
+#endif
             if (g_lastStallLogMs != 0 && nowMs - g_lastStallLogMs < kStallLogGapMs) return;
             g_lastStallLogMs = nowMs;
             logWarn(String(F("цикл стоял ")) + gap + F(" мс"));
@@ -84,6 +88,9 @@ namespace net
         {
             app::Lamp& lamp = app::lamp();
             if (ota::active()) return; // OTA sets its own status and owns it until reboot
+#ifdef LAMP_MODULES
+            if (update::light()) return; // MQTT is away on purpose
+#endif
 
             app::Status s = app::Status::Ok;
             if (!wifi::connected())
@@ -126,14 +133,23 @@ namespace net
         web::begin();
         mqtt::begin();
         rawframe::begin();
+#ifdef LAMP_MODULES
+        update::begin();
+#endif
     }
 
     void tick(uint32_t nowMs)
     {
         watchStall(nowMs);
         wifi::tick();
-        web::tick();
-        mqtt::tick(nowMs);
+#ifdef LAMP_MODULES
+        update::tick(nowMs);
+        if (!update::light())
+#endif
+        {
+            web::tick();
+            mqtt::tick(nowMs);
+        }
         ota::tick();
         rawframe::tick(nowMs);
 
@@ -146,7 +162,13 @@ namespace net
 
         // The panel is not pushed to: its widgets are bound to the database and
         // Settings syncs them itself. MQTT is the only subscriber to changes.
-        if (app::lamp().consumeChanged()) mqtt::publishState();
+        if (app::lamp().consumeChanged())
+        {
+            mqtt::publishState();
+#ifdef LAMP_MODULES
+            update::touched();
+#endif
+        }
         if (g_logDirty && web::pushLog()) g_logDirty = false;
     }
 }

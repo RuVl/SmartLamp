@@ -22,7 +22,7 @@ namespace
 
     constexpr uint32_t kDay = 24 * 3600;
     constexpr uint32_t kReleased = 1798400000;
-    const Self kSelf{0, "1", "16x16x1"};
+    const Self kSelf{0, FSTR("1"), FSTR("16x16x1")};
 
     // Not SHA-256: any function of all the bytes in their order will do here.
     struct Hash
@@ -185,7 +185,8 @@ namespace
         uint8_t modules() override { return uint8_t(wanted.size()); }
         bool module(uint8_t i, ModuleFile& m) override { m = wanted[i]; return true; }
         bool stageModule(uint8_t i, uint32_t) override { target = i; stagedModules[i].clear(); return true; }
-        bool stageFirmware(uint32_t) override { target = -1; stagedFirmware.clear(); return true; }
+        bool noStage = false; // Update got no buffer
+        bool stageFirmware(uint32_t) override { if (noStage) return false; target = -1; stagedFirmware.clear(); return true; }
         bool write(const uint8_t* d, size_t n) override
         {
             if (writes++ == failWrite) return false;
@@ -202,6 +203,8 @@ namespace
         }
         bool commit(const Release&) override { committed = true; return true; }
         void drop() override { wanted.clear(); stagedModules.clear(); stagedFirmware.clear(); }
+        bool noRoom = false;
+        bool tight() override { return noRoom && !lightOn; }
         void light(bool on) override { lightOn = on; ++lights; }
         void situation(Situation& o) override { o = s; }
         bool inUse() override { return used; }
@@ -357,7 +360,7 @@ void test_the_update_file_is_read()
     for (const size_t cut : {1, 7, 100, 5000})
     {
         int modules = 0;
-        ReleaseReader r(Self{parseVersion("2.0.9"), "1", "16x16x1"},
+        ReleaseReader r(Self{parseVersion("2.0.9"), FSTR("1"), FSTR("16x16x1")},
                         [](void* n, const Release& rel, const ModuleFile& m)
                         {
                             ++*static_cast<int*>(n);
@@ -608,6 +611,45 @@ void test_the_signature_waits_for_memory_but_not_forever()
     assertUntouched(poor);
 }
 
+void test_no_room_for_the_connection_closes_the_panel_first()
+{
+    Lamp lamp;
+    publish(lamp);
+    lamp.noRoom = true;
+    TEST_ASSERT_TRUE(run(lamp).outcome == Outcome::Ready);
+    TEST_ASSERT_EQUAL_INT(1, lamp.lights); // once, and it stays closed
+
+    lamp.committed = false;
+    lamp.lightOn = false;
+    lamp.lights = 0;
+    lamp.s.now = kReleased; // nothing to do today: the panel comes back
+    TEST_ASSERT_TRUE(run(lamp).decision == Decision::Later);
+    TEST_ASSERT_EQUAL_INT(2, lamp.lights);
+    assertUntouched(lamp);
+
+    lamp.reachable = false; // what a connection without heap looks like from here
+    TEST_ASSERT_TRUE(run(lamp).outcome == Outcome::Failed);
+    assertUntouched(lamp);
+
+    lamp.reachable = true;
+    lamp.s.now = kReleased + 8 * kDay;
+    lamp.noStage = true;
+    TEST_ASSERT_TRUE(run(lamp).error == Error::Flash);
+    assertUntouched(lamp);
+}
+
+void test_retries_get_rarer()
+{
+    uint32_t last = 0;
+    for (int n = 1; n < 256; ++n)
+    {
+        const uint32_t h = retryHours(uint8_t(n));
+        TEST_ASSERT_TRUE(h >= last && h >= 1 && h <= 24);
+        last = h;
+    }
+    TEST_ASSERT_EQUAL_UINT32(24, last);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -629,5 +671,7 @@ int main()
     RUN_TEST(test_another_lamps_file);
     RUN_TEST(test_not_now_leaves_the_panel_alone);
     RUN_TEST(test_the_signature_waits_for_memory_but_not_forever);
+    RUN_TEST(test_no_room_for_the_connection_closes_the_panel_first);
+    RUN_TEST(test_retries_get_rarer);
     return UNITY_END();
 }

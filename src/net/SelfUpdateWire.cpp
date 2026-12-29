@@ -11,18 +11,23 @@ extern "C" {
 #include <osapi.h>
 }
 
-// BearSSL needs more stack than loop() has; the core keeps thunks for these to
-// a second one (BearSSLHelpers.cpp).
+// The handshake needs more stack than loop() has, so whatever may set it off
+// runs on the core's second one. Not the core's own thunks for the same four
+// functions: those sit in one object with its ECDSA check, 12 KB of flash.
 extern "C" {
-unsigned char* thunk_br_ssl_engine_recvapp_buf(const br_ssl_engine_context* cc, size_t* len);
-void thunk_br_ssl_engine_recvapp_ack(br_ssl_engine_context* cc, size_t len);
-unsigned char* thunk_br_ssl_engine_recvrec_buf(const br_ssl_engine_context* cc, size_t* len);
-void thunk_br_ssl_engine_recvrec_ack(br_ssl_engine_context* cc, size_t len);
-unsigned char* thunk_br_ssl_engine_sendapp_buf(const br_ssl_engine_context* cc, size_t* len);
-void thunk_br_ssl_engine_sendapp_ack(br_ssl_engine_context* cc, size_t len);
-unsigned char* thunk_br_ssl_engine_sendrec_buf(const br_ssl_engine_context* cc, size_t* len);
-void thunk_br_ssl_engine_sendrec_ack(br_ssl_engine_context* cc, size_t len);
+void update_recvapp_ack(br_ssl_engine_context* e, size_t len) { br_ssl_engine_recvapp_ack(e, len); }
+void update_recvrec_ack(br_ssl_engine_context* e, size_t len) { br_ssl_engine_recvrec_ack(e, len); }
+void update_sendapp_ack(br_ssl_engine_context* e, size_t len) { br_ssl_engine_sendapp_ack(e, len); }
+void update_sendrec_ack(br_ssl_engine_context* e, size_t len) { br_ssl_engine_sendrec_ack(e, len); }
+void thunk_update_recvapp_ack(br_ssl_engine_context* e, size_t len);
+void thunk_update_recvrec_ack(br_ssl_engine_context* e, size_t len);
+void thunk_update_sendapp_ack(br_ssl_engine_context* e, size_t len);
+void thunk_update_sendrec_ack(br_ssl_engine_context* e, size_t len);
 }
+make_stack_thunk(update_recvapp_ack)
+make_stack_thunk(update_recvrec_ack)
+make_stack_thunk(update_sendapp_ack)
+make_stack_thunk(update_sendrec_ack)
 
 namespace net::update
 {
@@ -72,7 +77,8 @@ namespace net::update
             return br_x509_decoder_get_pkey(&reinterpret_cast<AnyCertificate*>(const_cast<const br_x509_class**>(c))->decoder);
         }
 
-        const br_x509_class kAnyCertificate = {
+        // In flash, like BearSSL's own: read by whole words.
+        const br_x509_class kAnyCertificate PROGMEM = {
             sizeof(AnyCertificate), startChain, startCert, append, endCert, endChain, key,
         };
 
@@ -107,12 +113,12 @@ namespace net::update
 
     size_t Wire::heapNeeded() { return sizeof(Tls) + kThunkStack + kHeapLeft; }
 
-    bool Wire::open(const char* host, uint16_t port, bool secure)
+    bool Wire::open(const char* host, uint16_t port)
     {
         close();
         tlsError_ = 0;
         outOfMemory_ = false;
-        if (secure)
+        if constexpr (kSecure)
         {
             // Asked beforehand: the second stack aborts when it cannot be had.
             // Two pieces, so the largest block need not hold both.
@@ -125,8 +131,12 @@ namespace net::update
         tcp_.setTimeout(kConnectMs);
         if (!tcp_.connect(host, port)) return false;
         tcp_.setNoDelay(true);
-        if (!secure) return true;
+        if constexpr (kSecure) return shakeHands(host);
+        return true;
+    }
 
+    bool Wire::shakeHands(const char* host)
+    {
         tls_.reset(new (std::nothrow) Tls);
         if (!tls_ || ESP.getMaxFreeBlockSize() < kThunkStack + 16)
         {
@@ -180,19 +190,19 @@ namespace net::update
             size_t len = 0;
             if ((state & BR_SSL_SENDREC) != 0 && tcp_.availableForWrite() > 0)
             {
-                const uint8_t* from = thunk_br_ssl_engine_sendrec_buf(e, &len);
+                const uint8_t* from = br_ssl_engine_sendrec_buf(e, &len);
                 const size_t room = size_t(tcp_.availableForWrite());
                 len = tcp_.write(from, len < room ? len : room);
                 if (len == 0) return false;
-                thunk_br_ssl_engine_sendrec_ack(e, len);
+                thunk_update_sendrec_ack(e, len);
                 continue;
             }
             if ((state & BR_SSL_RECVREC) != 0 && tcp_.available() > 0)
             {
-                uint8_t* to = thunk_br_ssl_engine_recvrec_buf(e, &len);
+                uint8_t* to = br_ssl_engine_recvrec_buf(e, &len);
                 const int got = tcp_.read(to, len);
                 if (got <= 0) return false;
-                thunk_br_ssl_engine_recvrec_ack(e, size_t(got));
+                thunk_update_recvrec_ack(e, size_t(got));
                 continue;
             }
             // Nothing to do just now; over, if nothing can come any more.
@@ -202,39 +212,52 @@ namespace net::update
 
     bool Wire::isOpen()
     {
-        if (!tls_) return tcp_.connected() != 0; // counts unread bytes in
-        return pump() || (br_ssl_engine_current_state(tls_->engine()) & BR_SSL_RECVAPP) != 0;
+        if constexpr (!kSecure) return tcp_.connected() != 0; // counts unread bytes in
+        else if (!tls_) return false;
+        else return pump() || (br_ssl_engine_current_state(tls_->engine()) & BR_SSL_RECVAPP) != 0;
     }
 
     size_t Wire::read(uint8_t* to, size_t max)
     {
-        if (!tls_)
+        if constexpr (!kSecure)
         {
             if (tcp_.available() <= 0) return 0;
             const int got = tcp_.read(to, max);
             return got > 0 ? size_t(got) : 0;
         }
+        else return readTls(to, max);
+    }
+
+    size_t Wire::readTls(uint8_t* to, size_t max)
+    {
+        if (!tls_) return 0;
         br_ssl_engine_context* e = tls_->engine();
         if ((br_ssl_engine_current_state(e) & BR_SSL_RECVAPP) == 0) pump();
         if ((br_ssl_engine_current_state(e) & BR_SSL_RECVAPP) == 0) return 0;
         size_t len = 0;
-        const uint8_t* from = thunk_br_ssl_engine_recvapp_buf(e, &len);
+        const uint8_t* from = br_ssl_engine_recvapp_buf(e, &len);
         if (len > max) len = max;
         memcpy(to, from, len);
-        thunk_br_ssl_engine_recvapp_ack(e, len);
+        thunk_update_recvapp_ack(e, len);
         return len;
     }
 
     bool Wire::send(const char* text, size_t len)
     {
-        if (!tls_) return tcp_.write(reinterpret_cast<const uint8_t*>(text), len) == len;
+        if constexpr (!kSecure) return tcp_.write(reinterpret_cast<const uint8_t*>(text), len) == len;
+        else return sendTls(text, len);
+    }
+
+    bool Wire::sendTls(const char* text, size_t len)
+    {
+        if (!tls_) return false;
         br_ssl_engine_context* e = tls_->engine();
         if (!pump() || (br_ssl_engine_current_state(e) & BR_SSL_SENDAPP) == 0) return false;
         size_t room = 0;
-        uint8_t* to = thunk_br_ssl_engine_sendapp_buf(e, &room);
+        uint8_t* to = br_ssl_engine_sendapp_buf(e, &room);
         if (room < len) return false; // a request fits an empty buffer; it was not empty
         memcpy(to, text, len);
-        thunk_br_ssl_engine_sendapp_ack(e, len);
+        thunk_update_sendapp_ack(e, len);
         br_ssl_engine_flush(e, 0);
         return pump();
     }
@@ -243,7 +266,8 @@ namespace net::update
     {
         // Without TLS's own goodbye: nobody here relies on where a file ends,
         // its length is known.
-        if (tls_)
+        if constexpr (kSecure)
+            if (tls_)
         {
             tlsError_ = br_ssl_engine_last_error(tls_->engine());
             tls_.reset();

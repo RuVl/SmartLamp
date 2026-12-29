@@ -28,6 +28,14 @@ namespace net
     constexpr size_t kPairName = "pair_name"_h;
     constexpr size_t kPanelPass = "panel_pass"_h;
 
+    // The self-update (SelfUpdate.cpp).
+    constexpr size_t kUpdateAuto = "update_auto"_h;     // the owner's switch
+    constexpr size_t kUpdateIssued = "update_issued"_h; // of the newest update file seen
+    constexpr size_t kUpdateTried = "update_tried"_h;   // the version being put in, across the restart
+    constexpr size_t kUpdateFailed = "update_failed"_h; // the one that did not come up
+    constexpr size_t kUpdateDone = "update_done"_h;     // the one that did
+    constexpr size_t kUpdateNote = "update_note"_h;     // what the store says about it
+
     // Ids of panel widgets that are not bound to the database.
     constexpr size_t kIdPower = "ui_power"_h;
     constexpr size_t kIdBrightness = "ui_brightness"_h;
@@ -47,6 +55,8 @@ namespace net
     // the widgets built before them, and an effect's joystick takes one.
     constexpr size_t kIdWifiReconnect = "ui_wifi_reconnect"_h;
     constexpr size_t kIdMqttReconnect = "ui_mqtt_reconnect"_h;
+    constexpr size_t kIdUpdate = "ui_update"_h;
+    constexpr size_t kIdUpdateState = "ui_update_state"_h;
     constexpr size_t kIdRestart = "ui_restart"_h;
 
     // "lamp-a4f2" from the MAC until the owner names it in the panel.

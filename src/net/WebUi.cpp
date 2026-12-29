@@ -26,6 +26,7 @@
 #include "Log.h"
 #include "MemLog.h"
 #include "Mqtt.h"
+#include "SelfUpdate.h"
 #include "Wifi.h"
 #include "app/Keys.h"
 #include "app/Lamp.h"
@@ -370,6 +371,12 @@ namespace net::web
                     app::lamp().setUtcOffset(zoneMinutes(g_uiZone));
             }
 
+#ifdef LAMP_MODULES
+            b.Paragraph(kIdUpdateState, "Прошивка", update::status());
+            if (!update::ownBuild()) b.Switch(kUpdateAuto, "Обновляться самой");
+            if (b.Button(kIdUpdate, "Обновить сейчас")) update::request();
+#endif
+
             String mem;
             mem += F("свободно ");
             mem += ESP.getFreeHeap();
@@ -467,4 +474,9 @@ namespace net::web
     }
 
     bool focused() { return settings.focused(); }
+
+    void refresh() { g_reloadPending = true; }
+
+    void suspend() { settings.suspend(); }
+    void resume() { settings.http().begin(); }
 }

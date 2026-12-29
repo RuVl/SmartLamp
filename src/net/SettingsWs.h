@@ -63,6 +63,12 @@ namespace net
             ws_.cleanupClients();
         }
 
+        void suspend()
+        {
+            ws_.closeAll();
+            server.end();
+        }
+
     private:
         // No image is larger than the megabyte it runs from; the form around it
         // adds a few hundred bytes to the request.
