@@ -28,6 +28,9 @@ namespace net
     constexpr size_t kPairName = "pair_name"_h;
     // The address the broker last knew the lamp under. Not in the panel.
     constexpr size_t kMqttAddress = "mqtt_addr"_h;
+    // How many of the entities that are no more (Mqtt.cpp, goneConfig()) the
+    // broker has been told to forget. Not in the panel.
+    constexpr size_t kMqttGone = "mqtt_gone"_h;
     constexpr size_t kPanelPass = "panel_pass"_h;
     // The password of the lamp's own network (net/FirstRun.h). Not in the panel.
     constexpr size_t kApPass = "ap_pass"_h;
@@ -62,9 +65,6 @@ namespace net
     constexpr size_t kIdCategory = "ui_category"_h;
     constexpr size_t kIdEffect = "ui_effect"_h;
     constexpr size_t kIdBeacon = "ui_beacon"_h;
-    constexpr size_t kIdFavourite = "ui_favourite"_h;
-    constexpr size_t kIdCarousel = "ui_carousel"_h;
-    constexpr size_t kIdShuffle = "ui_shuffle"_h;
     constexpr size_t kIdZone = "ui_zone"_h;
     constexpr size_t kIdSleep = "ui_sleep"_h;
     constexpr size_t kIdQuiet = "ui_quiet"_h;
