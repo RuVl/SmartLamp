@@ -78,7 +78,7 @@ namespace net::setup
         {
             char pass[64 + firstrun::kPasswordLength / firstrun::kGroup];
             firstrun::grouped(pass, accessPointPassword().c_str());
-            app::lamp().guide(app::Scene::Setup, wifi::networkName().c_str(), pass);
+            app::lamp().guide(app::Scene::Setup, pass);
         }
 
         void onScan(void* result, STATUS status)

@@ -145,7 +145,7 @@ namespace app
         if (a != nullptr) core::copyUtf8(a_, sizeof(a_), a);
         if (b != nullptr) core::copyUtf8(b_, sizeof(b_), b);
         if (scene == Scene::Setup) haveSetup_ = true;
-        // The addresses took the place of the network and the password.
+        // The address took the place of the password.
         if (scene == Scene::Connected) haveSetup_ = false;
         begin(scene);
     }
@@ -155,13 +155,10 @@ namespace app
         pageMs_ = 0;
         switch (scene_)
         {
-        case Scene::Setup:
-            // An open network has no password to show.
-            page_ = b_[0] != 0 ? uint8_t(page_ ^ 1) : 0;
-            return true;
         case Scene::Connected:
             page_ ^= 1;
             return page_ != 0 || ++round_ < kRounds;
+        case Scene::Setup:
         case Scene::Connecting: return true;
         default:
             if (!haveSetup_) return false;
@@ -187,11 +184,13 @@ namespace app
             return true;
         }
 
-        Page p{Icon::Net, kWarm, FSTR("Сеть"), a_};
+        // Only the password: the network is found in the phone's list, by the
+        // name docs/first-start.md tells.
+        Page p{Icon::Lock, kCool, FSTR("Пароль"), a_};
         switch (scene_)
         {
         case Scene::Setup:
-            if (page_ != 0) p = {Icon::Lock, kCool, FSTR("Пароль"), b_};
+            if (a_[0] == 0) p = {Icon::Net, kWarm, FSTR("Сеть без пароля"), nullptr};
             break;
         case Scene::Connected:
             if (page_ == 0) p = {Icon::Tick, kGood, FSTR("Готово!"), a_};

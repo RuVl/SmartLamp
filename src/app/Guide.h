@@ -1,6 +1,6 @@
 #pragma once
 // What the matrix shows instead of an effect while the lamp is being set up:
-// its own network and password, how the connection is going, the address it got.
+// its password, how the connection is going, the address it got.
 //
 // A small picture on the top rows says what the running text below is about,
 // so a glance in the middle of a line is enough. The person reading it holds a
@@ -18,7 +18,7 @@ namespace app
 {
     enum class Scene : uint8_t
     {
-        Setup, // a: the lamp's network, b: its password; until replaced
+        Setup, // a: the password of the lamp's network; until replaced
         Connecting, // until replaced
         Connected, // a: address by name, b: address by number; twice, then over
         BadPassword, // these three once, then back to Setup if it was shown
@@ -50,8 +50,8 @@ namespace app
         uint16_t fadeMs_ = 0;
         uint32_t pageMs_ = 0;
         uint32_t sceneMs_ = 0;
-        char a_[40] = {}; // an SSID is 32 bytes at most
-        char b_[64] = {}; // a WPA2 password 63
+        char a_[64 + 2] = {}; // a WPA2 password is 63 bytes at most, or 12 and two spaces
+        char b_[16] = {}; // an IPv4 address
         bool haveSetup_ = false;
     };
 }
