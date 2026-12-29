@@ -17,6 +17,7 @@
 #include "hal/Storage.h"
 #include "net/Config.h"
 #include "net/Log.h"
+#include "net/Net.h"
 
 // What a module's random16() ends up calling (ModulePrefix.h).
 extern "C" uint16_t module_random16() { return random16(); }
@@ -604,8 +605,7 @@ namespace modules
         case Step::Done:
             if (nowMs - g_doneMs < kRestartMs) return;
             hal::storage().flush();
-            ESP.restart();
-            return;
+            net::restart();
         case Step::Idle: break;
         }
 

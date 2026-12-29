@@ -4,6 +4,7 @@
 
 namespace net::wifi
 {
+    // Everything about when is in Station.h.
     void begin();
 
     void tick();
@@ -18,15 +19,16 @@ namespace net::wifi
 
     bool connected();
 
-    // An attempt somebody is waiting for is under way.
+    // An attempt is under way.
     bool connecting();
 
     bool accessPointUp();
 
     void openAccessPoint();
 
-    // Somebody's phone is on the lamp's own network.
-    bool hasGuests();
+    // The radio is on another channel for a moment, to see whether the saved
+    // network is back.
+    bool looking();
 
     // False until the owner has given the lamp a network: then being without
     // one is no fault.

@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "Door.h"
+#include "Net.h"
 #include "PanelPageData.h"
 #include "PanelReply.h"
 #include "Setup.h"
@@ -84,6 +85,11 @@ namespace net
 
         void tick()
         {
+            if (otaAccepted_)
+            {
+                delay(2000); // the answer reaches the browser
+                net::restart();
+            }
             SettingsAsync::tick();
             ws_.cleanupClients();
             door_.sweep();
@@ -278,7 +284,9 @@ namespace net
             if (answer == nullptr) return busy(r);
             answering_ = answer;
             setPacketSize(kPiece);
-            parse(strtoul(given(r, F("auth")).c_str(), nullptr, 16), su::hash(given(r, F("action")).c_str()),
+            const size_t auth = strtoul(given(r, F("auth")).c_str(), nullptr, 16);
+            if (authenticate(auth)) usedMs_ = millis() | 1; // until the WebSocket is up
+            parse(auth, su::hash(given(r, F("action")).c_str()),
                   strtoul(given(r, F("id")).c_str(), nullptr, 16), given(r, F("value")));
             setPacketSize(1024); // as it was, for the WebSocket
             answering_ = nullptr;
@@ -337,8 +345,7 @@ namespace net
                     if (ota_ == r && otaDone_)
                     {
                         r->send(200);
-                        otaAccepted_ = true;
-                        restart();
+                        otaAccepted_ = true; // tick() restarts
                         return;
                     }
                     const __FlashStringHelper* why = ota_ == r ? update_guard::refused() : nullptr;

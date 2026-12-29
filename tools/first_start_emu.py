@@ -34,7 +34,8 @@ LETTERS = "adfhkmptwxy2347"  # src/net/FirstRun.h
 HOME = ("Home Net", "home-pass-1")
 ALIVE = "\nWiFi: "  # the network part of the start is under way
 CONNECTED = "WiFi: подключено, IP "
-HELP = "показываю сеть и пароль лампы"
+AP_OPEN = "сети нет, точка доступа открыта"
+HELP = "показываю пароль лампы"
 
 
 def crc32(data):
@@ -156,8 +157,9 @@ class Lamp:
         with open(self.saved, "rb") as f:
             return f.read()
 
-    def http(self, path, form=None, host="192.168.4.1", seconds=300, answer=True):
-        """One request of the phone's; waits for the access point to take it."""
+    def http(self, path, form=None, host="192.168.4.1", seconds=1500, answer=True):
+        """One request of the phone's; waits for the access point to take it - fifty seconds of the
+        lamp's time if it has a network to look for."""
         end = time.time() + seconds
         while True:
             c = http.client.HTTPConnection("127.0.0.1", self.args.port, timeout=180)
@@ -198,6 +200,11 @@ def expect(ok, what):
     print(f"  {'ok  ' if ok else 'FAIL'} {what}")
     if not ok:
         raise SystemExit(1)
+
+
+def expect_quietly(ok, what):
+    if not ok:
+        expect(ok, what)
 
 
 def made_passwords(flash):
@@ -369,15 +376,28 @@ def gesture(args):
 def router(args):
     """The router needs longer than the lamp after a power cut; later it goes off and comes back."""
     used = lamp_after_update(args)
-    lamp = Lamp(args, used, router=HOME, router_off="0-35,60-150")
-    lamp.until("WiFi: не удалось подключиться", seconds=3000)
-    at = lamp.until(CONNECTED, seconds=3000)
-    expect(True, "the router came up after the first attempt had failed: connected without a restart")
-    at = lamp.until("сеть потеряна, точка доступа открыта снова", seconds=6000, after=at)
+    air = os.path.join(args.work, "router")
+    lamp = Lamp(args, used, router=HOME, router_off="0-60,90-160", packets=air)
+    at = lamp.until(AP_OPEN, seconds=3000)
+    at = lamp.until(CONNECTED, seconds=3000, after=at)
+    expect(True, "the router came up after that: connected without a restart")
+    at = lamp.until(AP_OPEN, seconds=6000, after=at)
     lamp.until(CONNECTED, seconds=9000, after=at)
-    expect(lamp.uart().count("reset:") == 1, "it was gone for a minute and a half: connected again, no restart")
+    time.sleep(5)
+    expect(lamp.uart().count("reset:") == 1, "it was gone for more than a minute: connected again, no restart")
     flash = lamp.off()
     expect(HOME[1].encode() in flash[FS:FS_END], "the network is still saved")
+    # The file is complete only now, and holds nothing from while the router was
+    # off. So it cannot tell when the lamp's network opened, only that it was
+    # there when the router came back: the fifty seconds are test_station's.
+    seen = beacons(air)
+    for back in (60, 160):
+        first = next(t for t in seen if t >= back)
+        expect(first < back + 1, f"router back at {back} s: the lamp's own network was up already ({first:.2f} s)")
+    heard = [t for t, _ in frames(air + ".air") if 75 < t < 89]
+    expect(heard and not [t for t in seen if 75 < t < 89], "and it is gone while the lamp is connected")
+    longest = max(b - a for a, b in zip(seen, seen[1:]) if b < 90 or a >= 160)
+    print(f"  the longest pause between its beacons until the lamp was connected: {longest * 1000:.0f} ms")
 
 
 def frames(path):
@@ -391,6 +411,28 @@ def frames(path):
         at += 16 + size
 
 
+def beacons(path):
+    """When the lamp's access point was on the air."""
+    return [t for t, p in frames(path + ".air") if p[0] == 0x80 and p[10] == 0x5E]
+
+
+def alone(args):
+    """No router at all: the owner gets to the panel through the lamp's own network, and is left in peace."""
+    used = lamp_after_update(args)
+    air = os.path.join(args.work, "alone")
+    lamp = Lamp(args, used, phone="ownerpass", router=HOME, router_off="0-75", packets=air)
+    lamp.until(AP_OPEN, seconds=3000)
+    load = f"/settings?action=load&auth={key(args.panel)}"
+    end = time.time() + 1500
+    while max(t for t, _ in frames(air + ".air")) < 100 and time.time() < end:
+        expect_quietly(len(lamp.http(load)[2]) > 1000, "the panel answers")
+        time.sleep(1)
+    expect(CONNECTED not in lamp.uart(), "the router is back, but the panel is open: the phone stays on")
+    lamp.until(CONNECTED, seconds=3000)
+    expect(lamp.uart().count("reset:") == 1, "the panel is closed: the lamp is on the home network")
+    lamp.off()
+
+
 def name(args):
     """The router goes off with the lamp in the mDNS group; then the station is switched off."""
     # Four quick power-ons on record: this one opens the access point beside the station.
@@ -399,8 +441,7 @@ def name(args):
     capture = os.path.join(args.work, "name")
     lamp = Lamp(args, bytes(flash), phone="ownerpass", router=HOME, router_off="25-9999", packets=capture)
     lamp.until(HELP)
-    # Typed in again: with a phone on its access point the lamp does not go
-    # looking for the network by itself.
+    # Typed in again: an open setup page keeps the lamp from joining by itself.
     expect(lamp.http("/setup/join", {"ssid": HOME[0], "pass": HOME[1]})[0] == 202, "the network is typed in again")
     joined = lamp.until(CONNECTED, seconds=1500)
     expect(wait_outcome(lamp)["outcome"] == "joined", "joined, and the phone still has the page")
@@ -419,9 +460,9 @@ def name(args):
         time.sleep(2)
     lamp.off()
     out = lamp.uart()
-    beacons = sum(1 for t, p in frames(capture + ".air") if t > since + 10 and p[0] == 0x80 and p[10] == 0x5E)
-    expect(out.count("reset:") == 1 and "Exception" not in out and beacons > 50,
-           f"the lamp runs on without the station: {beacons} beacons in ten seconds, no restart")
+    count = sum(1 for t in beacons(capture) if t > since + 10)
+    expect(out.count("reset:") == 1 and "Exception" not in out and count > 50,
+           f"the lamp runs on without the station: {count} beacons in ten seconds, no restart")
     expect(any(p[23:24] == b"\x02" and b"\xe0\x00\x00\xfb" in p[34:] for _, p in frames(capture + ".ip")),
            "and it had been in the group")
 
@@ -495,7 +536,7 @@ def wipe(args):
     lamp.off()
 
 
-SCENARIOS = {f.__name__: f for f in (first_start, update, gesture, router, name, wipe)}
+SCENARIOS = {f.__name__: f for f in (first_start, update, gesture, router, alone, name, wipe)}
 
 
 def main():
