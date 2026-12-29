@@ -34,6 +34,13 @@ namespace app
 
         hal::storage().initInt(app::keys::kPower, 1);
         hal::storage().initInt(app::keys::kBrightness, 50);
+        const int32_t night = hal::storage().getInt(app::keys::kNight, int32_t(core::QuietHours{}.pack()));
+        if ((night & app::keys::kNightAsleep) != 0)
+        {
+            // The power went while the lamp was putting somebody to sleep.
+            hal::storage().setInt(app::keys::kNight, night & ~app::keys::kNightAsleep);
+            hal::storage().setInt(app::keys::kPower, 0);
+        }
         wantOn_ = hal::storage().getInt(app::keys::kPower, 1) != 0;
         // Not through setBrightness(): it skips a value equal to the current
         // one, and the scaled value must be computed regardless.
@@ -80,6 +87,8 @@ namespace app
         activate(wantEffect_);
         litOn_ = wantOn_;
         startTransition(Transition::FadingIn);
+        routine_.begin(core::QuietHours::of(uint32_t(night)),
+                       core::Alarm::of(uint32_t(hal::storage().getInt(app::keys::kAlarm, int32_t(core::Alarm{}.pack())))));
         changed_ = true;
     }
 
@@ -163,21 +172,31 @@ namespace app
         syncRequests();
         hal::wallClock().now(core::envWritable().clock);
 
+        stepRoutine(nowMs, dtMs);
+
         // Keep drawing while fading out, so switching off is a fade, not a cut.
         const bool drawing = litOn_ || transition_ == Transition::FadingOut;
         if (drawing && effect_ != nullptr)
         {
+            core::Clock& clock = core::envWritable().clock;
+            const core::Clock real = clock;
+            if (guest_) clock = routine_.dawnClock();
             const uint32_t startUs = hal::micros();
             effect_->render(frame, dtMs);
             noteRenderCost(hal::micros() - startUs);
+            clock = real;
         }
         else
         {
             frame.clear();
         }
 
-        uint8_t brightness = litOn_ ? brightnessScaled_.load(std::memory_order_relaxed) : 0;
-        dark_ = applyTransition(dtMs, brightness) || (!litOn_ && transition_ == Transition::None);
+        // In 1/256 of a step until the very end: a slow fade needs them.
+        const uint32_t light = routine_.light(brightnessScaled_.load(std::memory_order_relaxed), guest_);
+        const uint8_t share = stepTransition(dtMs);
+        const auto level = uint16_t(light * (share + 1u) >> 8);
+        uint8_t brightness = uint8_t(level >> 8);
+        dark_ = share == 0 && !beacon_.active();
 
         CRGB* effectsOwn = nullptr;
         if (beacon_.active())
@@ -193,13 +212,12 @@ namespace app
             }
             // A dark lamp glows too. An effect dimmer than that is scaled down
             // by as much as the frame's brightness goes up.
-            const uint8_t shown = std::max(brightness,
-                core::gammaCorrect(core::Beacon::percent(brightnessPercent_, core::env().clock)));
+            const uint8_t shown = std::max(brightness, core::gammaCorrect(beaconPercent()));
             beacon_.draw(frame, nowMs, uint8_t(brightness * 255u / shown));
             brightness = shown;
         }
 
-        if (status() != Status::Ok)
+        if (showsStatus(dtMs))
         {
             // A dark lamp still has to show that it is waiting for WiFi. A lit
             // one keeps its own brightness - the floor used to lift the whole
@@ -217,8 +235,9 @@ namespace app
         }
 
         // Effects draw at full range; the supply limit is applied here, once, to the finished frame.
-        brightness = core::limitBrightness(pixels_, kPixelCount, brightness, currentLimitMa_);
-        hal::ledDriver().show(brightness, hal::Output::Light);
+        const uint8_t allowed = core::limitBrightness(pixels_, kPixelCount, brightness, currentLimitMa_);
+        const bool asked = allowed == uint8_t(level >> 8); // neither limited nor lifted for the pixel or the beacon
+        hal::ledDriver().show(allowed, hal::Output::Light, asked ? uint8_t(level) : uint8_t(0));
         if (effectsOwn != nullptr) memcpy(static_cast<void*>(pixels_), effectsOwn, sizeof(pixels_));
         countFrame(nowMs);
     }
@@ -323,7 +342,22 @@ namespace app
 
     void Lamp::syncRequests()
     {
-        const bool wantOn = wantOn_.load(std::memory_order_relaxed);
+        const bool dawn = routine_.dawn();
+        const bool wantOn = dawn || wantOn_.load(std::memory_order_relaxed);
+        const core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
+        if (dawn)
+            if (const core::EffectInfo* sunrise = core::Registry::byId(core::Routine::kDawnEffect); sunrise != nullptr)
+                wantEffect = sunrise;
+        const auto shown = [&] { return wantEffect == nullptr || (wantEffect == info_ && dawn == guest_); };
+
+        // A dark lamp changes effect silently, and before it lights up: the
+        // old one must not flash in between.
+        if (!litOn_ && transition_ == Transition::None && !shown())
+        {
+            pending_ = nullptr;
+            activate(wantEffect);
+        }
+
         if (wantOn != litOn_)
         {
             litOn_ = wantOn;
@@ -347,30 +381,81 @@ namespace app
             }
         }
 
-        const core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
-        if (wantEffect == nullptr) return;
-        if (wantEffect == info_)
+        if (shown())
         {
             pending_ = nullptr; // back to the current one: the change is off
             return;
         }
         if (wantEffect == pending_) return;
 
-        // A dark lamp changes effect silently; a lit one fades out first and
-        // activate()s at the bottom of the fade. A second request during the
-        // fade-out just replaces pending_ - the fade is not restarted.
-        if (!litOn_ && transition_ == Transition::None)
-        {
-            activate(wantEffect);
-            return;
-        }
+        // A lit lamp fades out first and activate()s at the bottom of the
+        // fade. A second request during the fade-out just replaces pending_ -
+        // the fade is not restarted.
         pending_ = wantEffect;
         if (transition_ != Transition::FadingOut) startTransition(Transition::FadingOut);
     }
 
-    bool Lamp::applyTransition(uint16_t dtMs, uint8_t& brightnessOut)
+    bool Lamp::showsStatus(uint16_t dtMs)
     {
-        if (transition_ == Transition::None) return false;
+        const Status s = status();
+        // From the first trouble on: one that turns into another (no WiFi, then
+        // the access point, then no WiFi again) must not light up anew each time.
+        if (s == Status::Ok) troubleMs_ = 0;
+        else if (troubleMs_ < kDarkStatusMs) troubleMs_ += dtMs;
+
+        if (s == Status::Ok) return false;
+        if (s == Status::Updating) return true; // do not unplug it now
+        // At night, and while the lamp puts somebody to sleep, the pixel would
+        // be the brightest thing in the room.
+        if (routine_.quiet() || routine_.fading() || guest_) return false;
+        return isOn() || troubleMs_ < kDarkStatusMs;
+    }
+
+    void Lamp::saveNight()
+    {
+        const auto word = int32_t(routine_.quietHours().pack());
+        hal::storage().setInt(app::keys::kNight, routine_.sleepLeft() != 0 ? word | app::keys::kNightAsleep : word);
+    }
+
+    void Lamp::setQuietHours(const core::QuietHours& q)
+    {
+        routine_.setQuiet(q);
+        saveNight();
+        markChanged();
+    }
+
+    void Lamp::setAlarm(const core::Alarm& a)
+    {
+        routine_.setAlarm(a);
+        hal::storage().setInt(app::keys::kAlarm, int32_t(a.pack()));
+        markChanged();
+    }
+
+    void Lamp::stepRoutine(uint32_t nowMs, uint16_t dtMs)
+    {
+        const bool ranOut = routine_.step(nowMs, dtMs, core::env().clock, isOn(), transition_ == Transition::FadingOut);
+        if (ranOut && isOn())
+        {
+            wantOn_.store(false, std::memory_order_relaxed);
+            hal::storage().setInt(app::keys::kPower, 0);
+            // Dark already: no fade on top. The dawn, if it has begun, goes on.
+            if (!routine_.dawn())
+            {
+                litOn_ = false;
+                transition_ = Transition::None;
+            }
+        }
+
+        const uint8_t left = routine_.sleepLeft();
+        if (left == sleepShown_) return;
+        if ((left == 0) != (sleepShown_ == 0)) saveNight();
+        sleepShown_ = left;
+        markChanged(); // subscribers see the minutes run down
+    }
+
+    uint8_t Lamp::stepTransition(uint16_t dtMs)
+    {
+        if (transition_ == Transition::None) return litOn_ ? 255 : 0;
 
         transitionMs_ = uint16_t(transitionMs_ + dtMs);
         const uint16_t clamped = transitionMs_ > kTransitionMs ? kTransitionMs : transitionMs_;
@@ -380,8 +465,6 @@ namespace app
         {
             // dim8_video squares the factor: linear in light is not linear to
             // the eye, which sees a plain 255→0 ramp as "nothing, then a cut".
-            const uint8_t full = brightnessScaled_.load(std::memory_order_relaxed);
-            brightnessOut = scale8(full, dim8_video(uint8_t(255 - progress)));
             if (transitionMs_ >= kTransitionMs)
             {
                 // Only now is the old effect destroyed and the new one built, so
@@ -392,15 +475,11 @@ namespace app
                     pending_ = nullptr;
                 }
                 startTransition(litOn_ ? Transition::FadingIn : Transition::None);
-                return true;
             }
+            return dim8_video(uint8_t(255 - progress));
         }
-        else
-        {
-            brightnessOut = scale8(brightnessOut, dim8_video(progress));
-            if (transitionMs_ >= kTransitionMs) transition_ = Transition::None;
-        }
-        return false;
+        if (transitionMs_ >= kTransitionMs) transition_ = Transition::None;
+        return dim8_video(progress);
     }
 
     void Lamp::activate(const core::EffectInfo* info)
@@ -411,11 +490,14 @@ namespace app
         effect_ = nullptr;
 
         info_ = info;
+        guest_ = routine_.dawn();
         resetRenderCost();
         if (activating_ != nullptr) activating_(info->id());
         core::Effect* fresh = info->construct(arena_);
         const uint32_t id = info->id();
-        for (core::Param* p = fresh->params(); p != nullptr; p = p->next())
+        const bool byDawn = guest_ && id == core::Routine::kDawnEffect;
+        if (byDawn) routine_.dress(fresh->params()); // and nothing from the database, or into it
+        for (core::Param* p = byDawn ? nullptr : fresh->params(); p != nullptr; p = p->next())
         {
             // A momentary kind starts from its declaration every time; it
             // never gets a database key, so the panel binds nothing to one.
@@ -437,7 +519,7 @@ namespace app
 
     bool Lamp::setParam(const char* key, const char* text)
     {
-        if (effect_ == nullptr || info_ == nullptr) return false;
+        if (!hasParams()) return false;
         for (core::Param* p = effect_->params(); p != nullptr; p = p->next())
         {
             if (!p->key().equals(key)) continue;
@@ -451,6 +533,7 @@ namespace app
 
     void Lamp::setParam(core::Param& p, int16_t value)
     {
+        routine_.touch();
         if (info_ == nullptr || !p.set(value)) return;
         // A press or a spring stick is an event: nothing to restore after a
         // reboot, and a state publish per joystick move would flood MQTT.
@@ -466,6 +549,7 @@ namespace app
 
         if (byOwner)
         {
+            routine_.touch(); // the carousel's turn says nothing about a person
             // The id is a hash and may not fit a positive int32; the database
             // keeps the bits, and the cast back in begin() restores them.
             hal::storage().setInt(app::keys::kEffect, int32_t(info->id()));
@@ -576,6 +660,14 @@ namespace app
         activated_ = true; // the panel's button changes its meaning: rebuild
     }
 
+    uint8_t Lamp::beaconPercent() const
+    {
+        const uint8_t p = core::Beacon::percent(brightnessPercent_, core::env().clock);
+        // The quiet hours are the owner's word on how bright a night may be.
+        const uint8_t limit = routine_.quiet() ? routine_.quietHours().percent : 100;
+        return limit != 0 && limit < p ? limit : p;
+    }
+
     void Lamp::turnCarousel(uint32_t nowMs)
     {
         const bool busy = ownerBusy_.load(std::memory_order_relaxed);
@@ -585,7 +677,9 @@ namespace app
         // matrix test stays until the owner has seen enough.
         const core::EffectInfo* e = selectedEffect();
         const bool run = !busy && isOn() && !overriding_ && e != nullptr &&
-            e->category() != core::Category::System && e->id() != core::fnv1a("Таймер");
+            e->category() != core::Category::System && e->id() != core::fnv1a("Таймер") &&
+            // A change goes through black: not for somebody falling asleep or waking up.
+            !routine_.fading() && !routine_.dawn();
         if (!carousel_.due(nowMs, carouselMinutes_, run)) return;
 
         const core::Favourites marked = favourites();
@@ -597,6 +691,7 @@ namespace app
 
     void Lamp::setPower(bool on)
     {
+        routine_.touch(); // also when nothing changes: "on" to a lamp fading out
         if (isOn() == on) return;
         wantOn_.store(on, std::memory_order_relaxed);
         hal::storage().setInt(app::keys::kPower, on ? 1 : 0);
@@ -606,6 +701,7 @@ namespace app
 
     void Lamp::setBrightness(uint8_t percent)
     {
+        routine_.touch();
         // Never 0: a lamp that is on and dark looks broken. Off is the switch.
         percent = percent > 100 ? 100 : percent < 1 ? 1 : percent;
         if (percent == brightnessPercent_) return;
@@ -644,14 +740,33 @@ namespace app
             if (beacon_.answer(nowMs))
             {
                 beaconOut_ = BeaconOut::Answer;
+                // Awake as well: one touch is enough for both. A lamp going
+                // out on the sleep timer goes on doing so.
+                if (routine_.dawn()) routine_.touch();
                 return;
             }
         }
+        // Woken up: the first thing the hand does only stops the dawn.
+        if (g != hal::Gesture::None && routine_.dawn())
+        {
+            routine_.touch();
+            holdIgnored_ = g == hal::Gesture::HoldStart || g == hal::Gesture::HoldTick;
+            return;
+        }
+        if (holdIgnored_ && g != hal::Gesture::None)
+        {
+            holdIgnored_ = g == hal::Gesture::HoldTick;
+            if (holdIgnored_ || g == hal::Gesture::HoldEnd) return;
+        }
+
         switch (g)
         {
         // The most frequent action gets the simplest gesture; the previous
         // effect is a panel/MQTT affair.
-        case hal::Gesture::Click: togglePower();
+        case hal::Gesture::Click:
+            // Faded out on the sleep timer: it looks off, so a tap means on.
+            if (isOn() && routine_.looksOff()) routine_.touch();
+            else togglePower();
             break;
         case hal::Gesture::DoubleClick: nextEffect();
             break;

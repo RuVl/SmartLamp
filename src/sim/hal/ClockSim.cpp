@@ -8,10 +8,14 @@
 
 #include "hal/Clock.h"
 
+#include "SimClock.h"
+
 namespace hal
 {
     namespace
     {
+        const core::Clock* g_fixed = nullptr;
+
         class HostClock final : public WallClock
         {
         public:
@@ -27,6 +31,11 @@ namespace hal
 
             void now(core::Clock& out) override
             {
+                if (g_fixed != nullptr)
+                {
+                    out = *g_fixed;
+                    return;
+                }
                 timeval tv{};
                 gettimeofday(&tv, nullptr);
                 const time_t sec = tv.tv_sec;
@@ -50,6 +59,8 @@ namespace hal
         static HostClock instance;
         return instance;
     }
+
+    void simClock(const core::Clock* clock) { g_fixed = clock; }
 
     uint32_t micros()
     {

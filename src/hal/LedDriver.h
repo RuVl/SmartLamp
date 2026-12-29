@@ -27,8 +27,9 @@ namespace hal
         virtual void begin(CRGB* pixels, uint16_t count) = 0;
 
         // Hands the buffer to the hardware. Returns without waiting for the last
-        // bit to leave the pin.
-        virtual void show(uint8_t brightness, Output output) = 0;
+        // bit to leave the pin. `fraction`: 1/256 of a step of brightness on top,
+        // for Output::Light (core::toStrip).
+        virtual void show(uint8_t brightness, Output output, uint8_t fraction = 0) = 0;
 
         // True while the previous frame is still being clocked out.
         [[nodiscard]] virtual bool busy() const = 0;

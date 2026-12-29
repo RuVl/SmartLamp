@@ -154,10 +154,12 @@ namespace core
 
         // The light toStrip() is asked for: v * brightness / 255 in 1/256 steps;
         // * 257 >> 8 stands in for the division and lands within one 1/256
-        // below it.
-        void wantOf(const CRGB& c, uint8_t brightness, uint32_t want[3])
+        // below it. The largest product, 255 * 0xFF00 * 257, just fits 32 bits.
+        void wantOf(const CRGB& c, uint8_t brightness, uint8_t fraction, uint32_t want[3])
         {
-            for (uint8_t ch = 0; ch < 3; ++ch) want[ch] = uint32_t(c[ch]) * brightness * 257u >> 8;
+            // Above full there is nothing.
+            const uint32_t b = brightness == 255 ? 255u << 8 : uint32_t(brightness) << 8 | fraction;
+            for (uint8_t ch = 0; ch < 3; ++ch) want[ch] = c[ch] * b * 257u >> 16;
         }
 
         bool isDim(const uint32_t want[3])
@@ -205,10 +207,10 @@ namespace core
         return mW * brightness / 255 / kSupplyVolts;
     }
 
-    CRGB toStrip(const CRGB& c, uint8_t brightness)
+    CRGB toStrip(const CRGB& c, uint8_t brightness, uint8_t fraction)
     {
         uint32_t want[3];
-        wantOf(c, brightness, want);
+        wantOf(c, brightness, fraction, want);
         if (!isDim(want)) return roundEach(want);
         uint8_t key[3];
         keyOf(want, key);
@@ -220,10 +222,10 @@ namespace core
         for (Entry& e : entries_) e.key[0] = kEmpty;
     }
 
-    CRGB StripCache::operator()(const CRGB& c, uint8_t brightness)
+    CRGB StripCache::operator()(const CRGB& c, uint8_t brightness, uint8_t fraction)
     {
         uint32_t want[3];
-        wantOf(c, brightness, want);
+        wantOf(c, brightness, fraction, want);
         if (!isDim(want)) return roundEach(want);
         uint8_t key[3];
         keyOf(want, key);

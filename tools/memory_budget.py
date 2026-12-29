@@ -52,9 +52,10 @@ PAGE_SELECT = 48         # one Select widget without its label and options (same
 # widget; a Text is an Input whose value is the whole text slot (added below).
 PAGE_KIND_EXTRA = {"Range": 16, "Joystick": 24, "Text": 8}
 # Heap that is not in the 2026-09-19 measurement (estimate): the text slot as a
-# GyverDB string entry (core::kTextMax + entry header), SNTP's UDP pcb, and the
-# 8 B database entries of 16 favourites, the carousel and its order.
-IDLE_ADDED = 64 + 16 + 48 + 18 * 8
+# GyverDB string entry (core::kTextMax + entry header), SNTP's UDP pcb, the 8 B
+# database entries of 16 favourites, the carousel and its order, and those of
+# the quiet hours and the alarm.
+IDLE_ADDED = 64 + 16 + 48 + 18 * 8 + 2 * 24
 # The lamp's name is the owner's; discovery is checked with the longest it can
 # be: net::kNameMax bytes shown, core::kAddressMax in topics and ids.
 LAMP_NAME_MAX = 48
@@ -289,10 +290,11 @@ def page_model(root):
     favourites = 3 * PAGE_SELECT + B(label) + B(options) + B("В избранном") + B("Вперемешку")
     # The beacon's button, in the longer of its two wordings.
     favourites += PAGE_SELECT + B("Ответить на привет")
+    routine = routine_bytes(root) + B(" (сейчас тихие часы)")
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
-        per_effect[name] = (PAGE_FIXED + PAGE_STORE + system + favourites + cat_options + fx_options[cat] + 120 + widgets
+        per_effect[name] = (PAGE_FIXED + PAGE_STORE + system + favourites + routine + cat_options + fx_options[cat] + 120 + widgets
                             + log_total + log_widgets * 16)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # pushLog: journal + 2 status strings + 2 LEDs, then a copy in the WS queue
@@ -300,6 +302,17 @@ def page_model(root):
     largest = max(shown, key=lambda c: sum(1 for _, fc, _ in fx if fc == c))
     catalogue = (len(fx), len(shown), names[largest], sum(1 for _, fc, _ in fx if fc == largest))
     return log_bytes, log_widgets, per_effect, worst, push_packet, catalogue, mqtt_model(fx, cats)
+
+
+def routine_bytes(root):
+    """The widgets of src/net/RoutineMenu.h, as they are when no dawn runs (the
+    stop button then takes the place of the rest, and is counted all the same)."""
+    net = os.path.join(root, "src", "net")
+    menu, text = (re.sub(r"//[^\n]*", "", open(os.path.join(net, f), encoding="utf-8").read())
+                  for f in ("RoutineMenu.h", "RoutineText.h"))
+    widgets = len(re.findall(r"\bb\.(?:Select|Slider|Button|Label)\(|timeWidget\(b, k", menu))
+    strings = sum(B(s) for s in literals("".join(re.findall(r'(?:F|FSTR)\("[^"]*"\)', menu + text))))
+    return widgets * PAGE_SELECT + strings
 
 
 def neopixel_bytes(defs):

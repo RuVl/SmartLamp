@@ -18,6 +18,8 @@ namespace net
 {
     namespace
     {
+        // In the page and twice in every push, so a byte here is five of the heap
+        // at its worst (tools/memory_budget.py): 768 holds a dozen lines.
         constexpr size_t kLogBytes = 768;
         constexpr size_t kTopicLogBytes = 288; // four lines
         sets::Logger g_log(kLogBytes);

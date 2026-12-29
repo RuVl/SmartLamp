@@ -23,6 +23,7 @@
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/Registry.h"
+#include "core/Routine.h"
 #include "hal/Button.h"
 
 namespace app
@@ -107,6 +108,26 @@ namespace app
         void setShuffle(bool on);
         [[nodiscard]] bool shuffle() const;
 
+        // --- the night and the morning (core/Routine.h) ---
+        // Fades out over the last part of `minutes` and switches off, 0 calls
+        // it off. The saved brightness stays as it is.
+        void sleep(uint8_t minutes) { routine_.sleep(minutes); }
+
+        // Minutes until then, 0 when no timer runs.
+        [[nodiscard]] uint8_t sleepLeft() const { return routine_.sleepLeft(); }
+
+        // At night no brighter than this, whatever the slider says.
+        void setQuietHours(const core::QuietHours& q);
+        [[nodiscard]] core::QuietHours quietHours() const { return routine_.quietHours(); }
+        [[nodiscard]] bool quiet() const { return routine_.quiet(); }
+
+        // A dawn by the clock, also on a lamp that is off. It saves nothing and
+        // goes at the first touch or command.
+        void setAlarm(const core::Alarm& a);
+        [[nodiscard]] core::Alarm alarm() const { return routine_.alarm(); }
+        [[nodiscard]] bool dawn() const { return routine_.dawn(); }
+        void stopDawn() { routine_.touch(); }
+
         // What was chosen last. The matrix catches up after the fade.
         [[nodiscard]] const core::EffectInfo* selectedEffect() const
         {
@@ -115,17 +136,19 @@ namespace app
 
         // What is on the matrix; its Params are what forEachParam() walks.
         // nullptr only before begin().
-        [[nodiscard]] const core::EffectInfo* effect() const { return info_; }
+        // The dawn of the alarm is a guest there and does not count: this is
+        // then what the lamp goes back to, without parameters.
+        [[nodiscard]] const core::EffectInfo* effect() const { return guest_ ? selectedEffect() : info_; }
 
         // The active effect's parameters; f may call setParam(). Nothing
         // outside this class holds a Param pointer.
         template <typename F>
         void forEachParam(F&& f) const
         {
-            for (core::Param* p = effect_ ? effect_->params() : nullptr; p != nullptr; p = p->next()) f(*p);
+            for (core::Param* p = hasParams() ? effect_->params() : nullptr; p != nullptr; p = p->next()) f(*p);
         }
 
-        [[nodiscard]] bool hasParams() const { return effect_ != nullptr && effect_->params() != nullptr; }
+        [[nodiscard]] bool hasParams() const { return effect_ != nullptr && !guest_ && effect_->params() != nullptr; }
 
         // Sets a parameter of the active effect by key, from text as MQTT and
         // the simulator send it: a number, or the readable form of a
@@ -225,7 +248,8 @@ namespace app
 
         void activate(const core::EffectInfo* info);
 
-        // Render side: picks up a changed wantOn_/wantEffect_ and starts the fade.
+        // Render side: picks up a changed wantOn_/wantEffect_, or a dawn that
+        // comes before both, and starts the fade.
         void syncRequests();
 
         void startTransition(Transition t)
@@ -240,9 +264,21 @@ namespace app
 
         void tickBeacon(uint32_t nowMs);
 
-        // True on the last frame of a fade-out: black, and what is to be built
-        // for the next one has been.
-        bool applyTransition(uint16_t dtMs, uint8_t& brightnessOut);
+        // How bright the beacon is on a lamp that is off or dimmer than it.
+        [[nodiscard]] uint8_t beaconPercent() const;
+
+        // The fade's share of the light in this frame, 255 when there is none;
+        // 0 is black, and what is to be built for the next frame has been.
+        uint8_t stepTransition(uint16_t dtMs);
+
+        // The sleep timer: its end, and what the database knows of it.
+        void stepRoutine(uint32_t nowMs, uint16_t dtMs);
+
+        // Writes kNight: the quiet hours and the mark of a running sleep timer.
+        void saveNight();
+
+        // Whether the corner pixel may light now.
+        bool showsStatus(uint16_t dtMs);
 
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
 
@@ -262,6 +298,9 @@ namespace app
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;
+        // How long a switched-off lamp goes on showing a trouble: long enough to
+        // look at it and see, not all night in a bedroom.
+        static constexpr uint32_t kDarkStatusMs = 10 * 60000UL;
         // Holding the pad sweeps 0→100 in about three seconds.
         static constexpr uint16_t kHoldStepMs = 30;
         // An override that stops arriving gives the lamp back on its own: a
@@ -287,6 +326,7 @@ namespace app
         bool changed_ = false;
         uint32_t handledMs_ = 0;
         int8_t holdDirection_ = 1;
+        bool holdIgnored_ = false; // it called the dawn off and does no more
         uint32_t lastHoldStepMs_ = 0;
         std::atomic<bool> beaconPressed_{false};
         core::Beacon beacon_; // loop() only, like the three after it
@@ -305,6 +345,7 @@ namespace app
         core::Effect* effect_ = nullptr;
         const core::EffectInfo* info_ = nullptr;
         const core::EffectInfo* pending_ = nullptr; // activated once the fade-out ends
+        bool guest_ = false; // the effect was built for the dawn of the alarm
         bool litOn_ = true; // what the matrix shows; follows wantOn_ through a fade
         Transition transition_ = Transition::None;
         uint16_t transitionMs_ = 0;
@@ -319,6 +360,10 @@ namespace app
         // never sees half an edit. Static, not a String: 65 bytes, no heap.
         char text_[core::kTextMax + 1] = {};
         std::atomic<bool> textDirty_{false};
+
+        core::Routine routine_;
+        uint8_t sleepShown_ = 0; // sleepLeft() as last published
+        uint32_t troubleMs_ = 0; // since the status was last Ok, up to kDarkStatusMs
 
         bool overriding_ = false;
         uint32_t overrideAtMs_ = 0;

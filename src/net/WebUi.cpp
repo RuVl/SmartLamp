@@ -18,6 +18,7 @@
 #include "WebUi.h"
 
 #include "SettingsWs.h"
+#include "RoutineMenu.h"
 #ifdef LAMP_MODULES
 #include "ModuleRoutes.h"
 #include "StorePage.h"
@@ -322,11 +323,13 @@ namespace net::web
             if (b.Switch(app::keys::kPower, "Питание"))
                 lamp.setPower(db.get(app::keys::kPower).toBool());
 
-            if (b.Slider(app::keys::kBrightness, "Яркость", 1, 100, 1, "%"))
+            // At night the slider still moves and is saved; say why the light does not follow.
+            if (b.Slider(app::keys::kBrightness, lamp.quiet() ? F("Яркость (сейчас тихие часы)") : F("Яркость"), 1, 100, 1, "%"))
                 lamp.setBrightness(uint8_t(db.get(app::keys::kBrightness).toInt()));
 
             buildEffectSelects(b);
             buildFavourites(b);
+            sleepSelect(b);
             buildBeacon(b);
 
             // Everything below comes from the effect's Param declarations. The keys
@@ -532,6 +535,7 @@ namespace net::web
         void build(sets::Builder& b)
         {
             buildLampMenu(b);
+            routineMenu(b);
 #ifdef LAMP_MODULES
             buildStoreGroup(b);
 #endif
