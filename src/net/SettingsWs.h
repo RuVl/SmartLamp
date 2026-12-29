@@ -212,7 +212,7 @@ namespace net
 
         // Pages are built one at a time, and only with this much left over for
         // the connections around it. The rest wait here for their turn.
-        static constexpr size_t kPageReserve = 4096;
+        static constexpr size_t kPageReserve = 6144;
         // Settings fills a piece, hands it over and starts the next one; the
         // buffer keeps room for its longest widget past the end. Half its usual
         // size: over HTTP a piece costs 16 bytes, not a place in a queue of 8.
@@ -423,8 +423,6 @@ namespace net
             if (authenticate(from.auth)) usedMs_ = millis() | 1;
         }
 
-        static constexpr size_t kSpare = 2048;
-
         void dropPartial()
         {
             delete[] partial_;
@@ -433,22 +431,30 @@ namespace net
             partialClient_ = 0;
         }
 
+        static constexpr size_t kSpare = 2048;
+        static constexpr size_t kUnread = 3;
+
         void sendWS(uint8_t* data, size_t len, bool broadcast) override
         {
             // The queue's copy is made by a new that restarts the lamp when it
-            // fails. A page that misses a value gets it with the next one.
+            // fails. A page that misses a value shows the old one until it is
+            // changed again or the page is reloaded.
             if (ESP.getMaxFreeBlockSize() < len + kSpare) return;
-            if (!broadcast) ws_.binary(replyTo_, data, len);
-            else if (authenticate(0)) ws_.binaryAll(data, len); // no password: everyone, silent or not
-            else
+            if (!broadcast)
             {
-                // Settings means every open socket, but what it sends are new
-                // values, a WiFi password as it is typed among them: only for
-                // those whose last message had the password (deliver()).
-                const auto shared = std::make_shared<std::vector<uint8_t>>(data, data + len);
-                for (AsyncWebSocketClient& c : ws_.getClients())
-                    if (c._tempObject != nullptr && c.status() == WS_CONNECTED) c.binary(shared);
+                ws_.binary(replyTo_, data, len);
+                return;
             }
+            // Settings means every open socket, but what it sends are new
+            // values, a WiFi password as it is typed among them: only for those
+            // whose last message had the password (deliver()), or for everyone,
+            // silent or not, when there is none. A page that has left the last
+            // ones unread is most likely gone.
+            const bool open = authenticate(0);
+            const auto shared = std::make_shared<std::vector<uint8_t>>(data, data + len);
+            for (AsyncWebSocketClient& c : ws_.getClients())
+                if ((open || c._tempObject != nullptr) && c.status() == WS_CONNECTED && c.queueLen() < kUnread)
+                    c.binary(shared);
         }
     };
 }

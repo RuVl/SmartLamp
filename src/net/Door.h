@@ -58,8 +58,9 @@ namespace net
                 ++inside;
                 if (p->state <= ESTABLISHED && p->snd_queuelen == 0) ++unserved;
             }
-            // The sockets of open pages are quiet most of the time.
-            const size_t pages = sockets_.count();
+            // The sockets of open pages are quiet most of the time. More than
+            // the server keeps are of phones that have gone, yet to be missed.
+            const size_t pages = std::min<size_t>(sockets_.count(), DEFAULT_MAX_WS_CLIENTS);
             inside -= std::min(inside, pages);
             unserved -= std::min(unserved, pages);
 
