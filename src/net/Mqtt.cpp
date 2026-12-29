@@ -92,6 +92,8 @@ namespace net::mqtt
         constexpr uint8_t kDueExtras = 16;   // HA: the small entities, extraConfig()
         constexpr uint8_t kDuePing = 32;     // the beacon, for the paired lamp
         constexpr uint8_t kDueAck = 64;      // and the answer to its beacon
+        // Two of these on one bit would send one message for the other.
+        static_assert((kDueLight ^ kDueCategory ^ kDueState ^ kDueForget ^ kDueExtras ^ kDuePing ^ kDueAck) == 127);
         constexpr uint32_t kDueRetryMs = 100;
         constexpr uint8_t kDueMaxTries = 30; // ~3 s; then the message is dropped, loudly
         constexpr uint8_t kNoCategory = 0xFF;

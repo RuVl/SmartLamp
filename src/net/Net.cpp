@@ -19,13 +19,10 @@ namespace net
 {
     namespace
     {
-        // In the page and twice in every push, so a byte here is five of the heap
-        // at its worst (tools/memory_budget.py): 768 holds a dozen lines.
+        // In the master's page and twice in every push, so a byte here is five of
+        // the heap at its worst (tools/memory_budget.py): 768 holds a dozen lines.
         constexpr size_t kLogBytes = 768;
-        constexpr size_t kTopicLogBytes = 288; // four lines
         sets::Logger g_log(kLogBytes);
-        sets::Logger g_wifiLog(kTopicLogBytes);
-        sets::Logger g_mqttLog(kTopicLogBytes);
         bool g_logDirty = false;
 
         // A frame is 16 ms; anything that holds loop() much longer freezes the
@@ -73,15 +70,6 @@ namespace net
         {
             g_log.print(prefix);
             g_log.println(s);
-            // Routed by the prefix every line already carries.
-            sets::Logger* topic = nullptr;
-            if (s.startsWith(F("WiFi:")) || s.startsWith(F("OTA:"))) topic = &g_wifiLog;
-            else if (s.startsWith(F("MQTT:"))) topic = &g_mqttLog;
-            if (topic != nullptr)
-            {
-                topic->print(prefix);
-                topic->println(s);
-            }
             Serial.println(s);
             g_logDirty = true;
         }
@@ -109,8 +97,6 @@ namespace net
     }
 
     sets::Logger& log() { return g_log; }
-    sets::Logger& wifiLog() { return g_wifiLog; }
-    sets::Logger& mqttLog() { return g_mqttLog; }
     void logInfo(const String& s) { append(sets::Logger::info(), s); }
     void logWarn(const String& s) { append(sets::Logger::warn(), s); }
     void logError(const String& s) { append(sets::Logger::error(), s); }

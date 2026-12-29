@@ -727,11 +727,8 @@ namespace app
         const bool busy = ownerBusy_.load(std::memory_order_relaxed);
         if (busy) ownerBusy_.store(false, std::memory_order_relaxed);
 
-        // A countdown lives in the effect and would be lost with it, and the
-        // matrix check and the guide are being looked at.
         const core::EffectInfo* e = selectedEffect();
-        const bool run = !busy && isOn() && !overriding_ && e != nullptr &&
-            guide_ == nullptr && !checking_.load(std::memory_order_relaxed) && e->id() != core::fnv1a("Таймер") &&
+        const bool run = !busy && isOn() && !overriding_ && e != nullptr && !occupied() &&
             // A change goes through black: not for somebody falling asleep or waking up.
             !routine_.fading() && !routine_.dawn();
         if (!carousel_.due(nowMs, carouselMinutes_, run)) return;
@@ -739,6 +736,20 @@ namespace app
         const core::Favourites marked = favourites();
         // Multiplied so that the jitter in the low bits reaches all of them.
         selectEffect(shuffle() ? marked.shuffled(e, (hal::micros() * 2654435761u) >> 8) : marked.next(e), false);
+    }
+
+    bool Lamp::occupied() const
+    {
+        // A countdown lives in the effect and would be lost with it; the matrix
+        // check and the guide are being looked at.
+        const core::EffectInfo* e = selectedEffect();
+        return guide_ != nullptr || checking_.load(std::memory_order_relaxed) ||
+            (isOn() && e != nullptr && e->id() == core::fnv1a("Таймер"));
+    }
+
+    bool Lamp::engaged() const
+    {
+        return occupied() || routine_.dawn() || routine_.sleepLeft() != 0 || beacon_.active();
     }
 
     void Lamp::prevEffect() { selectEffect(core::Registry::prev(selectedEffect())); }

@@ -82,8 +82,6 @@ namespace net
     constexpr size_t kIdInfo = "ui_info"_h;
     constexpr size_t kIdMem = "ui_mem"_h;
     constexpr size_t kIdLog = "ui_log"_h;
-    constexpr size_t kIdWifiLog = "ui_wifi_log"_h;
-    constexpr size_t kIdMqttLog = "ui_mqtt_log"_h;
     // Buttons get fixed ids rather than Settings' automatic ones: those count
     // the widgets built before them, and an effect's joystick takes one.
     constexpr size_t kIdWifiReconnect = "ui_wifi_reconnect"_h;

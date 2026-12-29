@@ -58,9 +58,9 @@ namespace net::web
         uint8_t g_uiEffect = 0;
         uint8_t g_uiZone = 0;
 
-        // The journals, the memory and the cost of a frame: for whoever builds
+        // The journal, the memory and the cost of a frame: for whoever builds
         // or mends lamps. To everyone else they look like something gone wrong,
-        // so they are shown on demand, until the restart. The bench firmware
+        // so they are a page of their own, on demand, until the restart. The bench firmware
         // reads its figures off the page (tools/stress) and starts with them.
 #ifdef LAMP_MEMLOG
         bool g_service = true;
@@ -399,7 +399,6 @@ namespace net::web
             // Paragraph, not Label: a Label is one line on the right and the
             // status with an IP, RSSI and a reason does not fit it.
             b.Paragraph(kIdWifiState, "Состояние", wifi::status());
-            if (g_service) b.Log(kIdWifiLog, wifiLog());
             if (b.Button(kIdWifiReconnect, "Переподключить")) g_pending = Pending::WifiReconnect;
         }
 
@@ -412,7 +411,6 @@ namespace net::web
             if (b.Pass(kMqttPass, "Пароль")) trimVal(kMqttPass);
             b.LED(kIdMqttLed, "Подключено", mqtt::connected());
             b.Paragraph(kIdMqttState, "Состояние", mqtt::status());
-            if (g_service) b.Log(kIdMqttLog, mqttLog());
             if (b.Button(kIdMqttReconnect, "Переподключить")) g_pending = Pending::MqttReconnect;
         }
 
@@ -500,42 +498,67 @@ namespace net::web
 
             if (b.Button(kIdRestart, "Применить и перезагрузить")) g_pending = Pending::Restart;
             if (b.Switch(kIdService, "Для мастера", &g_service)) b.reload();
-            if (g_service)
-            {
-                String mem;
-                mem += F("свободно ");
-                mem += ESP.getFreeHeap();
-                mem += F(" · минимум ");
-                mem += g_minFreeHeap;
-                mem += F(" · блок ");
-#ifdef ESP8266
-                mem += ESP.getMaxFreeBlockSize();
-                mem += F(" · стек loop ");
-                mem += ESP.getFreeContStack();
-#else
-                mem += ESP.getMaxAllocHeap();
-#endif
-                b.Paragraph(kIdMem, "Память, байт", mem);
-                if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
+            memlog::sampleStack();
+        }
 
+        // What only the master's page has and a press or a change may name.
+        void buildServiceControls(sets::Builder& b)
+        {
+            if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
 #ifdef LAMP_MODULES
-                // The warning is in the label: a paragraph of its own is 200 B more
-                // of a page that has to fit the heap at once.
-                bool developer = modules::developer();
-                if (b.Switch(kIdDeveloper, F("Режим разработчика: эффекты без проверки, на свой риск"), &developer))
-                    modules::setDeveloper(developer);
+            // The warning is in the label: a paragraph of its own is 200 B more
+            // of a page that has to fit the heap at once.
+            bool developer = modules::developer();
+            if (b.Switch(kIdDeveloper, F("Режим разработчика: эффекты без проверки, на свой риск"), &developer))
+                modules::setDeveloper(developer);
 #endif
+        }
 
-                // The full journal lives here only; the WiFi and MQTT pages get
-                // their own short ones - every Log widget is its buffer's size in
-                // the page and in each pushLog() packet, see docs/memory.md.
-                b.Log(kIdLog, log());
-            }
+        // Shown instead of the owner's page and not at the end of it: the
+        // journal and everybody's settings together are the most heap a page can
+        // ask for, and nobody needs both at once (docs/memory.md).
+        void buildServicePage(sets::Builder& b)
+        {
+            sets::Group group(b, F("Для мастера"));
+            if (b.Switch(kIdService, F("Для мастера"), &g_service)) b.reload();
+            // For the cost of a frame in the status line, effect by effect.
+            buildEffectSelects(b);
+
+            b.Paragraph(kIdInfo, F("Состояние"), statusLine());
+            String mem;
+            mem += F("свободно ");
+            mem += ESP.getFreeHeap();
+            mem += F(" · минимум ");
+            mem += g_minFreeHeap;
+            mem += F(" · блок ");
+#ifdef ESP8266
+            mem += ESP.getMaxFreeBlockSize();
+            mem += F(" · стек loop ");
+            mem += ESP.getFreeContStack();
+#else
+            mem += ESP.getMaxAllocHeap();
+#endif
+            b.Paragraph(kIdMem, F("Память, байт"), mem);
+            b.Paragraph(kIdWifiState, F("WiFi"), wifi::status());
+            b.Paragraph(kIdMqttState, F("MQTT"), mqtt::status());
+            buildServiceControls(b);
+            // The one journal of the lamp: a Log widget is its buffer's size in
+            // the page and in each pushLog() packet.
+            b.Log(kIdLog, log());
+            if (b.Button(kIdRestart, F("Применить и перезагрузить"))) g_pending = Pending::Restart;
             memlog::sampleStack();
         }
 
         void build(sets::Builder& b)
         {
+            if (g_service && b.build.isBuild())
+            {
+                buildServicePage(b);
+                return;
+            }
+            // A change is looked for among the widgets of both pages: a phone may
+            // still have the other one open.
+            if (!b.build.isBuild()) buildServiceControls(b);
             buildLampMenu(b);
             routineMenu(b);
 #ifdef LAMP_MODULES
@@ -634,15 +657,10 @@ namespace net::web
         // 768 B String copy on the heap for every push.
         auto packet = settings.updater(); // sent when it goes out of scope
         packet.update(kIdWifiState, wifi::status())
-            .update(kIdMqttState, mqtt::status())
-            .update(kIdWifiLed, wifi::connected())
-            .update(kIdMqttLed, mqtt::connected());
-        if (g_service)
-        {
-            packet.update(kIdLog, log())
-                .update(kIdWifiLog, wifiLog())
-                .update(kIdMqttLog, mqttLog());
-        }
+            .update(kIdMqttState, mqtt::status());
+        // Each page's own widgets only: the packet is heap too, twice.
+        if (g_service) packet.update(kIdLog, log());
+        else packet.update(kIdWifiLed, wifi::connected()).update(kIdMqttLed, mqtt::connected());
         return true;
     }
 

@@ -220,6 +220,12 @@ namespace app
         // begin(): the module loader notes whom to blame for a crash.
         void onActivate(void (*callback)(uint32_t effectId)) { activating_ = callback; }
 
+        // Something is going on that a restart would spoil: the self-update waits.
+        // After one the dawn would begin again for whoever has stopped it, a
+        // lamp on the sleep timer comes back switched off (Keys.h), a countdown
+        // and a call from the paired lamp are lost.
+        [[nodiscard]] bool engaged() const;
+
         // When somebody last had a finger on the lamp; 0 if nobody yet.
         [[nodiscard]] uint32_t handledMs() const { return handledMs_; }
 
@@ -281,6 +287,8 @@ namespace app
 
         void handle(hal::Gesture g, uint32_t nowMs);
 
+        // The matrix is not free for another effect.
+        [[nodiscard]] bool occupied() const;
         void turnCarousel(uint32_t nowMs);
 
         void tickBeacon(uint32_t nowMs);

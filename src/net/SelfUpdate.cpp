@@ -343,7 +343,7 @@ namespace net::update
                 s.asked = asked;
             }
 
-            bool inUse() override { return owner(); }
+            bool inUse() override { return owner() || app::lamp().engaged(); }
 
             // At the panel, or with a finger on the lamp. Not every change of
             // state: home automation and the partner's lamp make those too.
@@ -536,6 +536,17 @@ namespace net::update
             {
             case Outcome::Working: return;
             case Outcome::Ready:
+                // Minutes after the first look: the alarm may have begun since,
+                // or a hand has just stopped it.
+                if (!g_work->board.asked && g_work->board.inUse())
+                {
+                    g_word = Word::Waiting;
+                    g_offered = flow.release().version;
+                    later(nowMs, 15 * kMinuteMs);
+                    g_work->board.drop();
+                    g_work->board.light(false);
+                    break;
+                }
                 swap(flow.release());
                 failed(nowMs, Error::Flash);
                 logWarn(F("Обновление: прежнюю прошивку не удалось сохранить, ничего не меняю"));
@@ -731,7 +742,7 @@ namespace net::update
             web::refresh();
             return;
         }
-        if (!asked && (!hal::database().get(kUpdateAuto).toBool() || LampBoard::owner()))
+        if (!asked && (!hal::database().get(kUpdateAuto).toBool() || LampBoard::owner() || app::lamp().engaged()))
             return later(nowMs, 15 * kMinuteMs);
         start(nowMs, asked);
     }

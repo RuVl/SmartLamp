@@ -10,14 +10,9 @@
 
 namespace net
 {
-    // Everything, in order - the "Система" page.
+    // Everything, in order - the panel's page "Для мастера". The owner has the
+    // last reason next to the WiFi and MQTT settings instead (status()).
     sets::Logger& log();
-
-    // The lines that start with "WiFi:" / "OTA:" and "MQTT:", for the page
-    // where those settings are typed, so the answer to "why not" is next to
-    // the credentials. Short: a few lines, not a second journal.
-    sets::Logger& wifiLog();
-    sets::Logger& mqttLog();
 
     // Appends a line with the level prefix the panel colours by.
     void logInfo(const String& s);

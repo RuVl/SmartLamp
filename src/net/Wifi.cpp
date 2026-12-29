@@ -21,6 +21,13 @@ extern "C" {
 #include "hal/Mailbox.h"
 #include "hal/Storage.h"
 
+// The answers to "<name>.local" have crashed a lamp once before. On a board that
+// nobody can reach with a cable a trial build waits this long after the start:
+// time enough to put the previous firmware back over WiFi.
+#ifndef LAMP_MDNS_DELAY_MS
+#define LAMP_MDNS_DELAY_MS 0
+#endif
+
 namespace net::wifi
 {
     namespace
@@ -45,6 +52,7 @@ namespace net::wifi
         bool g_stationWasUp = false;
         // WiFi.begin() was called since the last time it came up: MQTT is to
         // connect at once. After a repair by the SDK it recovers by itself.
+        bool g_mdnsDue = false; // connected, and not answering to the lamp's name yet
         bool g_began = false;
 
         hal::Mailbox<uint8_t> g_reason;
@@ -105,7 +113,7 @@ namespace net::wifi
                     F(", RSSI ") + WiFi.RSSI() + F(" дБм"));
             hal::wallClock().resync();
             ota::start(); // idempotent
-            mdns::start(WiFi.localIP());
+            g_mdnsDue = true;
             if (g_began) mqtt::reconnect();
             g_began = false;
             setup::onConnected();
@@ -153,6 +161,7 @@ namespace net::wifi
         {
             logInfo(F("WiFi: сеть не задана, работаю точкой доступа"));
             g_station.forget();
+            g_mdnsDue = false;
             mdns::stop();
             WiFi.disconnect(); // and forget what the SDK may still have saved
             // The first-start page lists the networks around, which takes the
@@ -265,6 +274,11 @@ namespace net::wifi
 
         if (up)
         {
+            if (g_mdnsDue && now >= uint32_t(LAMP_MDNS_DELAY_MS))
+            {
+                g_mdnsDue = false;
+                mdns::start(WiFi.localIP());
+            }
             g_lostSince = 0;
             g_lastLoggedReason = 0; // the next drop deserves a line again
             // The AP goes away once STA is up and comes back if STA is lost, so

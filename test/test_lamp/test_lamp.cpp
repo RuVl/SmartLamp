@@ -4,6 +4,7 @@
 
 #include <unity.h>
 
+#include <algorithm>
 #include <memory>
 
 #include "app/Keys.h"
@@ -11,6 +12,7 @@
 #include "hal/Storage.h"
 #include "sim/hal/SimClock.h"
 #include "sim/hal/SimFrame.h"
+#include "sim/hal/SimTouch.h"
 
 namespace {
     constexpr uint32_t kMinute = 60000;
@@ -212,10 +214,14 @@ namespace {
         return a;
     }
 
-    void assertNothingSaved(bool on) {
+    void assertOwnersChoiceKept(bool on) {
         TEST_ASSERT_EQUAL_INT32(on, saved(app::keys::kPower));
         TEST_ASSERT_EQUAL_INT32(50, saved(app::keys::kBrightness));
         TEST_ASSERT_EQUAL_INT32(int32_t(core::Registry::find("Белый свет")->id()), saved(app::keys::kEffect));
+    }
+
+    void assertNothingSaved(bool on) {
+        assertOwnersChoiceKept(on);
         const uint32_t sunrise = core::Registry::find("Рассвет")->id();
         for (const char* key : {"duration", "wake", "bri", "cycle"})
             TEST_ASSERT_EQUAL_INT32_MESSAGE(-1, saved(hal::paramKey(sunrise, core::Flash(key))), key);
@@ -333,6 +339,148 @@ namespace {
         rig.lamp->selectEffect("Белый свет");
         rig.run(1000);
     }
+
+    // --- features that meet ---
+
+    // Two favourites and a change every five minutes.
+    void turnCarousel(Rig& rig) {
+        rig.lamp->selectEffect("Рассвет");
+        rig.lamp->setFavourite(true);
+        rig.lamp->selectEffect("Белый свет");
+        rig.lamp->setFavourite(true);
+        rig.lamp->setCarousel(5);
+        rig.run(1000);
+    }
+
+    void noFavourites(Rig& rig) {
+        rig.lamp->setCarousel(0);
+        for (const char* name : {"Рассвет", "Белый свет"}) {
+            rig.lamp->selectEffect(name);
+            rig.lamp->setFavourite(false);
+        }
+    }
+
+    bool shows(const Rig& rig, const char* name) { return rig.lamp->selectedEffect() == core::Registry::find(name); }
+
+    void test_carousel_saves_nothing_and_a_cut_brings_the_owners_effect_back() {
+        Rig rig(12, 0);
+        turnCarousel(rig);
+        rig.run(5 * kMinute);
+        TEST_ASSERT_TRUE(shows(rig, "Рассвет"));
+        assertOwnersChoiceKept(true);
+        rig.boot();
+        rig.run(1000);
+        TEST_ASSERT_TRUE(shows(rig, "Белый свет"));
+        noFavourites(rig);
+    }
+
+    void test_carousel_stands_still_while_the_lamp_falls_asleep_and_wakes() {
+        Rig rig(23, 0);
+        turnCarousel(rig);
+        rig.lamp->sleep(30);
+        rig.run(21 * kMinute); // the fade is the last ten minutes
+        const core::EffectInfo* const before = rig.lamp->selectedEffect();
+        rig.run(9 * kMinute - 5000);
+        TEST_ASSERT_TRUE(rig.lamp->selectedEffect() == before);
+        rig.run(10000);
+        TEST_ASSERT_FALSE(rig.lamp->isOn());
+        noFavourites(rig);
+
+        Rig morning(6, 39);
+        turnCarousel(morning);
+        morning.lamp->setAlarm(wake(7, 0));
+        morning.run(2 * kMinute);
+        TEST_ASSERT_TRUE(morning.lamp->dawn());
+        morning.run(40 * kMinute);
+        TEST_ASSERT_TRUE(morning.lamp->dawn());
+        TEST_ASSERT_TRUE(shows(morning, "Белый свет"));
+        noFavourites(morning);
+    }
+
+    void test_call_in_quiet_hours_is_seen_and_does_not_dazzle() {
+        Rig rig(2, 0);
+        rig.lamp->setPower(false);
+        rig.run(2000);
+        rig.lamp->beacon().call(rig.now);
+        uint32_t loud = 0;
+        for (int i = 0; i < 600; ++i) {
+            rig.run(50);
+            loud = std::max(loud, rig.light());
+        }
+        rig.lamp->setQuietHours(quiet(3));
+        rig.run(1000);
+        uint32_t soft = 0;
+        for (int i = 0; i < 600; ++i) {
+            rig.run(50);
+            soft = std::max(soft, rig.light());
+        }
+        TEST_ASSERT_GREATER_THAN_UINT32(0, soft);
+        TEST_ASSERT_LESS_THAN_UINT32(loud, soft);
+    }
+
+    void test_one_touch_answers_and_stops_the_dawn() {
+        Rig rig(6, 39);
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.lamp->setPower(false);
+        rig.run(10 * kMinute);
+        rig.lamp->beacon().call(rig.now);
+        rig.run(2000);
+        hal::simTouch(hal::Gesture::Click);
+        rig.run(5000);
+        TEST_ASSERT_FALSE(rig.lamp->beacon().calling());
+        TEST_ASSERT_TRUE(rig.lamp->takeBeacon() == app::BeaconOut::Answer);
+        TEST_ASSERT_FALSE(rig.lamp->dawn());
+        TEST_ASSERT_FALSE(rig.lamp->isOn());
+        TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        TEST_ASSERT_FALSE(rig.lamp->engaged());
+    }
+
+    void test_matrix_check_gives_the_lamp_back() {
+        Rig rig(6, 39);
+        rig.lamp->setPower(false);
+        rig.run(1000);
+        rig.lamp->checkMatrix();
+        rig.run(3000);
+        TEST_ASSERT_GREATER_THAN_UINT32(0, rig.light());
+        TEST_ASSERT_TRUE(rig.lamp->effect() == core::Registry::find("Белый свет"));
+        rig.run(25000);
+        TEST_ASSERT_EQUAL_UINT32(0, rig.light());
+        assertOwnersChoiceKept(false);
+
+        // The alarm goes off in the middle of it: the dawn comes after.
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.run(8 * kMinute);
+        TEST_ASSERT_TRUE(rig.lamp->dawn());
+        rig.lamp->checkMatrix();
+        rig.run(30000);
+        TEST_ASSERT_TRUE(rig.lamp->dawn());
+        TEST_ASSERT_FALSE(rig.lamp->hasParams());
+        TEST_ASSERT_GREATER_THAN_UINT32(0, rig.light());
+        assertOwnersChoiceKept(false);
+    }
+
+    void test_a_restart_waits_for_what_it_would_spoil() {
+        Rig rig(6, 39);
+        rig.run(1000);
+        TEST_ASSERT_FALSE(rig.lamp->engaged());
+        rig.lamp->sleep(30);
+        rig.run(100);
+        TEST_ASSERT_TRUE(rig.lamp->engaged());
+        rig.lamp->sleep(0);
+        rig.run(100);
+        TEST_ASSERT_FALSE(rig.lamp->engaged());
+        rig.lamp->beacon().call(rig.now);
+        TEST_ASSERT_TRUE(rig.lamp->engaged());
+        rig.lamp->beacon().answer(rig.now);
+        rig.run(10000);
+        TEST_ASSERT_FALSE(rig.lamp->engaged());
+        rig.lamp->selectEffect("Таймер");
+        TEST_ASSERT_TRUE(rig.lamp->engaged());
+        rig.lamp->selectEffect("Белый свет");
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.run(5 * kMinute);
+        TEST_ASSERT_TRUE(rig.lamp->engaged());
+    }
 }
 
 int main() {
@@ -345,12 +493,18 @@ int main() {
     RUN_TEST(test_quiet_night);
     RUN_TEST(test_power_cut_in_quiet_hours_does_not_dazzle);
     // The first of these checks that nothing of «Рассвет» is in the database
-    // yet; the last two put it there.
+    // yet; the ones after the dawns put it there.
     RUN_TEST(test_alarm_wakes_with_a_lamp_that_is_off);
     RUN_TEST(test_alarm_gives_a_lit_lamp_back);
     RUN_TEST(test_command_stops_the_dawn_and_counts);
     RUN_TEST(test_power_cut_during_the_dawn);
     RUN_TEST(test_own_sunrise_keeps_its_settings);
     RUN_TEST(test_switching_on_with_an_effect_does_not_flash_the_old_one);
+    RUN_TEST(test_carousel_saves_nothing_and_a_cut_brings_the_owners_effect_back);
+    RUN_TEST(test_carousel_stands_still_while_the_lamp_falls_asleep_and_wakes);
+    RUN_TEST(test_call_in_quiet_hours_is_seen_and_does_not_dazzle);
+    RUN_TEST(test_one_touch_answers_and_stops_the_dawn);
+    RUN_TEST(test_matrix_check_gives_the_lamp_back);
+    RUN_TEST(test_a_restart_waits_for_what_it_would_spoil);
     return UNITY_END();
 }
