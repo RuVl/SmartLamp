@@ -32,6 +32,7 @@
 
 #include <eboot_command.h>
 #include <osapi.h>
+#include <atomic>
 #include <memory>
 #include <new>
 #include <vector>
@@ -43,6 +44,8 @@
 #include "Setup.h"
 #include "UpdateGuard.h"
 #include "WebGuard.h"
+
+#include "app/Lamp.h"
 
 namespace net
 {
@@ -88,7 +91,7 @@ namespace net
             if (otaAccepted_)
             {
                 delay(2000); // the answer reaches the browser
-                net::restart();
+                net::restart(); // sets the running firmware aside first, for seconds
             }
             SettingsAsync::tick();
             ws_.cleanupClients();

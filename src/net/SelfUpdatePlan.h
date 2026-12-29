@@ -275,6 +275,10 @@ namespace net::update
     constexpr uint32_t kDayS = 24 * 3600;
     constexpr uint32_t kNightFrom = 3 * 3600, kNightTo = 5 * 3600;
 
+    // And only a lamp that has been on for some hours without a break: one that
+    // is switched on for a while at a time would be switched off in the middle.
+    constexpr uint32_t kSteadyS = 3 * 3600;
+
     // The moment, `from` or later, when it is night. `ofDay` is the local second
     // of the day at `now`, and from >= now.
     inline uint32_t atNight(uint32_t from, uint32_t now, uint32_t ofDay, uint32_t lampId)
@@ -330,6 +334,7 @@ namespace net::update
         Version failed;        // the version an update did not get to run, 0 if none
         bool asked;            // the owner pressed the button
         bool automatic;        // the owner lets the lamp install by itself
+        uint32_t upS;          // seconds since the lamp was switched on or restarted
     };
 
     inline Decision decide(const Release& r, const Situation& s, uint32_t& at)
@@ -343,10 +348,11 @@ namespace net::update
         if (s.asked) return Decision::Now;
         if (r.version == s.failed) return Decision::Failed;
         if (!s.automatic) return Decision::Offered;
+        if (s.now == 0) return Decision::Later; // nobody knows whether it is night
+        const uint32_t steady = s.now + (s.upS < kSteadyS ? kSteadyS - s.upS : 0);
         // A week is long for a version taken back, whatever is wrong with it.
-        if (s.now == 0) return r.ownWithdrawn ? Decision::Now : Decision::Later;
         at = r.ownWithdrawn ? 0 : r.released + updateDelay(s.lampId, r.version);
-        at = atNight(at < s.now ? s.now : at, s.now, s.ofDay, s.lampId);
+        at = atNight(at < steady ? steady : at, s.now, s.ofDay, s.lampId);
         return at <= s.now ? Decision::Now : Decision::Later;
     }
 

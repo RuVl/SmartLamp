@@ -15,6 +15,7 @@
 #include "Wifi.h"
 #include "app/Lamp.h"
 #include "modules/Store.h"
+#include "rollback/Rollback.h"
 
 namespace net
 {
@@ -116,6 +117,10 @@ namespace net
     {
         mqtt::leave();
         delay(100); // the closing packet leaves the radio
+        // With an uploaded image staged this takes seconds, and the effect goes
+        // on. Without a copy the upload still counts: whoever sends a file by
+        // hand has it to send again.
+        rollback::beforeRestart([] { app::lamp().render(millis()); });
         ESP.restart();
         for (;;) delay(100); // it takes a moment, and loop() must not dial again in it
     }
@@ -124,6 +129,12 @@ namespace net
     {
         refreshNames();
         logInfo(String(F("Лампа ")) + lampName() + F(", адрес ") + lampAddress());
+        switch (rollback::state())
+        {
+        case rollback::State::Trial: logInfo(F("Новая прошивка на испытании")); break;
+        case rollback::State::Returned: logWarn(F("Новая прошивка не заработала, вернулась прежняя")); break;
+        case rollback::State::Settled: break;
+        }
 
         // Order matters: WiFi sets the radio mode the panel's server needs,
         // and OTA registers its callbacks before WiFi can call start() on it.
@@ -161,6 +172,9 @@ namespace net
 #ifdef LAMP_MODULES
         modules::tick(nowMs);
 #endif
+        const bool trial = rollback::state() == rollback::State::Trial;
+        rollback::tick(nowMs, wifi::connected() || !wifi::configured());
+        if (trial && rollback::state() == rollback::State::Settled) logInfo(F("Новая прошивка прошла испытание"));
 
         // The panel is not pushed to: its widgets are bound to the database and
         // Settings syncs them itself. MQTT is the only subscriber to changes.

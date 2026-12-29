@@ -6,6 +6,7 @@
 #include "modules/Store.h"
 #include "net/Net.h"
 #include "net/SelfUpdate.h"
+#include "rollback/Rollback.h"
 
 namespace
 {
@@ -33,13 +34,16 @@ void setup()
     // builds its whole page inside such a callback, and the crash dump showed sp
     // 48 bytes above the sys-stack floor. This no-op call makes the linker put
     // the loop() stack back on the heap: 4 KB less heap, a full sys stack.
+#ifndef LAMP_ROLLBACK // whose guard takes this place and does the same
     disable_extra4k_at_link_time();
+#endif
     Serial.begin(SERIAL_BAUD);
     // After a crash this is the only trace left if the exception dump was not captured.
     Serial.println(String(F("reset: ")) + ESP.getResetInfo());
     // The data line's electrical setup, so a log alone tells which build is on the board.
     Serial.printf("led: pin %d inverted=%d 4step=%d lead=%d\n", LED_DATA_PIN,
                   kLedInverted, kLed4Step, kLedLeadPixels);
+    rollback::begin();
     hal::wipeIfRequested();
 #ifdef LAMP_MODULES
     modules::begin(); // the saved effect may be one of them

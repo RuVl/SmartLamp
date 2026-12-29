@@ -7,6 +7,11 @@
 
 namespace hal
 {
+    // A power-on shorter than this is a flick of the switch: longer than anybody
+    // keeps the lamp on while flicking, and shorter than it is on in earnest.
+    // The rollback goes by the same time (rollback/Journal.h).
+    constexpr uint32_t kStayedMs = 8000;
+
     // Once per start. 0 after a crash or a restart.
     uint8_t countPowerOns();
 

@@ -29,9 +29,7 @@
 #include "hal/Storage.h"
 #include "modules/Signature.h"
 #include "modules/Store.h"
-#ifdef LAMP_ROLLBACK
 #include "rollback/Rollback.h"
-#endif
 
 namespace net::update
 {
@@ -359,6 +357,7 @@ namespace net::update
                 s.failed = stored(kUpdateFailed);
                 s.asked = asked;
                 s.automatic = hal::database().get(kUpdateAuto).toBool();
+                s.upS = uint32_t(micros64() / 1000000); // millis() begins anew every 49 days
             }
 
             bool inUse() override { return g_inUse; }
@@ -529,7 +528,6 @@ namespace net::update
             hal::storage().flush();
             logInfo(String(F("Обновление: ставлю ")) + versionText(r.version));
             bool good = board.arm(r);
-#ifdef LAMP_ROLLBACK
             // Copies the running firmware aside, some seconds; the hourglass stays.
             good = good && rollback::beforeRestart([]
             {
@@ -538,7 +536,6 @@ namespace net::update
                 if (lamp.overriding()) lamp.overrideBrightness(lamp.quietLimit(lamp.brightness()));
                 lamp.render(millis());
             });
-#endif
             if (good)
             {
                 ESP.restart();
@@ -699,9 +696,7 @@ namespace net::update
         // what did not fit gets another go. Modules join the catalogue at the
         // start as well.
         if (all) forgetStage();
-#ifdef LAMP_ROLLBACK
         rollback::beforeRestart();
-#endif
         ESP.restart();
     }
 
