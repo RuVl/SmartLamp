@@ -1,0 +1,34 @@
+smartlamp-update 1
+target 1
+matrix 16x16x1
+issued 1798521346
+version 2.1.0
+released 1798521346
+abi 1
+size 740128
+sha256 2ec24928db96c74986c89dec987077636919879936a398072e692388b4bdb15e
+file firmware/2.1.0.bin
+note Ð›Ð°Ð¼Ð¿Ð° ÑƒÐ¼ÐµÐµÑ‚ ÑÑ‚Ð°Ð²Ð¸Ñ‚ÑŒ ÑÑ„Ñ„ÐµÐºÑ‚Ñ‹ Ð¸Ð· Ð¼Ð°Ð³Ð°Ð·Ð¸Ð½Ð°.
+module 2779711074 1 4352 350c258fc560463fb01020319ef0064990f1e4c11de2632666d3dcc3f0745ad3 modules/LavaLamp-1.slm
+module 1163913155 1 4236 c4b7b5254018521f3114997c1070a79929b0c93abb670a5ba30c8c11bca8f75e modules/Bonfire-1.slm
+module 4050386835 1 4860 7559a66f0eb286fc0afaa82f82b88c561a2a6dfd8fd147b9ebfe581815cc5eac modules/Candle-1.slm
+module 387346220 1 4496 ce6c3d6fa52529ef87ca2d0a0f6d89210b283b85da8f721910e9ad96106f552e modules/Embers-1.slm
+module 3004046707 1 4644 c6cce5b571751390f177ef448095e7c8ab9415bcc90f280cb357499fa5d37ee1 modules/RainOnGlass-1.slm
+module 1003680029 1 3880 ce0fc4eee7c451129137cdcbf3272249e4221b8f7fd5bdbbc14654296521b41f modules/Lotus-1.slm
+module 2714203826 1 3968 235cdd460fdada7a31d9f8c78b1746e3d8f39afc57f18c1707069d21de77a0f6 modules/Sailboat-1.slm
+module 3398020171 1 3816 273405e3b98aa206e1b76f9ede0ba72bfffe761719c75c29d3188e11f3f58d0c modules/Balloons-1.slm
+module 3208610202 1 6368 a26573f6bc46a21bffa34285267f5277bb6eb3e2822200174e6a488f3a7d91f0 modules/SkyWindow-1.slm
+module 3671110843 1 3744 661393fa5c751e1efbc356989fb68c97e4e87bdb2ae343d05acc628ac668db55 modules/Aurora-1.slm
+module 3191753263 1 5992 5ea8ca3d0a368f2b11271ba506a44cdfa5aab22257ff4c27ab82f1cc58e915b0 modules/WindowCat-1.slm
+module 1923252721 1 4928 29d1799baef1711d2700fefeb003d1600c6ca6294b4fc7b6e99222ecc3b90739 modules/SummerNight-1.slm
+module 3620190130 1 4964 88c2e65af4eae3ceeaae3903391f3483c306100a1c1c0d8f6c09429b6f938b18 modules/FallingLeaves-1.slm
+module 541946562 1 3244 e4660d6c582d93e6e979b1799f132c3e7a728a43c3d0a072250fe5d55a564505 modules/Windmill-1.slm
+module 3536012037 1 3736 a4ff14817ac352c9c965c9798f2cf8717b388193c6b66f3db3e2485419b663c9 modules/FirTree-1.slm
+module 2113412331 1 6316 bfa8817ef4c30f006dd195f528502624351ce3394f5f39bfaa9aa2d5bc2af1e8 modules/NightTrain-1.slm
+module 1108706468 1 4432 d35bd182f0f6d6b40e2cc0c88336461f6fed125fcb639868afe1e274a4bd462a modules/Dandelion-1.slm
+module 1647586824 1 4604 880383935df7af170d50536e534f922eb8a6ef0773ce080786f5d998a1bc3f08 modules/Ivy-1.slm
+module 1964979633 1 3196 1067e695b3cb538df0a8f22e19b3d6ce2c8a99713fd9d9e69729cd1b160c8dfb modules/TeaCup-1.slm
+module 657817836 1 2400 ca234f939b2936a8210ee570dfc04329166222c86392b38b5507b64e3079f627 modules/Silk-1.slm
+{§KÒRU\ôP1Ç©®£˜3?Qh#²Œ4bÉ‡ë'@Õ6€ü)ñP#7 (Ç;Ö¥cGÓbN¥©ëmS•QŒÀquºˆý\üäúøšÃÍ$~NÇ½TµGïØb}ûà“±‘e”Ç`_Žó €¢(™°±_î}'q>ÆÍ%?U$H‡ÌiQTP:¿I“	,	
+ÆÄÚ¾ÑâÓ­9ú4=ÃL±)"œ¡HÒÅÁŠeºYEš`VŒAˆ±Ä5œòÚ'Ùº—ö|	4¹F-ZIo5–Ê‹ÁMÏFå‚ðö¸¸‹¡‡g*z”!~LeYÆ±š5QVþÏ¡Ïµ)¯wXžù\)»¡{£ÎlÊêH”r[Eh·‘¤ìÉ€ù‚T&`!]‡%„¯Šî_Y87~¯cÐÉ[.jì‡:æ1ü (—œ*êõt_¨Ó9 kFGkÑÃH<PÂ
+gÒåÑ-Nóý›ÕL¢2jb¯XZeÖ×Í4\
