@@ -4,8 +4,9 @@
   python3 store/dev/sample_catalog.py            # writes store/dev/catalog.sample.json
 
 The real one is made by tools/store.py from built and signed modules. This one
-takes names, categories and parameters from the preview renderer (pio run -e
-preview), the `// store:` comments from the sources, and makes the sizes up.
+takes names, categories and parameters from out/store/preview.wasm (python3
+tools/wasm.py build), the `// store:` comments from the sources, what the
+firmware leaves to the store from platformio.ini, and makes the sizes up.
 """
 import hashlib
 import json
@@ -14,23 +15,13 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FORMER = ('Лавовая лампа', 'Костёр', 'Свеча', 'Угли', 'Дождь на стекле', 'Небо за окном', 'Северное сияние',
-          'Кот на окне', 'Летняя ночь', 'Листопад', 'Ночной поезд', 'Плющ')
-# Until the effects carry their own `// store:` lines.
-ABOUT = {
-    'Лавовая лампа': 'Тёплый воск поднимается со дна, делится на капли и медленно тонет обратно.',
-    'Костёр': 'Живое пламя на углях; иногда вверх улетает искра.',
-    'Свеча': 'Огонёк на фитиле тянется вверх, а от сквозняка клонится и дрожит.',
-    'Угли': 'Печь в конце вечера: пламени уже нет, угли дышат жаром каждый в своём ритме.',
-    'Дождь на стекле': 'Ночное окно, за ним огни города. Капли копятся и срываются вниз.',
-    'Небо за окном': 'Небо идёт за настоящим временем: рассвет, облака, закат, луна в своей фазе.',
-    'Северное сияние': 'Зелёные занавеси колышутся над еловым лесом и изредка вспыхивают розовым.',
-    'Кот на окне': 'Кот сидит на подоконнике, провожает взглядом снежинки и понемногу засыпает.',
-    'Летняя ночь': 'Луг в сумерках: ветер идёт по высокой траве, над ней светлячки.',
-    'Листопад': 'Большие листья качаются в воздухе и ложатся в светящийся ворох.',
-    'Ночной поезд': 'За стеклом поля и редкие станции, а свет фонарей проходит по стене купе.',
-    'Плющ': 'Лоза растёт, пока никто не смотрит: листья, цветы, осень, и всё сначала.',
-}
+# preview.js reads the module by fetch(); node has no server to ask.
+LIST = """
+import {readFileSync} from 'node:fs';
+globalThis.fetch = async (url) => ({ok: true, arrayBuffer: async () => readFileSync(url)});
+const {loadPreview} = await import(process.argv[1]);
+console.log(JSON.stringify((await loadPreview(process.argv[2])).effects()));
+"""
 
 
 def fnv1a(text):
@@ -47,30 +38,34 @@ def store_lines():
         source = path.read_text()
         name = re.search(r'REGISTER_EFFECT\(\w+,\s*"([^"]+)"', source)
         if name:
-            out[name[1]] = dict(re.findall(r'^// store(?:-(\w+))?: *(.+)$', source, re.M))
+            out[name[1]] = dict(re.findall(r'^// store(?:-(\w+))?: *(.+)$', source, re.M), stem=path.stem)
     return out
 
 
 def main():
-    listed = subprocess.run([ROOT / '.pio/build/preview/program', '--list'], capture_output=True, text=True, check=True)
+    listed = subprocess.run(['node', '--input-type=module', '-e', LIST, ROOT / 'store/site/preview.js',
+                             ROOT / 'out/store/preview.wasm'], capture_output=True, text=True, check=True)
+    left_out = set(re.findall(r'^\s*-<effects/(\w+)\.cpp>', (ROOT / 'platformio.ini').read_text(), re.M))
     lines = store_lines()
+    # An effect without a `// store:` line keeps the words it had here.
+    out = Path(__file__).with_name('catalog.sample.json')
+    before = {e['name']: e['description'] for e in json.loads(out.read_text())['effects']} if out.exists() else {}
     effects = []
-    for e in map(json.loads, listed.stdout.splitlines()):
-        if e['tag'] == 'Система':
+    for e in json.loads(listed.stdout):
+        if e['category'] == 'Система':
             continue
         name, own = e['name'], lines.get(e['name'], {})
-        builtin = name not in FORMER
-        entry = {'id': fnv1a(name), 'name': name, 'category': e['tag'], 'author': own.get('author', 'SmartLamp'),
-                 'description': own.get('', ABOUT.get(name, '')), 'version': int(own.get('version', 1)),
+        builtin = own.get('stem') not in left_out
+        entry = {'id': fnv1a(name), 'name': name, 'category': e['category'], 'author': own.get('author', 'SmartLamp'),
+                 'description': own.get('') or before.get(name, ''), 'version': int(own.get('version', 1)),
                  'builtin': builtin, 'params': e['params'], 'builds': []}
         if not builtin:
             size = 2600 + entry['id'] % 5200
             entry['builds'].append({
-                'target': 1, 'format': 2, 'abi': 1, 'matrix': [16, 16, 1], 'exports': 77, 'arena': e['size'],
+                'target': 1, 'format': 2, 'abi': 1, 'matrix': [16, 16, 1], 'exports': 77, 'arena': 768,
                 'size': size, 'flash': -(-size // 4096) * 4096, 'file': f"modules/{entry['id']:08x}-{entry['version']}.slm",
                 'sha256': hashlib.sha256(name.encode()).hexdigest()})
         effects.append(entry)
-    out = Path(__file__).with_name('catalog.sample.json')
     head = {'schema': 1, 'firmware': None, 'withdrawn': []}
     body = ',\n'.join(json.dumps(e, ensure_ascii=False) for e in effects)
     out.write_text(json.dumps(head, ensure_ascii=False)[:-1] + f', "effects": [\n{body}\n]}}\n')
