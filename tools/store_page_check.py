@@ -7,7 +7,7 @@
 The simulator plays the lamp, a stand-in page the storefront, each on its own
 port. Between the browser and the simulator sits a small proxy: it serves the
 page as the firmware does and loses requests or answers when a check asks for
-that. The modules are unsigned, the simulated lamp is in developer mode.
+that. The modules are served unsigned, the simulated lamp is in developer mode.
 """
 import argparse
 import gzip
@@ -91,7 +91,8 @@ class Shop:
     def __init__(self, modules):
         self.files, effects = {}, []
         for name, stem in MOVED.items():
-            data = (modules / f"{stem}.slm").read_bytes()
+            # Without the signature, if it has one: check_other_url needs a refusal.
+            data = (modules / f"{stem}.slm").read_bytes()[:-384] + bytes(384)
             h = struct.unpack("<16I", data[:64])
             assert h[1] >> 16 == 2, f"{stem}.slm: not format 2, build it again"
             self.files[f"modules/{stem}-1.slm"] = data
