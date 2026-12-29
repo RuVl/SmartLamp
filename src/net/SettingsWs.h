@@ -12,8 +12,10 @@
 // fork of the server read the header past the segment and corrupted the heap;
 // platformio.ini pins the fork that parses it byte by byte.)
 //
-// It also takes the firmware upload over from Settings (see addOta()) and turns
-// away requests other sites make through the owner's browser (see Gate).
+// It also takes the panel's page (see addPanel()) and the firmware upload (see
+// addOta()) over from Settings, turns away requests other sites make through
+// the owner's browser (see Gate) and lets in as many visitors as there is
+// memory for (see Door.h).
 //
 // Header-only and included by WebUi.cpp alone: Settings' headers carry the
 // page itself as arrays, and a second translation unit would link them twice.
@@ -29,10 +31,13 @@
 #pragma GCC diagnostic pop
 
 #include <eboot_command.h>
+#include <osapi.h>
 #include <memory>
 #include <new>
 #include <vector>
 
+#include "Door.h"
+#include "PanelReply.h"
 #include "Setup.h"
 #include "UpdateGuard.h"
 #include "WebGuard.h"
@@ -52,7 +57,8 @@ namespace net
             // click meant for that site would land on them.
             DefaultHeaders::Instance().addHeader(F("X-Frame-Options"), F("DENY"));
             server.addHandler(new Gate(*this)); // sees every request first
-            addOta(); // before Settings' own /ota: the first handler wins
+            addPanel(); // before Settings' own routes: the first handler wins
+            addOta();
             SettingsAsync::begin();
             ws_.onEvent([this](AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void* arg,
                                uint8_t* data, size_t len)
@@ -61,6 +67,7 @@ namespace net
                 else if (type == WS_EVT_DISCONNECT && client->id() == partialClient_) dropPartial();
             });
             server.addHandler(&ws_);
+            door_.begin();
         }
 
         // For routes of our own beside the panel's (ModuleRoutes.h).
@@ -77,6 +84,8 @@ namespace net
         {
             SettingsAsync::tick();
             ws_.cleanupClients();
+            door_.sweep();
+            door_.watch();
         }
 
         // When somebody with the password last sent something, 0 if never. An
@@ -181,6 +190,113 @@ namespace net
                    action == su::SH("fs");
         }
 
+        // The panel's questions over HTTP: the page itself, and everything else
+        // until the page's WebSocket is up. Settings' own handler makes two
+        // copies of the page at once, one block each (see PanelReply.h).
+        void addPanel()
+        {
+            server.on("/settings", HTTP_GET, [this](AsyncWebServerRequest* r)
+            {
+                if (su::hash(given(r, F("action")).c_str()) != su::SH("load")) return reply(r, nullptr);
+                if (waiting_ == nullptr && roomForPage()) return reply(r, &page_);
+                auto* last = new (std::nothrow) Waiting{r->pause(), millis(), nullptr};
+                if (last == nullptr) return busy(r);
+                Waiting** end = &waiting_;
+                while (*end != nullptr) end = &(*end)->next;
+                *end = last;
+                os_timer_disarm(&callNext_);
+                os_timer_setfn(&callNext_, [](void* panel) { static_cast<SettingsWs*>(panel)->callNext(); }, this);
+                os_timer_arm(&callNext_, kCallMs, true);
+            });
+        }
+
+        // Pages are built one at a time, and only with this much left over for
+        // the connections around it. The rest wait here for their turn.
+        static constexpr size_t kPageReserve = 6144;
+        // Settings fills a piece, hands it over and starts the next one; the
+        // buffer keeps room for its longest widget past the end. Half its usual
+        // size: over HTTP a piece costs 16 bytes, not a place in a queue of 8.
+        static constexpr size_t kPiece = 512;
+        static constexpr size_t kPieceHeap = kPiece + 512;
+        // Until one has been built; the login page is no measure of the others.
+        static constexpr size_t kPageGuess = 4096;
+        static constexpr uint32_t kCallMs = 50;
+        // The page itself gives up after 2 s and asks again in 3.
+        static constexpr uint32_t kPatienceMs = 1800;
+
+        // No more of them than Door lets in.
+        struct Waiting
+        {
+            AsyncWebServerRequestPtr request; // expires if the browser leaves
+            uint32_t sinceMs;
+            Waiting* next;
+        };
+
+        Waiting* waiting_ = nullptr;
+        // Runs in the sys context, as all the panel's callbacks do: loop() has
+        // the smaller stack.
+        os_timer_t callNext_{};
+        PanelReply* page_ = nullptr;      // the page on its way
+        PanelReply* answering_ = nullptr; // whom Settings is answering just now
+        size_t pageSize_ = kPageGuess;    // the last one built
+
+        bool roomForPage() const
+        {
+            return page_ == nullptr && ESP.getFreeHeap() >= pageSize_ + kPieceHeap + kPageReserve;
+        }
+
+        void callNext()
+        {
+            Waiting* first = waiting_;
+            if (first == nullptr) return os_timer_disarm(&callNext_);
+
+            const std::shared_ptr<AsyncWebServerRequest> r = first->request.lock();
+            const bool late = millis() - first->sinceMs > kPatienceMs;
+            if (r && !late && !roomForPage()) return;
+            waiting_ = first->next;
+            delete first;
+            if (!r) return;
+            if (late) busy(r.get());
+            else reply(r.get(), &page_);
+        }
+
+        void reply(AsyncWebServerRequest* r, PanelReply** turn)
+        {
+            auto* answer = new (std::nothrow) PanelReply(turn);
+            if (answer == nullptr) return busy(r);
+            answering_ = answer;
+            setPacketSize(kPiece);
+            parse(strtoul(given(r, F("auth")).c_str(), nullptr, 16), su::hash(given(r, F("action")).c_str()),
+                  strtoul(given(r, F("id")).c_str(), nullptr, 16), given(r, F("value")));
+            setPacketSize(1024); // as it was, for the WebSocket
+            answering_ = nullptr;
+            if (!answer->_sourceValid())
+            {
+                delete answer;
+                return busy(r);
+            }
+            if (turn != nullptr) pageSize_ = std::max(answer->size(), kPageGuess);
+            r->send(answer);
+        }
+
+        static void busy(AsyncWebServerRequest* r)
+        {
+            AsyncWebServerResponse* res = r->beginResponse(503);
+            if (res != nullptr) res->addHeader(F("Retry-After"), F("1"));
+            r->send(res);
+        }
+
+        static String given(AsyncWebServerRequest* r, const __FlashStringHelper* name)
+        {
+            const AsyncWebParameter* p = r->getParam(name);
+            return p != nullptr ? p->value() : String();
+        }
+
+        void answer(uint8_t* data, size_t len) override
+        {
+            if (answering_ != nullptr) answering_->add(data, len);
+        }
+
         // No image is larger than the megabyte it runs from; the form around it
         // adds a few hundred bytes to the request.
         static constexpr size_t kMaxUpload = 0x100000;
@@ -250,6 +366,7 @@ namespace net
         static constexpr size_t kMaxMessage = 256;
 
         AsyncWebSocket ws_{"/"};
+        Door door_{server, ws_};
         uint32_t replyTo_ = 0;
         volatile uint32_t usedMs_ = 0;
 
@@ -314,19 +431,30 @@ namespace net
             partialClient_ = 0;
         }
 
+        static constexpr size_t kSpare = 2048;
+        static constexpr size_t kUnread = 3;
+
         void sendWS(uint8_t* data, size_t len, bool broadcast) override
         {
-            if (!broadcast) ws_.binary(replyTo_, data, len);
-            else if (authenticate(0)) ws_.binaryAll(data, len); // no password: everyone, silent or not
-            else
+            // The queue's copy is made by a new that restarts the lamp when it
+            // fails. A page that misses a value shows the old one until it is
+            // changed again or the page is reloaded.
+            if (ESP.getMaxFreeBlockSize() < len + kSpare) return;
+            if (!broadcast)
             {
-                // Settings means every open socket, but what it sends are new
-                // values, a WiFi password as it is typed among them: only for
-                // those whose last message had the password (deliver()).
-                const auto shared = std::make_shared<std::vector<uint8_t>>(data, data + len);
-                for (AsyncWebSocketClient& c : ws_.getClients())
-                    if (c._tempObject != nullptr && c.status() == WS_CONNECTED) c.binary(shared);
+                ws_.binary(replyTo_, data, len);
+                return;
             }
+            // Settings means every open socket, but what it sends are new
+            // values, a WiFi password as it is typed among them: only for those
+            // whose last message had the password (deliver()), or for everyone,
+            // silent or not, when there is none. A page that has left the last
+            // ones unread is most likely gone.
+            const bool open = authenticate(0);
+            const auto shared = std::make_shared<std::vector<uint8_t>>(data, data + len);
+            for (AsyncWebSocketClient& c : ws_.getClients())
+                if ((open || c._tempObject != nullptr) && c.status() == WS_CONNECTED && c.queueLen() < kUnread)
+                    c.binary(shared);
         }
     };
 }
