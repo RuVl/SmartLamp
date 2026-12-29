@@ -45,6 +45,7 @@ AJ_POOL_PAGE = 1024      # ArduinoJson 7 on 32-bit: pools of 128 slots x 8 B, on
 AJ_POOL_SLOTS = 128
 PAGE_FIXED = 1_470       # header + WiFi/MQTT/System menus without the log (calibrated: page 4790 B
                          # with 3 x 1024 log and the Тест effect on 2026-09-19)
+PAGE_STORE = 330         # the "Эффекты" group and the developer switch (counted from their strings)
 PAGE_SELECT = 48         # one Select widget without its label and options (same as a Param widget)
 # On top of a Param widget's 48 B + label (source: sets::Builder in Settings 1.4.3):
 # Slider2 adds id2 and a two-value array; a Joystick is a Label plus the stick
@@ -282,7 +283,7 @@ def page_model(root):
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
-        per_effect[name] = (PAGE_FIXED + system + cat_options + fx_options[cat] + 120 + widgets
+        per_effect[name] = (PAGE_FIXED + PAGE_STORE + system + cat_options + fx_options[cat] + 120 + widgets
                             + log_total + log_widgets * 16)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # pushLog: journal + 2 status strings + 2 LEDs, then a copy in the WS queue

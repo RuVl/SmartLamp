@@ -48,6 +48,9 @@ namespace net
     constexpr size_t kIdWifiReconnect = "ui_wifi_reconnect"_h;
     constexpr size_t kIdMqttReconnect = "ui_mqtt_reconnect"_h;
     constexpr size_t kIdRestart = "ui_restart"_h;
+    constexpr size_t kIdStoreMem = "ui_store_mem"_h;
+    constexpr size_t kIdStoreNote = "ui_store_note"_h;
+    constexpr size_t kIdDeveloper = "ui_developer"_h;
 
     // "lamp-a4f2" from the MAC until the owner names it in the panel.
     const String& lampName();
