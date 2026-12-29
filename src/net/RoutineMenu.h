@@ -65,8 +65,8 @@ namespace net
             q.percent = quietPercent(choice);
             changed = true;
         }
-        changed |= timeWidget(b, kIdQuietFrom, F("С"), q.from);
-        changed |= timeWidget(b, kIdQuietTo, F("До"), q.to);
+        changed |= timeWidget(b, kIdQuietFrom, F("Тихо с"), q.from);
+        changed |= timeWidget(b, kIdQuietTo, F("Тихо до"), q.to);
         if (changed) lamp.setQuietHours(q);
 
         core::Alarm a = lamp.alarm();

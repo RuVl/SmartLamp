@@ -75,9 +75,7 @@ namespace net
     constexpr size_t kIdAlarmDawn = "ui_alarm_dawn"_h;
     constexpr size_t kIdAlarmLight = "ui_alarm_light"_h;
     constexpr size_t kIdAlarmStop = "ui_alarm_stop"_h;
-    constexpr size_t kIdWifiLed = "ui_wifi_led"_h;
     constexpr size_t kIdWifiState = "ui_wifi_state"_h;
-    constexpr size_t kIdMqttLed = "ui_mqtt_led"_h;
     constexpr size_t kIdMqttState = "ui_mqtt_state"_h;
     constexpr size_t kIdInfo = "ui_info"_h;
     constexpr size_t kIdMem = "ui_mem"_h;
@@ -87,6 +85,7 @@ namespace net
     constexpr size_t kIdWifiReconnect = "ui_wifi_reconnect"_h;
     constexpr size_t kIdMqttReconnect = "ui_mqtt_reconnect"_h;
     constexpr size_t kIdUpdate = "ui_update"_h;
+    constexpr size_t kIdUpdateSure = "ui_update_sure"_h;
     constexpr size_t kIdUpdateState = "ui_update_state"_h;
     constexpr size_t kIdRestart = "ui_restart"_h;
     constexpr size_t kIdErase = "ui_erase"_h;
