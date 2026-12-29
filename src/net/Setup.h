@@ -1,6 +1,6 @@
 #pragma once
-// The first start: a lamp out of the box shows its network and password on the
-// matrix, and a phone that joins gets a page to pick the home WiFi. The same
+// The first start: a lamp out of the box shows its password on the matrix, and
+// a phone that joins gets a page to pick the home WiFi. The same
 // page comes back when the owner asks for help - five taps on the pad, or five
 // quick power-ons - and that is the way out for a forgotten password: whoever
 // can touch the lamp or its plug may see it.
@@ -28,10 +28,16 @@ namespace net::setup
     // The access point stays open although the lamp is on the home network.
     bool needsAccessPoint(uint32_t nowMs);
 
+    // The page's list of the networks around is being made.
+    bool scanning();
+    // When the page last asked for its state, 0 if never. An open one asks
+    // every other second.
+    uint32_t usedMs();
+
     void begin();
     void tick(uint32_t nowMs);
 
-    // The network and the password on the matrix and the access point open, for
+    // The password on the matrix and the access point open, for
     // ten minutes.
     void help();
 
