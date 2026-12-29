@@ -41,7 +41,7 @@ namespace net::update
         // of the 3 KB that are left while a file is loading.
         constexpr size_t kTlsRecord = 4096;
         constexpr size_t kIn = kTlsRecord + 325; // BearSSL's allowance for a record's own overhead
-        constexpr size_t kOut = 400 + 85;        // the longest request is under 400
+        constexpr size_t kOut = 512 + 85;        // the least BearSSL accepts; with less the handshake hangs
         constexpr size_t kThunkStack = 6200; // _stackSize in the core's StackThunk.cpp
         constexpr size_t kHeapLeft = 3072;
 
