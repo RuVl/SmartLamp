@@ -16,7 +16,9 @@ const LONGEST_STEP_MS = 100;
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 export class Stage {
-    constructor() {
+    /** moments: effect id -> [seed, ms], where the effect begins; by chance for the rest. */
+    constructor(moments = new Map()) {
+        this.moments = moments;
         this.lib = null;
         this.lamps = new Set();
         this.paused = false;
@@ -68,8 +70,9 @@ class Lamp {
     start() {
         const {lib} = this.stage;
         if (!lib || this.show || this.effect === null) return;
+        const [seed, skip] = this.stage.moments.get(this.effect) ?? [];
         try {
-            this.show = lib.create(this.effect);
+            this.show = lib.create(this.effect, {seed});
         } catch (e) {
             console.warn('preview', this.effect, e);
             return;
@@ -78,7 +81,7 @@ class Lamp {
         this.fade = this.old && !this.stage.frozen ? FADE_MS : 0;
         this.lit = false;
         // play() sees this object as the lamp: it asks whether to draw, and draws.
-        this.player = play(this.show, this, {fps: this.close ? 60 : 24});
+        this.player = play(this.show, this, {fps: this.close ? 60 : 24, skip});
     }
 
     putOut() {
