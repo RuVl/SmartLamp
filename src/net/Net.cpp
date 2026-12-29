@@ -112,6 +112,14 @@ namespace net
         return s;
     }
 
+    void restart()
+    {
+        mqtt::leave();
+        delay(100); // the closing packet leaves the radio
+        ESP.restart();
+        for (;;) delay(100); // it takes a moment, and loop() must not dial again in it
+    }
+
     void begin()
     {
         refreshNames();
