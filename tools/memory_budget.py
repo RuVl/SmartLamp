@@ -59,15 +59,15 @@ STATUS_TEXT = 180        # wifi::status() or mqtt::status(): the state, the last
 # widget; a Text is an Input whose value is the whole text slot (added below).
 PAGE_KIND_EXTRA = {"Range": 16, "Joystick": 24, "Text": 8}
 # Heap that is not in the 2026-09-19 measurement (estimate): the text slot as a
-# GyverDB string entry (core::kTextMax + entry header), SNTP's UDP pcb, the 8 B
-# database entries of 16 favourites, the carousel and its order, and those of
-# the quiet hours and the alarm.
-IDLE_ADDED = 64 + 16 + 48 + 18 * 8 + 2 * 24
+# GyverDB string entry (core::kTextMax + entry header), SNTP's UDP pcb, the
+# database entries of the quiet hours and the alarm.
+IDLE_ADDED = 64 + 16 + 48 + 2 * 24
 # Likewise: the self-update's five numbers and the store's note about the
-# version (net::update::kNoteMax), the address the broker knows the lamp by, the
+# version (net::update::kNoteMax), the address the broker knows the lamp by and
+# what it has been told to forget (net::kMqttGone), the
 # password of the lamp's own network and the first-start mark; the web handlers
 # of our own (Gate, /ota, /module, /store, /setup) and the mDNS pcb with its group.
-IDLE_ADDED += 5 * 8 + (16 + 160) + (16 + 32) + (16 + 64) + 8 + 5 * 40 + 80
+IDLE_ADDED += 5 * 8 + (16 + 160) + (16 + 32) + 8 + (16 + 64) + 8 + 5 * 40 + 80
 # The lamp's name is the owner's; discovery is checked with the longest it can
 # be: net::kNameMax bytes shown, core::kAddressMax in topics and ids.
 LAMP_NAME_MAX = 48
@@ -245,7 +245,7 @@ def state_model(root, fx, cats):
     import json
     source = open(os.path.join(root, "src", "net", "Mqtt.cpp"), encoding="utf-8").read()
     body = function_body(re.sub(r"//[^\n]*", "", source), "publishStateNow")
-    known = {"on": True, "brightness": 100, "favourite": False, "carousel": 60, "shuffle": False, "beacon": False,
+    known = {"on": True, "brightness": 100, "beacon": False,
              "sleep": 240, "quiet": {"limit": 100, "from": "00:00", "to": "00:00"},
              "alarm": {"days": "Каждый день", "at": "00:00", "dawn": 60, "brightness": 100, "now": False},
              "fps": 60, "rssi": -100}
@@ -328,16 +328,13 @@ def page_model(root):
     service_label = re.search(r'b\.Switch\(kIdService,\s*F\("([^"]+)"', webui).group(1)
     update, update_text = update_bytes(root, webui)
     system = update + PAGE_SELECT + B(service_label) + PAGE_SELECT + B(summer_label) + PAGE_SELECT + B(zone_label) + B(zone_options) + B("Время") + B("неизвестно")
-    # "В избранном", "Менять эффекты" and, with the carousel on, "Вперемешку".
-    label, options = re.search(r'b\.Select\(kIdCarousel,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui).groups()
-    favourites = 3 * PAGE_SELECT + B(label) + B(options) + B("В избранном") + B("Вперемешку")
     # The beacon's button, in the longer of its two wordings.
-    favourites += PAGE_SELECT + B("Ответить на привет")
+    beacon = PAGE_SELECT + B("Ответить на привет")
     routine = routine_bytes(root) + B(" (сейчас тихие часы)")
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
-        per_effect[name] = (PAGE_FIXED + PAGE_OWNER + PAGE_STORE + PAGE_OFF + system + favourites + routine + cat_options + fx_options[cat]
+        per_effect[name] = (PAGE_FIXED + PAGE_OWNER + PAGE_STORE + PAGE_OFF + system + beacon + routine + cat_options + fx_options[cat]
                             + PAGE_HEAD + widgets)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # The packet buffer grows past PACKET_SIZE by up to one widget: the longest

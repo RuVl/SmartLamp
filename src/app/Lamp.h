@@ -21,7 +21,6 @@
 #include "Guide.h"
 #include "core/Beacon.h"
 #include "core/Env.h"
-#include "core/Favourites.h"
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/Registry.h"
@@ -58,9 +57,9 @@ namespace app
     {
     public:
         // `plain`: a start after repeated crashes. The lamp draws the plainest
-        // effect with its own defaults, and what was chosen stays saved. Nor do
-        // the carousel or the alarm bring another one until the next start:
-        // theirs may be the one that crashes.
+        // effect with its own defaults, and what was chosen stays saved. Nor
+        // does the alarm bring «Рассвет» until the next start: that may be the
+        // one that crashes.
         void begin(bool plain = false);
 
         // Drives everything that is not rendering: button, storage, state.
@@ -81,10 +80,8 @@ namespace app
         [[nodiscard]] uint8_t brightness() const { return brightnessPercent_; }
 
         // Persisted by the effect's id, not its catalogue position: the
-        // position moves whenever an effect is added. A choice of the lamp's
-        // own (`byOwner` false) is not persisted: the carousel would wear the
-        // flash, and a reboot should bring back what the owner picked.
-        void selectEffect(const core::EffectInfo* info, bool byOwner = true);
+        // position moves whenever an effect is added.
+        void selectEffect(const core::EffectInfo* info);
 
         // By display name, as MQTT and the simulator send it.
         bool selectEffect(const char* name);
@@ -95,24 +92,10 @@ namespace app
 
         bool selectCategory(const char* name);
 
-        // The next favourite; without any, the next effect in catalogue order
-        // (core/Registry.h). Both wrap.
+        // Neighbours in catalogue order (core/Registry.h), wrapping.
         void nextEffect();
 
         void prevEffect();
-
-        // --- favourites and the carousel (core/Favourites.h) ---
-        [[nodiscard]] core::Favourites favourites() const;
-
-        // Marks the effect chosen last. False if there is no room.
-        bool setFavourite(bool on);
-
-        // Minutes between effects, 0 is off; brought to one of Carousel::kSteps.
-        void setCarousel(int32_t minutes);
-        [[nodiscard]] uint8_t carousel() const { return carouselMinutes_; }
-
-        void setShuffle(bool on);
-        [[nodiscard]] bool shuffle() const;
 
         // --- the night and the morning (core/Routine.h) ---
         // Fades out over the last part of `minutes` and switches off, 0 calls
@@ -298,8 +281,6 @@ namespace app
 
         void handle(hal::Gesture g, uint32_t nowMs);
 
-        void turnCarousel(uint32_t nowMs);
-
         void tickBeacon(uint32_t nowMs);
 
         // How bright the beacon is on a lamp that is off or dimmer than it.
@@ -383,9 +364,6 @@ namespace app
         BeaconOut beaconOut_ = BeaconOut::None;
         bool calling_ = false; // beacon_.calling() as the panel and MQTT know it
         bool holdAnswered_ = false; // this hold was the answer, not a dimmer
-        core::Carousel carousel_; // tick() only
-        uint8_t carouselMinutes_ = 0;
-        std::atomic<bool> ownerBusy_{false}; // picked or tuned an effect: count anew
 
         // --- owned by render() ---
         // The active effect and its Param list live in the arena and are rebuilt
@@ -402,7 +380,6 @@ namespace app
         // The last frame was black and nobody waits for the next: the moment
         // for a flash write, which stops the picture (hal::Storage::tick).
         bool dark_ = false;
-        bool plain_ = false; // see begin()
         std::atomic<bool> activated_{false};
         bool help_ = false; // written by tick()
         std::atomic<uint16_t> fps_{0};

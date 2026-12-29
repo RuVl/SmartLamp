@@ -156,13 +156,17 @@ def check_frames(module, seconds):
 
 
 def check_model():
-    """lamp3d.js and the simulator's page carry a copy each of the measured lamp."""
+    """lamp3d.js and the simulator's page carry a copy each of the measured lamp
+    and of the numbers its lid is estimated with."""
     def block(path):
         with open(os.path.join(ROOT, path)) as f:
-            return re.search(r"/\*camcal:model\*/(.*?)/\*camcal:end\*/", f.read(), re.S).group(1)
-    same = json.loads(block("src/sim/index.html")) == json.loads(block("store/site/lamp3d.js"))
+            text = f.read()
+        lid = dict(re.findall(r"const (LID_(?:LEVEL|REACH|SPREAD|RIM)) = ([\d.]+);", text))
+        return json.loads(re.search(r"/\*camcal:model\*/(.*?)/\*camcal:end\*/", text, re.S).group(1)), lid
+    ours = block("store/site/lamp3d.js")
+    same = ours == block("src/sim/index.html") and len(ours[1]) == 4
     print("the lamp's model: " + ("same as in the simulator" if same else
-                                  "store/site/lamp3d.js and src/sim/index.html DIFFER; copy the camcal:model block"))
+                                  "store/site/lamp3d.js and src/sim/index.html DIFFER; copy the camcal:model block and the LID_ numbers"))
     return same
 
 

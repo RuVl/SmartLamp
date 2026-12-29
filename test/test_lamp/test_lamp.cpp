@@ -348,59 +348,33 @@ namespace {
 
     // --- features that meet ---
 
-    // Two favourites and a change every five minutes.
-    void turnCarousel(Rig& rig) {
-        rig.lamp->selectEffect("Рассвет");
-        rig.lamp->setFavourite(true);
-        rig.lamp->selectEffect("Белый свет");
-        rig.lamp->setFavourite(true);
-        rig.lamp->setCarousel(5);
-        rig.run(1000);
-    }
-
-    void noFavourites(Rig& rig) {
-        rig.lamp->setCarousel(0);
-        for (const char* name : {"Рассвет", "Белый свет"}) {
-            rig.lamp->selectEffect(name);
-            rig.lamp->setFavourite(false);
-        }
-    }
-
     bool shows(const Rig& rig, const char* name) { return rig.lamp->selectedEffect() == core::Registry::find(name); }
 
-    void test_carousel_saves_nothing_and_a_cut_brings_the_owners_effect_back() {
+    // The database of a lamp that had favourites and the carousel: three marks
+    // and a change every five minutes, shuffled. Nothing reads it any more.
+    void test_settings_of_the_shelved_carousel_change_nothing() {
         Rig rig(12, 0);
-        turnCarousel(rig);
-        rig.run(5 * kMinute);
-        TEST_ASSERT_TRUE(shows(rig, "Рассвет"));
-        assertOwnersChoiceKept(true);
+        const uint32_t left[] = {0x66617630, 0x66617631, 0x66617632, 0x6361726d, 0x73686666};
+        const int32_t value[] = {int32_t(core::fnv1a("Рассвет")), int32_t(core::fnv1a("Огонь")),
+                                 int32_t(core::fnv1a("Эффект из магазина")), 5, 1};
+        for (int i = 0; i < 5; ++i) hal::storage().setInt(left[i], value[i]);
         rig.boot();
-        rig.run(1000);
+        rig.run(12 * kMinute);
         TEST_ASSERT_TRUE(shows(rig, "Белый свет"));
-        noFavourites(rig);
-    }
+        assertOwnersChoiceKept(true);
+        for (int i = 0; i < 5; ++i) TEST_ASSERT_EQUAL_INT32(value[i], saved(left[i]));
 
-    void test_carousel_stands_still_while_the_lamp_falls_asleep_and_wakes() {
-        Rig rig(23, 0);
-        turnCarousel(rig);
-        rig.lamp->sleep(30);
-        rig.run(21 * kMinute); // the fade is the last ten minutes
-        const core::EffectInfo* const before = rig.lamp->selectedEffect();
-        rig.run(9 * kMinute - 5000);
-        TEST_ASSERT_TRUE(rig.lamp->selectedEffect() == before);
-        rig.run(10000);
-        TEST_ASSERT_FALSE(rig.lamp->isOn());
-        noFavourites(rig);
-
-        Rig morning(6, 39);
-        turnCarousel(morning);
-        morning.lamp->setAlarm(wake(7, 0));
-        morning.run(2 * kMinute);
-        TEST_ASSERT_TRUE(morning.lamp->dawn());
-        morning.run(40 * kMinute);
-        TEST_ASSERT_TRUE(morning.lamp->dawn());
-        TEST_ASSERT_TRUE(shows(morning, "Белый свет"));
-        noFavourites(morning);
+        // Two taps walk the whole catalogue in its order, and back to the start.
+        const core::EffectInfo* const start = rig.lamp->selectedEffect();
+        const core::EffectInfo* expected = start;
+        do {
+            expected = core::Registry::next(expected);
+            hal::simTouch(hal::Gesture::DoubleClick);
+            rig.run(50);
+            TEST_ASSERT_TRUE(rig.lamp->selectedEffect() == expected);
+            TEST_ASSERT_EQUAL_INT32(int32_t(expected->id()), saved(app::keys::kEffect));
+        } while (expected != start);
+        for (const uint32_t key : left) hal::storage().remove(key);
     }
 
     void test_call_in_quiet_hours_is_seen_and_does_not_dazzle() {
@@ -467,7 +441,6 @@ namespace {
 
     void test_after_repeated_crashes_nothing_brings_another_effect() {
         Rig rig(6, 39);
-        turnCarousel(rig);
         rig.lamp->selectEffect("Рассвет"); // the owner's, and say it crashes
         rig.lamp->setAlarm(wake(7, 0));
         rig.boot(true, true);
@@ -486,7 +459,6 @@ namespace {
         rig.boot(); // the next start is an ordinary one
         rig.run(1000);
         TEST_ASSERT_TRUE(shows(rig, "Рассвет"));
-        noFavourites(rig);
     }
 
     void test_a_missing_effect_stays_the_owners_choice() {
@@ -542,8 +514,7 @@ int main() {
     RUN_TEST(test_power_cut_during_the_dawn);
     RUN_TEST(test_own_sunrise_keeps_its_settings);
     RUN_TEST(test_switching_on_with_an_effect_does_not_flash_the_old_one);
-    RUN_TEST(test_carousel_saves_nothing_and_a_cut_brings_the_owners_effect_back);
-    RUN_TEST(test_carousel_stands_still_while_the_lamp_falls_asleep_and_wakes);
+    RUN_TEST(test_settings_of_the_shelved_carousel_change_nothing);
     RUN_TEST(test_call_in_quiet_hours_is_seen_and_does_not_dazzle);
     RUN_TEST(test_one_touch_answers_and_stops_the_dawn);
     RUN_TEST(test_matrix_check_gives_the_lamp_back);

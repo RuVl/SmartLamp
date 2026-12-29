@@ -12,7 +12,7 @@
 // fork of the server read the header past the segment and corrupted the heap;
 // platformio.ini pins the fork that parses it byte by byte.)
 //
-// It also takes the panel's page (see addPanel()) and the firmware upload (see
+// It also takes the panel's page (see panelPage(), addPanel()) and the firmware upload (see
 // addOta()) over from Settings, turns away requests other sites make through
 // the owner's browser (see Gate) and lets in as many visitors as there is
 // memory for (see Door.h).
@@ -38,6 +38,7 @@
 
 #include "Door.h"
 #include "Net.h"
+#include "PanelPageData.h"
 #include "PanelReply.h"
 #include "Setup.h"
 #include "UpdateGuard.h"
@@ -61,6 +62,7 @@ namespace net
             addPanel(); // before Settings' own routes: the first handler wins
             addOta();
             SettingsAsync::begin();
+            server.onNotFound([](AsyncWebServerRequest* r) { panelPage(r); }); // in place of Settings' own
             ws_.onEvent([this](AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void* arg,
                                uint8_t* data, size_t len)
             {
@@ -194,6 +196,16 @@ namespace net
         {
             return action == su::SH("load") || action == su::SH("discover") || action == su::SH("ping") ||
                    action == su::SH("fs");
+        }
+
+        // Settings' first page, which any address without a handler gets, with
+        // our guard in it (PanelGuard.js).
+        static void panelPage(AsyncWebServerRequest* r)
+        {
+            AsyncWebServerResponse* res = r->beginResponse(200, F("text/html"), kPanelPage, sizeof(kPanelPage));
+            res->addHeader(F("Content-Encoding"), F("gzip"));
+            res->addHeader(F("Cache-Control"), F("no-cache, no-store, must-revalidate"));
+            r->send(res);
         }
 
         // The panel's questions over HTTP: the page itself, and everything else
