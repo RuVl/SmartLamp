@@ -392,6 +392,8 @@ def router(args):
     lamp.until(CONNECTED, seconds=9000, after=at)
     time.sleep(5)
     expect(lamp.uart().count("reset:") == 1, "it was gone for more than a minute: connected again, no restart")
+    # Once it may, if used.flash was kept from a build that calls WiFi.begin()
+    # every time: that leaves a lamp without its key. Then remove the file.
     expect(STALL not in lamp.uart(), "the picture never stopped")
     flash = lamp.off()
     expect(HOME[1].encode() in flash[FS:FS_END], "the network is still saved")
