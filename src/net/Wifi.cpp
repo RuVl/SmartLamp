@@ -47,7 +47,7 @@ namespace net::wifi
         // however it does: by our attempt or by the SDK repairing a lost
         // connection on its own. Whatever needs the station goes there.
         bool g_stationWasUp = false;
-        // WiFi.begin() was called since the last time it came up: MQTT is to
+        // join() was called since the last time it came up: MQTT is to
         // connect at once. After a repair by the SDK it recovers by itself.
         bool g_began = false;
 
@@ -131,6 +131,22 @@ namespace net::wifi
             if (trial) setup::onFailed(why);
         }
 
+        // Joins the network the SDK has on record without writing it there again.
+        // WiFi.begin() means to do that and does not: two of the fields it
+        // compares the SDK never gives back, so it compares them with whatever
+        // the stack held, and mostly writes. To the SDK a written password is a
+        // new one, and a new one means a new WPA2 key: 0.9 s in the sys context
+        // with no frame on the matrix, and a flash sector.
+        void join(const String& ssid, const String& pass)
+        {
+            station_config known{};
+            const bool same = wifi_station_get_config_default(&known) && !ssid.isEmpty() && !known.bssid_set &&
+                              strncmp(reinterpret_cast<const char*>(known.ssid), ssid.c_str(), sizeof(known.ssid)) == 0 &&
+                              strncmp(reinterpret_cast<const char*>(known.password), pass.c_str(), sizeof(known.password)) == 0;
+            if (same && WiFi.enableSTA(true) && wifi_station_connect()) wifi_station_dhcpc_start();
+            else WiFi.begin(ssid, pass);
+        }
+
         // The access point stays as it is: open if somebody may be on it,
         // closed on a lamp that has just been switched on.
         void attempt(const String& ssid, const String& pass, bool watched)
@@ -145,7 +161,7 @@ namespace net::wifi
             }
             g_lastError = "";
             logInfo(String(F("WiFi: подключаюсь к ")) + ssid);
-            WiFi.begin(ssid, pass);
+            join(ssid, pass);
             g_began = true;
             g_station.started(millis(), watched, wasUp);
         }
@@ -209,7 +225,7 @@ namespace net::wifi
         // it derives from the passphrase - in its own flash sector. Deriving
         // that key is 4096 rounds of HMAC-SHA1 in the sys context, close to a
         // second with no frame on the matrix; with the config stored it is
-        // paid once, when the credentials change, not on every boot.
+        // paid once, when the credentials change, not on every boot - see join().
         WiFi.persistent(true);
         // AP+STA although a lamp with a saved network starts without its access
         // point: tick() closes it at once. This is the mode the core has on
@@ -293,10 +309,9 @@ namespace net::wifi
             break;
         case Station::Act::Connect:
             {
-                // The same call as at the start: with the config unchanged it
-                // only starts the search - no flash write, no mode switch.
+                // As at the start: no flash write, no mode switch.
                 GyverDBFile& db = hal::database();
-                WiFi.begin(db.get(kWifiSsid).toString(), db.get(kWifiPass).toString());
+                join(db.get(kWifiSsid).toString(), db.get(kWifiPass).toString());
                 g_began = true;
                 break;
             }
