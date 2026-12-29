@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Builds the storefront's live previews: src/core, src/effects and src/wasm as
-one WebAssembly module, `preview.wasm`, for store/site/preview.js.
+"""Builds the storefront's live previews: src/core, src/effects, store/community
+and src/wasm as one WebAssembly module, `preview.wasm`, for store/site/preview.js.
 
   python3 tools/wasm.py build [--out out/store/preview.wasm]
   python3 tools/wasm.py fetch          # only the toolchain, for a CI cache step
@@ -19,6 +19,7 @@ Checks against the host renderer and the browser: tools/wasm_check.py.
 
 import argparse
 import fcntl
+import glob
 import gzip
 import hashlib
 import os
@@ -146,6 +147,7 @@ def build(out=OUT):
     cxx = os.path.join(sdk, "bin", "clang++")
     ours = [os.path.join(ROOT, "src", d, f) for d in ("core", "effects", "wasm")
             for f in sorted(os.listdir(os.path.join(ROOT, "src", d))) if f.endswith(".cpp")]
+    ours += sorted(glob.glob(os.path.join(ROOT, "store", "community", "*.cpp")))
     sources = [(s, WARN) for s in ours] + [(os.path.join(lib, f), ["-w"]) for f in FASTLED]
     # Paths end up in nothing that is shipped, but assert() texts would carry
     # them; keep the build independent of the checkout anyway.
