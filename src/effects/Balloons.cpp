@@ -71,8 +71,9 @@ namespace
                 b.y = i < 2 ? core::q8(3) * 256 : core::q8(8) * 256;
                 b.wait = uint16_t(1500 + i * 2700);
             }
-            breeze_.from = 60000;
-            breeze_.to = 50000;
+            // A breeze from the start, or the balloons hang still for the first minute.
+            breeze_.from = 60000 - 32768;
+            breeze_.to = 50000 - 32768;
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
