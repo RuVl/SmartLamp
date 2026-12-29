@@ -1,14 +1,21 @@
 #pragma once
-// When to try the home network, when to leave the radio alone, and what to
+// When to try the home network, when to open the lamp's own one, and what to
 // tell the owner. Decisions only, no radio: Wifi.cpp carries them out, and
 // test/test_station plays the router.
 //
-// The lamp never gives up on a saved network: after a power cut the router
-// comes up minutes later than the lamp. But the ESP8266 has one radio, and
-// while the station searches it hops over the channels and a phone cannot hold
-// on to the lamp's own access point. So the attempts take turns with rests,
-// and wait while somebody is on the access point - for a while: a tablet that
-// joined by itself must not keep the lamp off the network for good.
+// A lamp that is switched on, or loses its network, first looks for the saved
+// one alone: the SDK searches without a pause. After kAloneMs it opens its own
+// access point, so that somebody can reach it, and from then on it looks and
+// does not try: the ESP8266 has one radio, and a station that keeps trying
+// hops over the channels all the time, where no phone can hold on to the
+// access point. A look is one channel at a time, a tenth of a second away from
+// the access point. When the saved network is there, the lamp joins it. That
+// moves the access point to the router's channel and throws phones off it, so
+// it waits while somebody has the panel or the setup page open - for a while:
+// a tablet left on the panel must not keep the lamp off the network for good.
+//
+// It never gives up: after a power cut the router comes up minutes later than
+// the lamp.
 
 #include <stdint.h>
 
@@ -19,15 +26,36 @@ namespace net
     class Station
     {
     public:
-        enum class Act : uint8_t { None, Connect, Stop };
+        enum class Act : uint8_t
+        {
+            None,
+            Connect,
+            Stop,
+            Look, // for the saved network on channel(); scanned() ends it
+        };
 
+        // What the lamp is like at this moment.
+        struct Around
+        {
+            bool up = false; // the SDK says it is connected
+            bool ap = false; // the access point is wanted open whatever the station does
+            bool inUse = false; // somebody has a page of the lamp's open
+            bool radioTaken = false; // the setup page's own scan is running
+        };
+
+        static constexpr uint32_t kAloneMs = 50000;
         static constexpr uint32_t kTryMs = 20000;
-        // A lost connection the SDK repairs on its own, without our help.
-        static constexpr uint32_t kLostMs = 60000;
+        // Thirteen channels, so a router that came up is seen within 13 s.
+        static constexpr uint32_t kLookEveryMs = 1000;
+        static constexpr uint8_t kChannels = 13;
+        static constexpr uint32_t kLookLostMs = 5000; // the SDK never answered
+        // After it was there and did not let the lamp in.
         static constexpr uint32_t kRestMs = 30000;
         static constexpr uint32_t kLongRestMs = 120000;
         static constexpr uint8_t kShortRests = 12; // ten minutes of them
-        static constexpr uint32_t kGuestMs = 10 * 60 * 1000;
+        // A hidden network may not show itself however long one looks.
+        static constexpr uint32_t kBlindMs = 5 * 60 * 1000;
+        static constexpr uint32_t kInUseMs = 10 * 60 * 1000;
         // Dropping a live connection takes the SDK a moment, in which it still
         // reports the old one.
         static constexpr uint32_t kSettleMs = 1000;
@@ -35,12 +63,11 @@ namespace net
         // No network to connect to.
         void forget() { state_ = State::Off; }
 
-        // An attempt has just been started. `watched`: the owner asked for it
-        // and waits for the verdict, so it comes as soon as it is certain, and
-        // the phone on the access point is no reason to stop.
+        // The search has just been started. `watched`: the owner asked for it
+        // and waits for the verdict, so it comes as soon as it is certain.
         void started(uint32_t now, bool watched, bool wasUp)
         {
-            begin(now, kTryMs);
+            begin(now, watched ? State::Joining : State::Alone);
             watched_ = watched;
             stale_ = wasUp;
             rests_ = 0;
@@ -63,52 +90,64 @@ namespace net
             }
         }
 
-        Act tick(uint32_t now, bool up, bool guests)
+        // What came of Act::Look.
+        void scanned(bool found)
+        {
+            if (state_ != State::Searching || !looking_) return;
+            looking_ = false;
+            found_ = found;
+        }
+
+        Act tick(uint32_t now, const Around& a)
         {
             const uint32_t spent = now - since_;
+            bool up = a.up;
             if (stale_ && (!up || spent >= kSettleMs)) stale_ = false;
             if (stale_) up = false;
 
             if (up)
             {
                 if (state_ != State::Off) state_ = State::Up;
-                rests_ = 0;
                 return Act::None;
             }
             switch (state_)
             {
             case State::Off: return Act::None;
             case State::Up:
-                begin(now, kLostMs);
+                // The SDK repairs a lost connection on its own.
+                begin(now, State::Alone);
                 watched_ = false;
+                rests_ = 0;
                 return Act::None;
-            case State::Trying:
+            case State::Alone:
+                if (spent >= kAloneMs) return fail(now);
+                if (a.ap) return search(now);
+                return Act::None;
+            case State::Joining:
                 {
                     // One refusal happens with the right password too, on a
                     // weak signal; the second in a row does not.
-                    const bool certain = watched_ && (refused_ >= 2 || missing_ >= 3);
-                    if (certain || spent >= window_)
-                    {
-                        failure_ = refused_ != 0 ? JoinFailure::Password
-                                 : missing_ != 0 ? JoinFailure::NotFound
-                                 : JoinFailure::NoAnswer;
-                        return rest(now);
-                    }
-                    if (guests && !watched_ && !insist_) return rest(now);
-                    return Act::None;
+                    const bool certain = blind_ ? missing_ != 0 : watched_ && (refused_ >= 2 || missing_ >= 3);
+                    if (!certain && spent < kTryMs) return Act::None;
+                    if (!blind_) bump(rests_);
+                    return fail(now);
                 }
-            case State::Resting:
-                if (spent < (rests_ <= kShortRests ? kRestMs : kLongRestMs)) return Act::None;
-                if (guests && spent < kGuestMs) return Act::None;
-                begin(now, kTryMs);
-                watched_ = false;
-                insist_ = guests; // waited long enough for them to leave
-                return Act::Connect;
+            case State::Searching: return look(now, spent, a);
             }
             return Act::None;
         }
 
-        [[nodiscard]] bool trying() const { return state_ == State::Trying; }
+        // An attempt is under way.
+        [[nodiscard]] bool trying() const { return alone() || state_ == State::Joining; }
+
+        // Without the access point: nobody needs it yet.
+        [[nodiscard]] bool alone() const { return state_ == State::Alone; }
+
+        // The access point has to be open.
+        [[nodiscard]] bool searching() const { return state_ == State::Searching; }
+
+        [[nodiscard]] bool looking() const { return searching() && looking_; }
+        [[nodiscard]] uint8_t channel() const { return channel_; }
 
         // Once for every attempt that ran out.
         JoinFailure takeFailure()
@@ -119,40 +158,84 @@ namespace net
         }
 
     private:
-        enum class State : uint8_t { Off, Trying, Resting, Up };
+        enum class State : uint8_t { Off, Alone, Searching, Joining, Up };
 
         static void bump(uint8_t& n)
         {
             if (n < 255) ++n;
         }
 
-        void begin(uint32_t now, uint32_t window)
+        void begin(uint32_t now, State state)
         {
-            state_ = State::Trying;
+            state_ = state;
             since_ = now;
-            window_ = window;
             refused_ = missing_ = 0;
-            stale_ = insist_ = false;
+            stale_ = blind_ = false;
             failure_ = JoinFailure::None;
         }
 
-        Act rest(uint32_t now)
+        Act fail(uint32_t now)
         {
-            state_ = State::Resting;
-            since_ = now;
-            bump(rests_);
+            failure_ = refused_ != 0 ? JoinFailure::Password
+                     : missing_ != 0 ? JoinFailure::NotFound
+                     : JoinFailure::NoAnswer;
+            return search(now);
+        }
+
+        Act search(uint32_t now)
+        {
+            state_ = State::Searching;
+            since_ = lookedAt_ = now;
+            channel_ = 0;
+            looking_ = found_ = false;
             return Act::Stop;
+        }
+
+        Act join(uint32_t now, bool blind)
+        {
+            begin(now, State::Joining);
+            watched_ = false;
+            blind_ = blind;
+            return Act::Connect;
+        }
+
+        Act look(uint32_t now, uint32_t spent, const Around& a)
+        {
+            uint32_t wait = rests_ == 0 ? 0 : rests_ <= kShortRests ? kRestMs : kLongRestMs;
+            if (a.inUse) wait = kInUseMs;
+            if (spent < wait)
+            {
+                found_ = false; // it may be gone by then
+                return Act::None;
+            }
+            if (looking_ && now - lookedAt_ < kLookLostMs) return Act::None;
+            looking_ = false;
+            if (a.radioTaken || now - lookedAt_ < kLookEveryMs) return Act::None;
+            if (found_) return join(now, false);
+            if (channel_ == kChannels)
+            {
+                channel_ = 0;
+                rests_ = 0; // it is off: no reason to wait once it is back
+                if (spent >= kBlindMs) return join(now, true);
+            }
+            ++channel_;
+            lookedAt_ = now;
+            looking_ = true;
+            return Act::Look;
         }
 
         State state_ = State::Off;
         bool watched_ = false;
         bool stale_ = false;
-        bool insist_ = false;
+        bool blind_ = false;
+        bool looking_ = false;
+        bool found_ = false;
+        uint8_t channel_ = 0;
         uint8_t refused_ = 0;
         uint8_t missing_ = 0;
         uint8_t rests_ = 0;
         JoinFailure failure_ = JoinFailure::None;
         uint32_t since_ = 0;
-        uint32_t window_ = kTryMs;
+        uint32_t lookedAt_ = 0;
     };
 }

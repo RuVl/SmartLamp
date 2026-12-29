@@ -113,6 +113,18 @@ namespace net
         return s;
     }
 
+    void restart()
+    {
+        mqtt::leave();
+        delay(100); // the closing packet leaves the radio
+        // With an uploaded image staged this takes seconds, and the effect goes
+        // on. Without a copy the upload still counts: whoever sends a file by
+        // hand has it to send again.
+        rollback::beforeRestart([] { app::lamp().render(millis()); });
+        ESP.restart();
+        for (;;) delay(100); // it takes a moment, and loop() must not dial again in it
+    }
+
     void begin()
     {
         refreshNames();

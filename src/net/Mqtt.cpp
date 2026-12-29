@@ -43,6 +43,24 @@ namespace net::mqtt
         // soon as the TCP side reports the close - not after the retry period.
         bool g_reconnectRequested = false;
 
+        // An attempt is under way. AsyncClient learns of its socket only when
+        // the broker has answered, so connect() during an attempt opens a second
+        // one with the same client id. The broker drops one of them, and what is
+        // left calls itself connected with no socket: nothing goes out, and
+        // nothing ever ends it. Every attempt ends in onConnect or onDisconnect,
+        // after some twenty seconds at the latest; kConnectLostMs is for the one
+        // that never started.
+        bool g_connecting = false;
+        constexpr uint32_t kConnectLostMs = 60000;
+
+        // The attempt may be a little younger than the time tick() was given;
+        // the plain difference would call it seven weeks old.
+        bool attemptOlderThan(uint32_t ms, uint32_t nowMs)
+        {
+            return g_lastAttempt - nowMs >= 1000 && nowMs - g_lastAttempt >= ms;
+        }
+        bool attemptRunning(uint32_t nowMs) { return g_connecting && !attemptOlderThan(kConnectLostMs, nowMs); }
+
         // AsyncMqttClient fires its callbacks from the TCP stack. They only post
         // what happened here; tick() does the logging, the subscribe and the
         // publishes from loop(), where a String and a full stack are safe.
@@ -110,6 +128,12 @@ namespace net::mqtt
         std::atomic<bool> g_pingTaken{false};
         uint8_t g_extra = 0; // the next of extraConfig()'s entities to publish
         uint8_t g_forget = 0; // the next message to erase
+        // A renamed lamp whose plug was pulled has not left the broker: it
+        // publishes the last will of the old address when that connection times
+        // out, by when the new one may have erased everything. So once more.
+        constexpr uint32_t kWillMs = 2 * kKeepAliveS * 1000; // the broker waits one and a half
+        String g_oldAvail;
+        uint32_t g_oldAvailMs = 0;
 
         bool publish(const String& topic, const String& payload, bool retain)
         {
@@ -441,6 +465,8 @@ namespace net::mqtt
                     if (!extraConfig(uint8_t(g_forget - kGone - 4), e))
                     {
                         hal::database().set(kMqttAddress, lampAddress());
+                        g_oldAvail = topicOf(old, "avail");
+                        g_oldAvailMs = millis();
                         return true;
                     }
                     t = extraTopic(e, old);
@@ -448,6 +474,12 @@ namespace net::mqtt
                 if (!publish(t, String(), true)) return false;
                 g_dueTries = 0;
             }
+        }
+
+        void forgetLateWill(uint32_t nowMs)
+        {
+            if (g_oldAvail.isEmpty() || int32_t(nowMs - g_oldAvailMs) < int32_t(kWillMs)) return;
+            if (publish(g_oldAvail, String(), true)) g_oldAvail = String();
         }
 
         void checkAddress()
@@ -760,9 +792,12 @@ namespace net::mqtt
     // without a button. length() on the entry is a view, no allocation.
     bool configured() { return hal::database().get(kMqttHost).length() != 0; }
 
-    void suspend()
+    // Without MQTT's goodbye: then the broker publishes the last will at once,
+    // "offline", and has nothing left to publish half a minute later under an
+    // address the lamp may no longer have.
+    void leave()
     {
-        if (client.connected()) client.disconnect();
+        if (client.connected()) client.disconnect(true);
     }
 
     void reconnect()
@@ -780,6 +815,14 @@ namespace net::mqtt
         {
             g_lastError = F("нет WiFi");
             logWarn(F("MQTT: нет WiFi, подключусь после сети"));
+            return;
+        }
+
+        if (attemptRunning(millis()))
+        {
+            // Finished from tick(). Not a word changed in g_user and g_pass
+            // before that: the client reads them when the broker answers.
+            g_reconnectRequested = true;
             return;
         }
 
@@ -810,26 +853,34 @@ namespace net::mqtt
         logInfo(String(F("MQTT: подключаюсь к ")) + g_host + ':' + g_port);
         g_lastError = "";
         g_lastAttempt = millis();
+        g_connecting = true;
         client.connect();
     }
 
     void tick(uint32_t nowMs)
     {
         AsyncMqttClientDisconnectReason reason{};
+        bool again = false;
         if (g_reason.take(reason))
         {
+            g_connecting = false;
             g_lastError = String(reasonText(reason)) + F(" [") + int(reason) + ']';
             logWarn(String(F("MQTT: отключено: ")) + g_lastError);
             if ((g_due & kDuePing) != 0 || g_pingId.load(std::memory_order_relaxed) != 0) pingFailed(F("связь оборвалась"));
             if (g_reconnectRequested)
             {
                 g_reconnectRequested = false;
-                g_lastAttempt = 0; // reconnect on this very tick
+                again = true; // on this very tick
             }
         }
 
         bool connectedNow = false;
-        if (g_connected.take(connectedNow) && client.connected())
+        if (g_connected.take(connectedNow)) g_connecting = false;
+        if (connectedNow && client.connected() && (g_reconnectRequested || g_host.isEmpty()))
+        {
+            client.disconnect(); // the settings changed during the attempt
+        }
+        else if (connectedNow && client.connected())
         {
             logInfo(F("MQTT: подключено"));
             client.subscribe((g_prefix + F("cmd/#")).c_str(), 1);
@@ -846,8 +897,9 @@ namespace net::mqtt
         drainCommands();
         tickBeacon();
         sendDue(nowMs);
+        forgetLateWill(nowMs);
         if (!client.connected() && configured() && WiFi.status() == WL_CONNECTED &&
-            nowMs - g_lastAttempt >= kRetryMs)
+            (again || (!attemptRunning(nowMs) && attemptOlderThan(kRetryMs, nowMs))))
         {
             reconnect();
         }

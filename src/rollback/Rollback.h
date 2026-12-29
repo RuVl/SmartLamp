@@ -4,7 +4,8 @@
 // no #ifdef.
 //
 // Rules for whoever restarts the lamp:
-//  - every intended ESP.restart() comes right after beforeRestart();
+//  - every intended ESP.restart() comes right after beforeRestart(), as in
+//    net::restart(), which is what to call;
 //  - after Update.end(), that call is what saves the running firmware. If it
 //    returns false the lamp would take the new one with no way back:
 //    dropStaged() cancels the update, restarting anyway accepts the risk.

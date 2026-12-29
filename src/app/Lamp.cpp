@@ -151,7 +151,10 @@ namespace app
     void Lamp::render(uint32_t nowMs)
     {
         const uint32_t elapsed = nowMs - lastRenderMs_;
-        if (elapsed < kFrameIntervalMs) return;
+        // Signed: a self-update draws while it holds loop(), and the frame that
+        // loop() draws after it comes with an older time. As a step that would be
+        // the longest one, and the effect would run too fast all the while.
+        if (int32_t(elapsed) < int32_t(kFrameIntervalMs)) return;
         lastRenderMs_ = nowMs;
 
         if (overriding_ && nowMs - overrideAtMs_ < kOverrideHoldMs)

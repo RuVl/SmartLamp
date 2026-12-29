@@ -273,7 +273,7 @@ int main(int argc, char** argv)
     {
         char shown[64 + net::firstrun::kPasswordLength / net::firstrun::kGroup];
         net::firstrun::grouped(shown, panel.c_str());
-        app::lamp().guide(app::Scene::Setup, "lamp-a4f2", shown);
+        app::lamp().guide(app::Scene::Setup, shown);
     }
 
     int result = 0;

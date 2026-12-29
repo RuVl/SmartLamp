@@ -335,7 +335,7 @@ namespace net::update
                 if (on)
                 {
                     web::suspend();
-                    mqtt::suspend();
+                    mqtt::leave();
                 }
                 else web::resume(); // MQTT dials again by itself, net::tick()
             }

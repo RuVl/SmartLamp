@@ -495,6 +495,26 @@ namespace {
         rig.run(5 * kMinute);
         TEST_ASSERT_TRUE(rig.lamp->engaged());
     }
+
+    // loop() takes its time before the network's turn, in which a self-update
+    // draws frames of its own: loop()'s frame then comes with a time gone by.
+    void test_a_frame_from_the_past_moves_nothing() {
+        const auto halfFaded = [](bool late) {
+            Rig rig(12, 0);
+            rig.run(2000);
+            const uint32_t full = rig.light();
+            rig.lamp->setPower(false);
+            for (int i = 0; i < 6; ++i) {
+                rig.run(20, 20);
+                if (late) rig.lamp->render(rig.now - 15);
+            }
+            const uint32_t left = rig.light();
+            TEST_ASSERT_GREATER_THAN_UINT32(0, left);
+            TEST_ASSERT_LESS_THAN_UINT32(full, left);
+            return left;
+        };
+        TEST_ASSERT_EQUAL_UINT32(halfFaded(false), halfFaded(true));
+    }
 }
 
 int main() {
@@ -521,5 +541,6 @@ int main() {
     RUN_TEST(test_after_repeated_crashes_nothing_brings_another_effect);
     RUN_TEST(test_a_missing_effect_stays_the_owners_choice);
     RUN_TEST(test_a_restart_waits_for_what_it_would_spoil);
+    RUN_TEST(test_a_frame_from_the_past_moves_nothing);
     return UNITY_END();
 }

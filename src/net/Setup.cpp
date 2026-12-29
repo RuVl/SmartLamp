@@ -44,6 +44,7 @@ namespace net::setup
         Outcome g_outcome = Outcome::None;
         JoinFailure g_why = JoinFailure::None;
         firstrun::Until g_help, g_farewell;
+        volatile uint32_t g_usedMs = 0;
 
         // On the heap only while the access point is up.
         std::unique_ptr<NetList> g_nets;
@@ -74,7 +75,7 @@ namespace net::setup
         {
             char pass[64 + firstrun::kPasswordLength / firstrun::kGroup];
             firstrun::grouped(pass, accessPointPassword().c_str());
-            app::lamp().guide(app::Scene::Setup, wifi::networkName().c_str(), pass);
+            app::lamp().guide(app::Scene::Setup, pass);
         }
 
         void onScan(void* result, STATUS status)
@@ -91,7 +92,7 @@ namespace net::setup
         void scan()
         {
             // The station is busy with a network of its own; tick() asks again.
-            if (g_scanning || wifi::connecting()) return;
+            if (g_scanning || wifi::connecting() || wifi::looking()) return;
             g_scanWanted = false;
             if (ESP.getFreeHeap() < kScanHeap) return;
             if (g_nets == nullptr) g_nets.reset(new (std::nothrow) NetList());
@@ -161,6 +162,10 @@ namespace net::setup
 
     bool needsAccessPoint(uint32_t nowMs) { return g_help.active(nowMs) || g_farewell.active(nowMs); }
 
+    bool scanning() { return g_scanning; }
+
+    uint32_t usedMs() { return g_usedMs; }
+
     void begin()
     {
         if (hal::countPowerOns() >= kHelpPowerOns)
@@ -177,7 +182,7 @@ namespace net::setup
 
     void help()
     {
-        logInfo(F("WiFi: показываю сеть и пароль лампы"));
+        logInfo(F("WiFi: показываю пароль лампы"));
         g_help.set(millis(), kHelpMs);
         g_outcome = Outcome::None;
         if (!wifi::accessPointUp()) wifi::openAccessPoint();
@@ -262,6 +267,7 @@ namespace net::setup
 
     String stateJson()
     {
+        g_usedMs = millis() | 1;
         String s;
         s.reserve(256);
         const auto put = [&s](char c) { s += c; };

@@ -10,8 +10,9 @@ namespace net::mqtt
 
     void reconnect();
 
-    // Hangs up; the next tick() dials again.
-    void suspend();
+    // Hangs up, and everybody sees the lamp offline. The next tick() dials
+    // again. Before a restart use net::restart().
+    void leave();
 
     // Replaces a port that cannot be dialled (an emptied field is saved as 0)
     // with the default, so the panel shows the one in use. RAM only: safe from

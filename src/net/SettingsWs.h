@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "Door.h"
+#include "Net.h"
 #include "PanelPageData.h"
 #include "PanelReply.h"
 #include "Setup.h"
@@ -45,7 +46,6 @@
 #include "WebGuard.h"
 
 #include "app/Lamp.h"
-#include "rollback/Rollback.h"
 
 namespace net
 {
@@ -88,14 +88,10 @@ namespace net
 
         void tick()
         {
-            // The restart below installs the uploaded image: the moment to set
-            // the running firmware aside. It takes seconds, so not in the
-            // upload's own callback. Without a copy the upload still counts:
-            // whoever sends a file by hand has it to send again.
-            if (otaRestart_)
+            if (otaAccepted_)
             {
-                otaRestart_ = false;
-                rollback::beforeRestart([] { app::lamp().render(millis()); }); // the effect goes on
+                delay(2000); // the answer reaches the browser
+                net::restart(); // sets the running firmware aside first, for seconds
             }
             SettingsAsync::tick();
             ws_.cleanupClients();
@@ -291,7 +287,9 @@ namespace net
             if (answer == nullptr) return busy(r);
             answering_ = answer;
             setPacketSize(kPiece);
-            parse(strtoul(given(r, F("auth")).c_str(), nullptr, 16), su::hash(given(r, F("action")).c_str()),
+            const size_t auth = strtoul(given(r, F("auth")).c_str(), nullptr, 16);
+            if (authenticate(auth)) usedMs_ = millis() | 1; // until the WebSocket is up
+            parse(auth, su::hash(given(r, F("action")).c_str()),
                   strtoul(given(r, F("id")).c_str(), nullptr, 16), given(r, F("value")));
             setPacketSize(1024); // as it was, for the WebSocket
             answering_ = nullptr;
@@ -330,7 +328,6 @@ namespace net
         bool otaDone_ = false;
         bool otaAccepted_ = false; // the answer is out and the restart is due
         const __FlashStringHelper* refused_ = nullptr;
-        std::atomic<bool> otaRestart_{false}; // set in the sys context, taken in tick()
 
         // Settings' own handler has two faults:
         //  - it asks Update for all the free flash instead of the image's size,
@@ -351,9 +348,7 @@ namespace net
                     if (ota_ == r && otaDone_)
                     {
                         r->send(200);
-                        otaAccepted_ = true;
-                        otaRestart_ = true; // before restart(), which tick() acts on too
-                        restart();
+                        otaAccepted_ = true; // tick() restarts
                         return;
                     }
                     const __FlashStringHelper* why = ota_ == r ? update_guard::refused() : nullptr;
