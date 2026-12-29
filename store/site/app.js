@@ -6,8 +6,16 @@ import {connect} from './bridge.js';
 import {controls} from './controls.js';
 import {Stage} from './stage.js';
 
-const SHOW_FIRST = ['Угли', 'Северное сияние', 'Дождь на стекле', 'Лавовая лампа', 'Кот на окне', 'Летняя ночь',
-    'Ночной поезд', 'Свеча'];
+const SHOW_FIRST = ['Костёр', 'Кот на окне', 'Северное сияние', 'Лотос', 'Дождь на стекле', 'Парусник', 'Лавовая лампа',
+    'Чашка чая', 'Ночной поезд', 'Угли'];
+// What a lamp shows the moment it lights up: [seed, ms already played]. By chance
+// some effects would open on their dullest second - an autumn with no leaf in the
+// air, a sky before the aurora. The rest are good from the start.
+const MOMENTS = {
+    'Дождь на стекле': [2, 9000], 'Костёр': [3, 9000], 'Лавовая лампа': [2, 9000], 'Летняя ночь': [1, 10000],
+    'Листопад': [1, 18000], 'Лотос': [1, 20000], 'Мельница': [1, 10000], 'Ночной поезд': [7, 12000],
+    'Плющ': [2, 18000], 'Северное сияние': [8, 9000], 'Угли': [7, 12000],
+};
 const CATEGORIES = ['Свет', 'Пламя', 'Вода', 'Небо', 'Сцены', 'Переливы', 'Симуляции', 'Текст и время'];
 const HERO_MS = 45000;      // the big lamp changes its effect by itself
 const LOST_MS = 120000;     // nothing from the lamp for so long means it is gone
@@ -15,7 +23,7 @@ const ASK_MS = 300000;      // a question in the lamp's window nobody answers
 const DONE_MS = 7000;
 const LIST_SHORT = 6;
 
-const stage = new Stage();
+const stage = new Stage(new Map(Object.entries(MOMENTS).map(([name, moment]) => [fnv1a(name), moment])));
 const cards = new Map();    // effect id -> {effect, el, lamp, ...}
 let effects = [];
 let lamp = null;            // the lamp's state, null while there is none
@@ -45,8 +53,10 @@ function heroShow(effect) {
     hero.effect = effect;
     hero.lamp.play(effect.id);
     $('#hero-canvas').setAttribute('aria-label', `Лампа с эффектом ${quoted(effect)}`);
-    $('#hero-now').replaceChildren('Сейчас горит ', h('strong', {}, effect.name),
-        effect.description ? `. ${effect.description}` : '.');
+    // The answer to the headline. Not «сейчас горит»: a cat does not burn, and the
+    // person's own lamp may be showing something else.
+    $('#hero-now').replaceChildren(h('strong', {}, `${effect.name}.`),
+        h('span', {class: 'about'}, effect.description && ` ${effect.description}`));
     clearTimeout(hero.timer);
     hero.timer = setTimeout(() => {
         if (document.hidden || sheet || stage.frozen) heroShow(effect); // nobody looks: stay and ask again later
@@ -243,13 +253,8 @@ function memory() {
         bar.append(el);
     };
     part('m-sys', lamp.firmware, `Система: ${kb(lamp.firmware)}`);
-    // One notch per effect, so that the bar and the list below tell one story.
-    const own = [...lamp.list].filter((m) => m.state !== 'builtin').sort((a, b) => b.flash - a.flash);
-    const sum = own.reduce((n, m) => n + m.flash, 0);
-    if (sum && sum <= lamp.modules) {
-        for (const m of own) part('m-fx', m.flash, `${m.name}: ${kb(m.flash)}`);
-        part('m-fx', lamp.modules - sum, 'Другие эффекты');
-    } else part('m-fx', lamp.modules, `Эффекты: ${kb(lamp.modules)}`);
+    // Not one notch per effect: an effect is a hundredth of the bar.
+    part('m-fx', lamp.modules, `Эффекты: ${kb(lamp.modules)}`);
     part(`m-want${want.short ? ' over' : ''}`, Math.min(want.flash, lamp.free), `Выбрано: ${kb(want.flash)}`);
     const key = (cls, label, bytes) => h('div', {class: cls}, h('dt', {}, label), h('dd', {}, kb(bytes)));
     return [bar, h('dl', {class: 'mem-key'}, key('k-sys', 'Система', lamp.firmware), key('k-fx', 'Эффекты', lamp.modules),
@@ -279,7 +284,7 @@ function renderMine() {
     const title = (...extra) => h('div', {class: 'mine-head'}, h('h2', {id: 'mine-title'}, 'На вашей лампе'), extra);
     if (!lamp) {
         box.replaceChildren(title(), silent
-            ? note('bad', 'Лампа не отвечает', 'Проверьте, что она включена и телефон в той же сети WiFi. Эффекты пока можно просто посмотреть.',
+            ? note('bad', 'Лампа не отвечает', 'Проверьте, что она включена, а вы подключены к той же сети WiFi. Эффекты пока можно просто посмотреть.',
                 act('Проверить снова', reconnect))
             : h('p', {class: 'wait'}, 'Спрашиваю лампу, что на ней стоит…'));
         return;
@@ -305,10 +310,14 @@ function renderMine() {
     ].filter(Boolean);
     // Somebody who had the lamp before the store looks for these; somebody who
     // deleted them on purpose should not be asked at the top of the page.
-    const back = former.length ? note('', 'Эффекты, которые раньше были в прошивке',
-        `${former.length === FORMER.length ? 'Теперь они живут в магазине' : `Не стоят на лампе: ${former.slice(0, 3).map((e) => e.name).join(', ')}${former.length > 3 ? ` и ещё ${former.length - 3}` : ''}`}. Вернуть можно все сразу, они займут ${kb(formerSize)}.`,
-        act('Вернуть прежние эффекты', () => command('restore', former.map((e) => e.id), () => bridge.restore()), 'btn small soft')) : null;
+    // «Прошивка» would tell a new owner nothing, so both read of a ready set.
+    const some = former.slice(0, 3).map((e) => e.name).join(', ') + (former.length > 3 ? ` и ещё ${former.length - 3}` : '');
+    const back = former.length ? note('', former.length === FORMER.length ? 'Начните с готового набора' : 'Из готового набора не хватает',
+        former.length === FORMER.length ? `${some}. Займут ${kb(formerSize)}. Если эти эффекты у вас уже были, они вернутся.` : `${some}. Займут ${kb(formerSize)}.`,
+        act(former.length === FORMER.length ? 'Поставить набор' : 'Поставить остальные', () => command('restore', former.map((e) => e.id), () => bridge.restore()), 'btn small soft')) : null;
     if (back && !own.length) notes.push(back);
+    // As many as the shelves show: the lamp also counts its test pattern.
+    const builtin = effects.filter((e) => lamp.builtin.has(e.id)).length;
     const visible = listOpen ? own : own.slice(0, LIST_SHORT);
     box.replaceChildren(title(h('p', {class: 'mine-free'}, 'свободно ', h('strong', {}, kb(lamp.free)))),
         ...memory(), h('div', {class: 'mine-body'}, notes.length ? h('div', {class: 'notes'}, notes) : null,
@@ -322,7 +331,7 @@ function renderMine() {
                     renderMine();
                     $('#mine .more')?.focus();
                 }}, listOpen ? 'Свернуть список' : `Показать все: ${own.length}`) : null)
-            : h('p', {class: 'hint'}, `Здесь появятся эффекты, которые вы поставите. Встроенные (их ${lamp.builtin.size || 'несколько десятков'}) уже есть и места не отнимают.`),
+            : h('p', {class: 'hint'}, `Здесь появятся эффекты, которые вы поставите. Встроенные${builtin ? ` (их ${builtin})` : ''} уже есть и места не отнимают.`),
         own.length ? back : null));
 }
 
@@ -331,7 +340,7 @@ function renderMine() {
 function command(what, ids, send) {
     if (busy || !lamp) return;
     dismiss();
-    busy = {what, ids, stage: 'ask', id: ids[0], share: 0, written: new Set()};
+    busy = {what, ids, had: new Set(lamp.list.map((m) => m.id)), stage: 'ask', id: ids[0], share: 0, written: new Set()};
     send();
     heard();
     renderLamp();
@@ -364,14 +373,14 @@ const ADVICE = [
 function finish({ok, error = '', cancelled = false, lost = false}) {
     clearTimeout(lostTimer);
     if (!busy && ok) return;
-    const {what, ids} = busy ?? {what: 'install', ids: []};
+    const {what, ids, had} = busy ?? {what: 'install', ids: [], had: new Set()};
     busy = null;
     const one = ids.length === 1 ? `«${nameOf(ids[0])}»` : null;
     if (ok) {
         if (what !== 'remove') picked.clear();
         const done = {
             install: one ? `${one} на лампе` : `Готово: ${plural(ids.length, 'эффект', 'эффекта', 'эффектов')} на лампе`,
-            restore: 'Прежние эффекты снова на лампе',
+            restore: 'Набор на лампе',
             update: 'Эффекты обновлены',
             enable: `${one} снова включён`,
             remove: `${one ?? 'Эффект'} удалён`,
@@ -385,13 +394,26 @@ function finish({ok, error = '', cancelled = false, lost = false}) {
         notice = {good: true, title: 'Ничего не изменилось', text: ''};
         noticeTimer = setTimeout(dismiss, DONE_MS / 2);
     } else {
-        const advice = ADVICE.find(([re]) => re.test(error))?.[1] ?? 'Прежние эффекты целы. Попробуйте ещё раз.';
+        const [safe, again] = ['Прежние эффекты целы.', 'Попробуйте ещё раз.'];
+        const advice = ADVICE.find(([re]) => re.test(error))?.[1] ?? (error.includes(safe) ? again : `${safe} ${again}`);
         // An error that already explains itself is not explained twice.
         notice = {title: {remove: 'Удалить не получилось', enable: 'Включить не получилось', update: 'Обновить не получилось'}[what]
-            ?? 'Установить не получилось', text: error.length > 70 ? sentence(error) : `${sentence(error)} ${advice}`};
+            ?? 'Установить не получилось', text: error.length > 70 ? sentence(error) : `${sentence(error)} ${advice}`,
+        tried: ['install', 'restore'].includes(what) ? ids.filter((id) => !had.has(id)) : []};
     }
     renderLamp();
     say(`${notice.title}. ${notice.text}`);
+    // The lamp's window took the keyboard with it; without this Esc and Tab go nowhere.
+    if (document.hasFocus()) return;
+    window.focus();
+    sheet?.title.focus({preventScroll: true});
+}
+
+// One effect of several refused does not undo the rest: the lamp's list, which
+// comes after the result, says how many are there.
+function countTried() {
+    const {tried} = notice ?? {}, there = tried?.filter((id) => lamp.list.some((m) => m.id === id && m.state === 'ok')).length;
+    if (there && there < tried.length) notice.title = `Установлено ${there} из ${tried.length}`;
 }
 
 function dismiss() {
@@ -476,7 +498,7 @@ function sheetAction(e) {
     const line = (t) => h('p', {}, t);
     if (!bridge) {
         return s.code === 'builtin' ? [line('Этот эффект есть в каждой лампе, ставить его не нужно.')]
-            : [line(`Займёт на лампе ${kb(s.flash)}. Чтобы поставить, откройте панель своей лампы и нажмите «Магазин».`)];
+            : [line(`Займёт на лампе ${kb(s.flash)}. Чтобы поставить, откройте панель своей лампы и нажмите «Магазин эффектов».`)];
     }
     if (!lamp) return [line(silent ? 'Лампа не отвечает, поэтому поставить эффект сейчас нельзя.' : 'Спрашиваю лампу…')];
     switch (s.code) {
@@ -629,7 +651,9 @@ async function loadCatalog() {
             : 'Магазин сейчас не отвечает. С лампой и её эффектами всё в порядке, попробуйте через минуту.');
     }
     try {
-        effects = readCatalog(await answer.json()).effects;
+        const catalog = readCatalog(await answer.json());
+        effects = catalog.effects;
+        $('#howto-room').hidden = !catalog.roomForAll;
     } catch (e) {
         console.warn('catalog', e);
         return e.code === 'newer' ? trouble('Магазин обновился', 'Эта страница осталась от прежней версии. Обновите её.')
@@ -671,12 +695,13 @@ if (new URLSearchParams(location.search).get('lamp') === '1') {
             silent = false;
             if (busy?.stage === 'restart') heard();
             if (notice?.retry) dismiss();
+            countTried();
             if (effects.length) renderChips();
             if (['mine', 'updates'].includes(filter)) renderShelves();
             renderLamp();
         },
         onProgress({id, done, total}) {
-            busy ??= {what: 'install', ids: [id], written: new Set()};
+            busy ??= {what: 'install', ids: [id], had: new Set(lamp?.list.map((m) => m.id)), written: new Set()};
             busy.id = id;
             // The lamp's page counts every effect from zero; the bar shows the whole
             // batch. After the last one the lamp restarts.

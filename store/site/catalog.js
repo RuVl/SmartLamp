@@ -4,9 +4,10 @@
 
 export const SCHEMA = 1;
 export const SECTOR = 4096;
+const SHARED = 0xff000; // flash that the firmware and the effects share, up to kTableAddress in src/modules/Store.cpp
 
 // The store's first twelve: they lived in the firmware before the store did, and
-// «Вернуть прежние эффекты» brings them back (the lamp's page holds the same list).
+// a lamp's owner puts them back, or a new one starts with them, by one button (the lamp's page holds the same list).
 export const FORMER = ['Лавовая лампа', 'Костёр', 'Свеча', 'Угли', 'Дождь на стекле', 'Небо за окном',
     'Северное сияние', 'Кот на окне', 'Летняя ночь', 'Листопад', 'Ночной поезд', 'Плющ'];
 
@@ -82,7 +83,14 @@ export function readCatalog(json) {
         if (slugs.has(e.slug) || !e.slug) e.slug = String(e.id);
         slugs.set(e.slug, e);
     }
-    return {effects, skipped: json.effects.length - effects.length};
+    return {effects, skipped: json.effects.length - effects.length, roomForAll: roomForAll(effects, json.firmware)};
+}
+
+// Kilobytes mean little before one has seen the lamp's bar; that everything fits
+// at once means a lot. Only said when the catalogue itself proves it.
+function roomForAll(effects, firmware) {
+    const size = count(firmware?.size), sum = effects.reduce((n, e) => n + (e.builds[0]?.flash ?? 0), 0);
+    return size > 0 && Math.ceil(size / SECTOR) * SECTOR + sum <= SHARED;
 }
 
 // The lamp's answer to GET /module, as its page passes it on. null when it is
