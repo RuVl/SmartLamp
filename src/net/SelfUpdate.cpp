@@ -719,6 +719,8 @@ namespace net::update
         const bool asked = g_askedMs != 0;
         if (asked && nowMs - g_askedMs < kNoticeMs) return;
         if (!asked && (kOwnBuild || int32_t(nowMs - g_nextMs) < 0)) return;
+        // Closing the server would cut an upload short: it goes first.
+        if (Update.isRunning() || modules::nextOffset() != 0 || modules::done()) return;
         g_askedMs = 0;
 
         if (!wifi::connected() || wifi::accessPointUp())
