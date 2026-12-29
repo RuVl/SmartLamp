@@ -308,7 +308,10 @@ namespace {
         TEST_ASSERT_FALSE(dawnAt(rig, at(7, 30)));
         TEST_ASSERT_FALSE(dawnAt(rig, at(6, 50))); // set back
         TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50, 0, 1)));
-        TEST_ASSERT_FALSE(dawnAt(rig, at(5, 50, 0, 1))); // set back in the middle
+        TEST_ASSERT_FALSE(dawnAt(rig, at(5, 50, 0, 1))); // set back before anybody woke
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50, 0, 1)));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(7, 0, 0, 1)));
+        TEST_ASSERT_FALSE(dawnAt(rig, at(6, 0, 0, 1))); // and after
         TEST_ASSERT_FALSE(dawnAt(rig, at(6, 50, 0, 1)));
         TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50, 0, 2)));
     }
@@ -344,6 +347,95 @@ namespace {
         // Switched off in the middle.
         rig.r.setAlarm(wake(8, 5, Alarm::Off));
         TEST_ASSERT_FALSE(dawnAt(rig, at(7, 50, 0, 1)));
+    }
+
+    void test_alarm_moved_later_during_the_dawn() {
+        // 6:45 is before the new dawn, 7:05 just in it, 7:15 in the light after.
+        for (const int now : {6 * 60 + 45, 7 * 60 + 5, 7 * 60 + 15}) {
+            Rig rig;
+            rig.r.begin(QuietHours{}, wake(7, 0));
+            TEST_ASSERT_TRUE(dawnAt(rig, at(0, now)));
+            rig.r.setAlarm(wake(7, 40));
+            TEST_ASSERT_FALSE(dawnAt(rig, at(0, now, 30)));
+            TEST_ASSERT_FALSE(dawnAt(rig, at(7, 19)));
+            TEST_ASSERT_TRUE(dawnAt(rig, at(7, 21))); // the same day
+            TEST_ASSERT_TRUE(dawnAt(rig, at(8, 9)));
+            TEST_ASSERT_FALSE(dawnAt(rig, at(8, 10)));
+            TEST_ASSERT_FALSE(dawnAt(rig, at(7, 30))); // once
+            TEST_ASSERT_TRUE(dawnAt(rig, at(7, 30, 0, 1)));
+        }
+        // By so little that the new dawn has begun as well: it starts over.
+        Rig rig;
+        rig.r.begin(QuietHours{}, wake(7, 0));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50)));
+        rig.r.setAlarm(wake(7, 5));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50)));
+        TEST_ASSERT_EQUAL_UINT8(45, rig.r.dawnClock().minute);
+    }
+
+    void test_alarm_moved_earlier_during_the_dawn() {
+        // To 6:30, whose light would still be on at 6:50, and to 6:00, long over.
+        for (const int to : {30, 0}) {
+            Rig rig;
+            rig.r.begin(QuietHours{}, wake(7, 0));
+            TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50)));
+            rig.r.setAlarm(wake(6, to));
+            for (int m = 50; m < 180; m += 5) TEST_ASSERT_FALSE(dawnAt(rig, at(6, m)));
+            TEST_ASSERT_TRUE(dawnAt(rig, at(6, 15, 0, 1)));
+        }
+    }
+
+    void test_alarm_days_changed_during_the_dawn() {
+        Rig rig; // a Monday
+        rig.r.begin(QuietHours{}, wake(7, 0));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50)));
+        rig.r.setAlarm(wake(7, 0, Alarm::Weekdays)); // Monday still counts
+        TEST_ASSERT_TRUE(dawnAt(rig, at(7, 10)));
+        rig.r.setAlarm(wake(7, 0, Alarm::Daily));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(7, 15)));
+        rig.r.setAlarm(wake(7, 0, Alarm::Weekend)); // and now it does not
+        TEST_ASSERT_FALSE(dawnAt(rig, at(7, 16)));
+        TEST_ASSERT_FALSE(dawnAt(rig, at(6, 50, 0, 1)));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50, 0, 5)));
+    }
+
+    void test_alarm_off_and_on_during_the_dawn() {
+        Rig rig;
+        rig.r.begin(QuietHours{}, wake(7, 0));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 45)));
+        rig.r.setAlarm(wake(7, 0, Alarm::Off));
+        TEST_ASSERT_FALSE(dawnAt(rig, at(6, 46)));
+        rig.r.setAlarm(wake(7, 0)); // changed their mind: 7:00 is still ahead
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 47)));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(7, 5)));
+        rig.r.setAlarm(wake(7, 0, Alarm::Off));
+        TEST_ASSERT_FALSE(dawnAt(rig, at(7, 6)));
+        rig.r.setAlarm(wake(7, 0)); // over: tomorrow
+        TEST_ASSERT_FALSE(dawnAt(rig, at(7, 7)));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 45, 0, 1)));
+    }
+
+    void test_other_settings_do_not_bring_a_dawn_back() {
+        Rig rig;
+        rig.r.begin(QuietHours{}, wake(7, 0));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 50)));
+        Alarm a = wake(7, 0);
+        a.percent = 40; // on the fly
+        rig.r.setAlarm(a);
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 51)));
+        a.dawn = 30; // the sun stays where it was: nine minutes to go
+        rig.r.setAlarm(a);
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 51)));
+        TEST_ASSERT_EQUAL_UINT8(51, rig.r.dawnClock().minute);
+        rig.r.touch();
+        TEST_ASSERT_FALSE(dawnAt(rig, at(6, 52)));
+        a.percent = 60;
+        rig.r.setAlarm(a);
+        TEST_ASSERT_FALSE(dawnAt(rig, at(6, 53)));
+        a.dawn = 10;
+        rig.r.setAlarm(a);
+        TEST_ASSERT_FALSE(dawnAt(rig, at(6, 54)));
+        TEST_ASSERT_TRUE(dawnAt(rig, at(6, 51, 0, 1)));
     }
 
     void test_reboot_in_the_middle_goes_on() {
@@ -448,6 +540,11 @@ int main() {
     RUN_TEST(test_once_a_day_whatever_the_clock_does);
     RUN_TEST(test_touch_ends_the_dawn_until_the_next_day);
     RUN_TEST(test_editing_the_alarm);
+    RUN_TEST(test_alarm_moved_later_during_the_dawn);
+    RUN_TEST(test_alarm_moved_earlier_during_the_dawn);
+    RUN_TEST(test_alarm_days_changed_during_the_dawn);
+    RUN_TEST(test_alarm_off_and_on_during_the_dawn);
+    RUN_TEST(test_other_settings_do_not_bring_a_dawn_back);
     RUN_TEST(test_reboot_in_the_middle_goes_on);
     RUN_TEST(test_dawn_is_not_dimmed_by_night_settings);
     RUN_TEST(test_the_sunrise_effect_follows);

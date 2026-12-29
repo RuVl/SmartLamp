@@ -244,7 +244,13 @@ namespace {
         TEST_ASSERT_FALSE(rig.lamp->hasParams());
         TEST_ASSERT_TRUE(rig.lamp->effect() == core::Registry::find("Белый свет"));
         assertNothingSaved(false);
-        rig.run(31 * kMinute);
+        rig.run(28 * kMinute);
+        // Out in one go: no flash in the dark room when the dawn hands over.
+        for (uint32_t least = last, t = 0; t < 3 * kMinute; t += 50) {
+            rig.run(50);
+            TEST_ASSERT_LESS_OR_EQUAL_UINT32(least + least / 10 + 300, rig.light());
+            if (rig.light() < least) least = rig.light();
+        }
         TEST_ASSERT_EQUAL_UINT32(0, rig.light());
         for (int i = 0; i < 200; ++i) {
             rig.run(50);

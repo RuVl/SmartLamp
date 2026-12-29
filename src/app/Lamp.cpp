@@ -161,7 +161,8 @@ namespace app
             if (guest_) clock = routine_.dawnClock();
             const uint32_t startUs = hal::micros();
             effect_->render(frame, dtMs);
-            noteRenderCost(hal::micros() - startUs);
+            // The dawn's cost would be put down to the owner's effect.
+            if (!guest_) noteRenderCost(hal::micros() - startUs);
             clock = real;
         }
         else
@@ -369,8 +370,15 @@ namespace app
 
     void Lamp::saveNight()
     {
-        const auto word = int32_t(routine_.quietHours().pack());
-        hal::storage().setInt(app::keys::kNight, routine_.sleepLeft() != 0 ? word | app::keys::kNightAsleep : word);
+        // Again if they were changed meanwhile: render() writes them too, and
+        // an older word must not be the last one in the database.
+        int32_t word;
+        do
+        {
+            word = int32_t(routine_.quietHours().pack());
+            hal::storage().setInt(app::keys::kNight, routine_.sleepLeft() != 0 ? word | app::keys::kNightAsleep : word);
+        }
+        while (word != int32_t(routine_.quietHours().pack()));
     }
 
     void Lamp::setQuietHours(const core::QuietHours& q)
