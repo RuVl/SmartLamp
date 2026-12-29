@@ -57,6 +57,11 @@ namespace net::update
 
     // --- the update file -----------------------------------------------------
 
+    // Hashed before the text, not sent with it. The same key signs the modules:
+    // this way no signature made for one can pass for the other, whatever a
+    // module carries inside.
+    inline core::Flash signedAs() { return FSTR("SmartLamp update file\n"); }
+
     constexpr size_t kPathMax = 95;
     constexpr size_t kNoteMax = 160;
     constexpr size_t kLineMax = 255;
@@ -126,11 +131,12 @@ namespace net::update
                 if (*data == '\n')
                 {
                     line_[at_] = 0;
-                    if (!long_) line();
-                    else bad_ = true;
+                    if (long_) bad_ = true;
+                    else line();
                     at_ = 0;
                     long_ = false;
                 }
+                else if (*data < ' ') bad_ = true; // a zero would hide the rest of the line
                 else if (at_ < kLineMax) line_[at_++] = char(*data);
                 else long_ = true;
             }
@@ -150,15 +156,21 @@ namespace net::update
 
         void line()
         {
+            // Whatever does not begin with this is not an update file at all; a
+            // later format may mean something else by the same words.
+            if (seen_ == 0)
+            {
+                if (FSTR("smartlamp-update 1").equals(line_)) seen_ = kKind;
+                else bad_ = true;
+                return;
+            }
             char* value = strchr(line_, ' ');
             if (value == nullptr) return; // unknown
             *value++ = 0;
             const char* v = value;
             const auto key = [this](core::Flash k) { return k.equals(line_); };
 
-            if (key(FSTR("smartlamp-update"))) take(kKind, strcmp(v, "1") == 0);
-            // A later format may mean something else by the same words.
-            else if ((seen_ & kKind) == 0) bad_ = true;
+            if (key(FSTR("smartlamp-update"))) bad_ = true; // once
             else if (key(FSTR("target"))) takeOwn(kTarget, self_.target.equals(v));
             else if (key(FSTR("matrix"))) takeOwn(kMatrix, self_.matrix.equals(v));
             else if (key(FSTR("issued"))) take(kIssued, readNumber(v, UINT32_MAX, r_.issued) && *v == 0);
@@ -257,12 +269,54 @@ namespace net::update
         return h % kSpreadS;
     }
 
+    // Then the first night hour, by the lamp's own clock: the picture stands
+    // still for nine seconds, and whoever takes that for a fault pulls the plug,
+    // which is the one thing the lamp would not survive.
+    constexpr uint32_t kDayS = 24 * 3600;
+    constexpr uint32_t kNightFrom = 3 * 3600, kNightTo = 5 * 3600;
+
+    // The moment, `from` or later, when it is night. `ofDay` is the local second
+    // of the day at `now`, and from >= now.
+    inline uint32_t atNight(uint32_t from, uint32_t now, uint32_t ofDay, uint32_t lampId)
+    {
+        const uint32_t then = (ofDay + (from - now)) % kDayS;
+        if (then >= kNightFrom && then < kNightTo) return from;
+        // Lamps of one house, and of one time zone, not all in the same minute.
+        return from + (kNightFrom + kDayS - then) % kDayS + lampId % 5400;
+    }
+
+    // The owner's presence puts things off, but not for ever: a tablet on the
+    // wall with the panel open is no reason to stay on a faulty version.
+    class Patience
+    {
+    public:
+        static constexpr uint32_t kLimitMs = 24 * 3600 * 1000;
+
+        // To be called all the time; true while things should wait.
+        bool wait(uint32_t nowMs, bool inUse)
+        {
+            if (!inUse) waiting_ = over_ = false;
+            else if (!waiting_)
+            {
+                waiting_ = true;
+                sinceMs_ = nowMs;
+            }
+            else if (nowMs - sinceMs_ >= kLimitMs) over_ = true; // stays, when millis() wraps
+            return waiting_ && !over_;
+        }
+
+    private:
+        uint32_t sinceMs_ = 0;
+        bool waiting_ = false, over_ = false;
+    };
+
     enum class Decision : uint8_t
     {
         UpToDate, // nothing newer, or the offered version is itself withdrawn
         Stale,    // older than a file already seen: replayed, or a cache's
         Failed,   // tried before and the lamp still runs another version
-        Later,    // its day has not come; `at` says when
+        Offered,  // it is there, and installing is up to the owner
+        Later,    // its night has not come; `at` says when
         Now,
     };
 
@@ -271,9 +325,11 @@ namespace net::update
         Version running;
         uint32_t lampId;
         uint32_t now;          // Unix time, 0 while the clock is not set
+        uint32_t ofDay;        // local second of the day at `now`
         uint32_t newestIssued; // of the update files seen so far
         Version failed;        // the version an update did not get to run, 0 if none
         bool asked;            // the owner pressed the button
+        bool automatic;        // the owner lets the lamp install by itself
     };
 
     inline Decision decide(const Release& r, const Situation& s, uint32_t& at)
@@ -286,10 +342,12 @@ namespace net::update
         if (r.version < s.running && !r.ownWithdrawn) return Decision::UpToDate;
         if (s.asked) return Decision::Now;
         if (r.version == s.failed) return Decision::Failed;
-        if (r.ownWithdrawn) return Decision::Now; // whatever is wrong with it, a week is long
-        at = r.released + updateDelay(s.lampId, r.version);
-        if (s.now == 0 || s.now < at) return Decision::Later;
-        return Decision::Now;
+        if (!s.automatic) return Decision::Offered;
+        // A week is long for a version taken back, whatever is wrong with it.
+        if (s.now == 0) return r.ownWithdrawn ? Decision::Now : Decision::Later;
+        at = r.ownWithdrawn ? 0 : r.released + updateDelay(s.lampId, r.version);
+        at = atNight(at < s.now ? s.now : at, s.now, s.ofDay, s.lampId);
+        return at <= s.now ? Decision::Now : Decision::Later;
     }
 
     // After failures in a row the next try comes later and later: a download

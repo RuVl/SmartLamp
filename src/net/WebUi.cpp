@@ -373,7 +373,7 @@ namespace net::web
 
 #ifdef LAMP_MODULES
             b.Paragraph(kIdUpdateState, "Прошивка", update::status());
-            if (!update::ownBuild()) b.Switch(kUpdateAuto, "Обновляться самой");
+            if (!update::ownBuild()) b.Switch(kUpdateAuto, "Обновляться самой, ночью");
             if (b.Button(kIdUpdate, "Обновить сейчас")) update::request();
 #endif
 
@@ -474,6 +474,8 @@ namespace net::web
     }
 
     bool focused() { return settings.focused(); }
+
+    uint32_t usedMs() { return settings.usedMs(); }
 
     void refresh() { g_reloadPending = true; }
 

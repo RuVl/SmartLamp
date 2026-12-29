@@ -67,6 +67,10 @@ TARGET = module.TARGET_ESP8266
 SECTOR = 4096
 FIRMWARE_ENV = "d1_mini"
 UPDATE = f"update-{TARGET}.slu"  # docs/self-update.md
+# Hashed before the text and not written to the file: the same key signs the
+# modules, and no signature of one may pass for the other. signedAs() in
+# src/net/SelfUpdatePlan.h.
+UPDATE_SIGNED_AS = b"SmartLamp update file\n"
 OWN_AUTHOR = "SmartLamp"
 
 
@@ -562,7 +566,7 @@ def cmd_assemble(args):
         (out / record_name(release["version"])).write_text(json.dumps(record), encoding="utf-8")
         issued = max(now, previous.field("issued") + 1 if previous else 0)
         text = update_text(firmware, release["withdrawn"], entries, released, issued)
-        (out / UPDATE).write_bytes(text + module.sign(text, args.sign))
+        (out / UPDATE).write_bytes(text + module.sign(UPDATE_SIGNED_AS + text, args.sign))
 
     catalog = {"schema": SCHEMA, "firmware": firmware, "withdrawn": release["withdrawn"], "effects": entries}
     (out / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -688,7 +692,7 @@ def check(out, previous=None, *, unsigned=False, preview=True):
             p.append(f"нет файла {UPDATE}")
         else:
             text, signature = body_and_signature((out / UPDATE).read_bytes())
-            if not (unsigned and not any(signature)) and not signed(text, signature, keys):
+            if not (unsigned and not any(signature)) and not signed(UPDATE_SIGNED_AS + text, signature, keys):
                 p.append(f"{UPDATE}: подпись не от ключей из src/modules/Keys.h")
             stamps = [int(m) for m in re.findall(rb"^(?:issued|released) (\d+)$", text, re.M)]
             if len(stamps) != 2 or text != update_text(fw, catalog["withdrawn"], entries, stamps[1], stamps[0]):

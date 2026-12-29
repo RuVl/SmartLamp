@@ -72,7 +72,7 @@ namespace net::update
         // The panel and MQTT make room, only the effect goes on.
         virtual void light(bool on) = 0;
         virtual void situation(Situation& s) = 0;
-        virtual bool inUse() = 0; // by its owner, right now
+        virtual bool inUse() = 0; // by its owner, and not for a day on end
     };
 
     // One file, in ranges, over as many connections as it takes.
@@ -305,6 +305,12 @@ namespace net::update
             b_.drop();
             if (b_.tight()) lighten();
             b_.hashStart();
+            const core::Flash what = signedAs();
+            for (size_t i = 0; what.at(i) != 0; ++i)
+            {
+                const uint8_t c = what.at(i);
+                b_.hashAdd(&c, 1);
+            }
             get_.start(planPath_, 0);
         }
 
