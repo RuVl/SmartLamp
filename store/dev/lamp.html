@@ -48,6 +48,7 @@
         dev: ['режим разработчика, свой эффект', () => [...named('Угли'), {id: 42, size: 5000, flash: 8 * K, version: 1, name: 'Мой волшебный шар', state: 'ok'}]],
         old: ['старая прошивка', () => []],
         other: ['лампа другого вида', () => []],
+        skipped: ['эффекты отложены до следующего запуска', () => named('Угли')],
         error: ['прошлая установка не удалась', () => named('Угли')],
         silent: ['не отвечает', () => []],
     };
@@ -69,6 +70,7 @@
     const TOTAL = 1020 * K, FIRMWARE = 604 * K;
     const lamp = {target: 1, format: 2, abi: 1, exports: 77, arena: 1536, matrix: [16, 16, 1], fw: '2.1.0', dev: scene === 'dev',
         firmware: FIRMWARE, modules: 0, free: 0, next: 0, done: false, error: scene === 'error' ? 'загрузка прервалась' : '',
+        note: scene === 'skipped' ? 'Лампа дважды перезапустилась из-за сбоя. Эффекты из магазина не загружены до следующего запуска.' : '',
         builtin: catalog.effects.filter((e) => e.builtin).map((e) => e.id), list: SCENES[scene][1]()};
     if (scene === 'old') Object.assign(lamp, {abi: 0, fw: '1.9.0'});
     if (scene === 'other') lamp.target = 2;

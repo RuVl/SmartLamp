@@ -98,7 +98,7 @@ export function readLamp(s) {
     return {
         target: s.target, format: s.format, abi: s.abi, exports: s.exports, arena: s.arena,
         matrix: Array.isArray(s.matrix) ? s.matrix.map(Number) : null,
-        fw: text(s.fw, 20), dev: s.dev === true, error: text(s.error, 200),
+        fw: text(s.fw, 20), dev: s.dev === true, error: text(s.error, 200), note: text(s.note, 300),
         firmware: count(s.firmware), modules: count(s.modules), free: count(s.free), total,
         builtin: new Set((Array.isArray(s.builtin) ? s.builtin : []).filter(isId)),
         list,
