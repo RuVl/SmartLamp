@@ -158,6 +158,20 @@ void test_ota_never_listens_behind_the_public_password()
     TEST_ASSERT_FALSE(firstrun::isPublic("")); // no password: the builder's wish
 }
 
+void test_a_time_limit_set_in_the_middle_of_a_round_holds()
+{
+    firstrun::Until u;
+    TEST_ASSERT_FALSE(u.active(0));
+    for (uint32_t start : {1000u, 0xFFFFFFF0u}) // the clock wraps, too
+    {
+        u.set(start, 120000);
+        TEST_ASSERT_TRUE(u.active(start - 700)); // the round had begun earlier
+        TEST_ASSERT_TRUE(u.active(start));
+        TEST_ASSERT_TRUE(u.active(start + 119999));
+        TEST_ASSERT_FALSE(u.active(start + 120000));
+    }
+}
+
 // ---- power-ons in a row ----
 
 void test_five_quick_power_ons_are_counted()
@@ -358,6 +372,7 @@ int main()
     RUN_TEST(test_made_passwords_are_typeable_and_differ);
     RUN_TEST(test_a_stuck_generator_byte_is_skipped);
     RUN_TEST(test_only_a_made_password_is_shown_in_groups);
+    RUN_TEST(test_a_time_limit_set_in_the_middle_of_a_round_holds);
     RUN_TEST(test_a_wipe_is_asked_for_by_one_word);
     RUN_TEST(test_the_log_never_looks_like_a_wipe);
     RUN_TEST(test_ota_never_listens_behind_the_public_password);
