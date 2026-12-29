@@ -149,8 +149,7 @@ namespace net::update
         void store(size_t key, uint32_t value) { hal::database().set(key, value); }
 
         constexpr uint32_t kQuietMs = 10 * 60 * 1000;
-        uint32_t g_usedMs = 0;
-        bool g_used = false;
+        uint32_t g_panelMs = 0; // when the panel was last used, 0 if never
 
         bool g_light = false;
         volatile bool g_asked = false; // by a callback, until tick() sees it
@@ -337,11 +336,12 @@ namespace net::update
 
             bool inUse() override { return owner(); }
 
+            // At the panel, or with a finger on the lamp. Not every change of
+            // state: home automation and the partner's lamp make those too.
             static bool owner()
             {
-                if (web::focused()) touched();
-                if (g_used && millis() - g_usedMs > kQuietMs) g_used = false;
-                return g_used;
+                const uint32_t now = millis(), finger = app::lamp().handledMs();
+                return (g_panelMs != 0 && now - g_panelMs < kQuietMs) || (finger != 0 && now - finger < kQuietMs);
             }
 
         private:
@@ -690,6 +690,7 @@ namespace net::update
 
     void tick(uint32_t nowMs)
     {
+        if (web::focused()) g_panelMs = nowMs | 1;
         if (g_work)
         {
             g_stepping = true;
@@ -726,12 +727,6 @@ namespace net::update
     bool light() { return g_light; }
 
     bool working() { return bool(g_work); }
-
-    void touched()
-    {
-        g_usedMs = millis();
-        g_used = true;
-    }
 
     void request() { g_asked = true; }
 

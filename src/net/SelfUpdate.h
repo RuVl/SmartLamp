@@ -21,9 +21,6 @@ namespace net::update
     // A check is going on. Its handshake holds loop(), though not the effect.
     bool working();
 
-    // The owner changed something on the lamp, by whatever way: not now, then.
-    void touched();
-
     // --- for the panel; safe from its callbacks ---
 
     // The button: look now and install what there is, whatever its day.

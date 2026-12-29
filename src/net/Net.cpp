@@ -162,13 +162,7 @@ namespace net
 
         // The panel is not pushed to: its widgets are bound to the database and
         // Settings syncs them itself. MQTT is the only subscriber to changes.
-        if (app::lamp().consumeChanged())
-        {
-            mqtt::publishState();
-#ifdef LAMP_MODULES
-            update::touched();
-#endif
-        }
+        if (app::lamp().consumeChanged()) mqtt::publishState();
         if (g_logDirty && web::pushLog()) g_logDirty = false;
     }
 }
