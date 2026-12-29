@@ -309,8 +309,8 @@ def page_model(root):
     env_h = open(os.path.join(root, "src", "core", "Env.h"), encoding="utf-8").read()
     text_max = int(re.search(r"kTextMax\s*=\s*(\d+)", env_h).group(1))
     extra = {**PAGE_KIND_EXTRA, "Text": PAGE_KIND_EXTRA["Text"] + text_max}
-    # The time zone Select and the summer time Switch in "Система"; the time and the effect's render cost
-    # in its status line.
+    # The time zone Select and the summer time Switch in "Система"; the time, in the place of the status
+    # line that PAGE_FIXED counts.
     # Its options are built from the quarter-hour table as "+5:30;-3;0;...".
     zone_label = re.search(r'b\.Select\(kIdZone,\s*F\("([^"]+)"\)', webui).group(1)
     quarters = [int(q) for q in re.search(r"kZoneQuarters\[\]\s*PROGMEM\s*=\s*\{([^}]*)\}", webui)
@@ -322,11 +322,10 @@ def page_model(root):
         return sign + str(h) + (":%d" % m if m else "")
 
     zone_options = ";".join(zone_text(q * 15) for q in quarters)
-    summer_label = re.search(r'b\.Switch\(app::keys::kSummerTime,\s*"([^"]+)"', webui).group(1)
-    service_label = re.search(r'b\.Switch\(kIdService,\s*"([^"]+)"', webui).group(1)
+    summer_label = re.search(r'b\.Switch\(app::keys::kSummerTime,\s*F\("([^"]+)"', webui).group(1)
+    service_label = re.search(r'b\.Switch\(kIdService,\s*F\("([^"]+)"', webui).group(1)
     update, update_text = update_bytes(root, webui)
-    system = update + PAGE_SELECT + B(service_label) + PAGE_SELECT + B(summer_label) + PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
-        " · кадр эффекта 12,3 мс (макс 45,6)")
+    system = update + PAGE_SELECT + B(service_label) + PAGE_SELECT + B(summer_label) + PAGE_SELECT + B(zone_label) + B(zone_options) + B("Время") + B("неизвестно")
     # "В избранном", "Менять эффекты" and, with the carousel on, "Вперемешку".
     label, options = re.search(r'b\.Select\(kIdCarousel,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui).groups()
     favourites = 3 * PAGE_SELECT + B(label) + B(options) + B("В избранном") + B("Вперемешку")
@@ -342,8 +341,8 @@ def page_model(root):
     # The packet buffer grows past PACKET_SIZE by up to one widget: the longest
     # here is a text or a list of options.
     widest = max(update_text, B(zone_options), text_max, *(fx_options[c] for c in shown)) + PAGE_SELECT
-    # pushLog: 2 status strings and 2 LEDs, then a copy in the WS queue
-    owner = Page("owner's, " + worst[0], worst[1], widest, 24 + 2 * (16 + STATUS_TEXT) + 2 * 12)
+    # pushLog: 2 status strings, then a copy in the WS queue
+    owner = Page("owner's, " + worst[0], worst[1], widest, 24 + 2 * (16 + STATUS_TEXT))
 
     # The master's page: its own strings, those of the status line and of the
     # controls, the category and the effect, two states and the journal.
@@ -409,7 +408,8 @@ def update_bytes(root, webui):
     cases = [sum(B(s) for s in literals(c)) + (reasons if "errorText" in c else 0) for c in words.split("case ")]
     text = sum(B(s) for s in literals(head)) + note + max(cases) + sum(B(s) for s in literals("if (g_seenMs" + tail)) + 20
     labels = re.findall(r'(?:kIdUpdateState|kUpdateAuto|kIdUpdate),\s*(?:F\()?"([^"]+)"', webui)
-    return text + len(labels) * PAGE_SELECT + sum(B(s) for s in labels), text
+    # 13: the question of "Обновить сейчас", a widget without a value.
+    return text + len(labels) * PAGE_SELECT + sum(B(s) for s in labels) + 13, text
 
 
 def routine_bytes(root):

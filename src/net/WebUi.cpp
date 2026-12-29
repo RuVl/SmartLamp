@@ -101,6 +101,7 @@ namespace net::web
             WifiReconnect,
             MqttReconnect,
             Restart,
+            AskUpdate,
             AskErase,
             Erase
         };
@@ -319,7 +320,7 @@ namespace net::web
             const bool called = app::lamp().beacon().calling();
             if (!called && pairAddress().isEmpty()) return;
             if (!called && !mqtt::connected())
-                b.Label(F("Привет не послать: нет связи с MQTT"));
+                b.Label(F("Привет не послать: нет связи"));
             else if (b.Button(kIdBeacon, called ? F("Ответить на привет") : F("Послать привет")))
                 app::lamp().pressBeacon();
         }
@@ -328,9 +329,9 @@ namespace net::web
         {
             app::Lamp& lamp = app::lamp();
             GyverDBFile& db = hal::database();
-            sets::Menu menu(b, "Лампа");
+            sets::Menu menu(b, F("Лампа"));
 
-            if (b.Switch(app::keys::kPower, "Питание"))
+            if (b.Switch(app::keys::kPower, F("Питание")))
                 lamp.setPower(db.get(app::keys::kPower).toBool());
 
             // At night the slider still moves and is saved; say why the light does not follow.
@@ -346,7 +347,7 @@ namespace net::web
             // are the same ones Lamp reads the parameters back from at boot.
             if (lamp.hasParams())
             {
-                sets::Group group(b, "Параметры");
+                sets::Group group(b, F("Параметры"));
                 const uint32_t effect = lamp.effect()->id();
                 lamp.forEachParam([&](core::Param& p) { paramWidget(b, hal::paramKey(effect, p.key()), p); });
                 memlog::sampleStack();
@@ -358,9 +359,9 @@ namespace net::web
         // room there is for it, and an effect that has been switched off.
         void buildStoreGroup(sets::Builder& b)
         {
-            sets::Group group(b, "Эффекты");
+            sets::Group group(b, F("Эффекты"));
             const bool building = b.build.isBuild();
-            b.Link(F("Магазин эффектов"), F("/store"));
+            b.Link(F("Магазин"), F("/store"));
 
             String text;
             if (building)
@@ -372,11 +373,10 @@ namespace net::web
                     text += (bytes + 512) / 1024;
                     text += F(" КБ");
                 };
-                part(F("система "), u.firmware);
-                part(F(" · эффекты "), u.modules);
+                part(F("занято "), u.modules);
                 part(F(" · свободно "), u.free);
             }
-            b.Paragraph(kIdStoreMem, F("Память"), text);
+            b.Paragraph(kIdStoreMem, F("Место для эффектов"), text);
 
             // Crashed twice with nobody to blame: nothing to switch on again, the
             // next start loads the modules by itself.
@@ -401,30 +401,37 @@ namespace net::web
 
         void buildWifiMenu(sets::Builder& b)
         {
-            sets::Menu menu(b, "WiFi");
-            if (b.Input(kWifiSsid, "Сеть (только 2,4 ГГц)")) trimVal(kWifiSsid);
-            if (b.Pass(kWifiPass, "Пароль")) trimVal(kWifiPass);
-            b.LED(kIdWifiLed, "Подключено", wifi::connected());
+            sets::Menu menu(b, F("WiFi"));
+            if (b.Input(kWifiSsid, F("Сеть (только 2,4 ГГц)"))) trimVal(kWifiSsid);
+            if (b.Pass(kWifiPass, F("Пароль"))) trimVal(kWifiPass);
             // Paragraph, not Label: a Label is one line on the right and the
-            // status with an IP, RSSI and a reason does not fit it.
-            b.Paragraph(kIdWifiState, "Состояние", wifi::status());
-            if (b.Button(kIdWifiReconnect, "Переподключить")) g_pending = Pending::WifiReconnect;
+            // status with an address and a reason does not fit it.
+            b.Paragraph(kIdWifiState, F("Состояние"), wifi::status());
+            if (b.Button(kIdWifiReconnect, F("Подключить"))) g_pending = Pending::WifiReconnect;
         }
 
         void buildMqttMenu(sets::Builder& b)
         {
-            sets::Menu menu(b, "MQTT");
-            if (b.Input(kMqttHost, "Сервер")) trimVal(kMqttHost);
-            if (b.Number(kMqttPort, "Порт", nullptr, 1, 65535)) mqtt::repairPort();
-            if (b.Input(kMqttUser, "Пользователь")) trimVal(kMqttUser);
-            if (b.Pass(kMqttPass, "Пароль")) trimVal(kMqttPass);
-            b.LED(kIdMqttLed, "Подключено", mqtt::connected());
-            b.Paragraph(kIdMqttState, "Состояние", mqtt::status());
-            if (b.Button(kIdMqttReconnect, "Переподключить")) g_pending = Pending::MqttReconnect;
+            sets::Menu menu(b, F("MQTT"));
+            if (b.Input(kMqttHost, F("Сервер"))) trimVal(kMqttHost);
+            if (b.Number(kMqttPort, F("Порт"), nullptr, 1, 65535)) mqtt::repairPort();
+            if (b.Input(kMqttUser, F("Пользователь"))) trimVal(kMqttUser);
+            if (b.Pass(kMqttPass, F("Пароль"))) trimVal(kMqttPass);
+            b.Paragraph(kIdMqttState, F("Состояние"), mqtt::status());
+            if (b.Button(kIdMqttReconnect, F("Подключить"))) g_pending = Pending::MqttReconnect;
         }
 
-        // The "Состояние" line of "Система", as of the page build: reopening the
-        // menu refreshes it. Not pushed - riding on pushLog() would cost ~330 B
+        String timeText()
+        {
+            const core::Clock& clock = core::env().clock;
+            if (!clock.valid) return F("неизвестно");
+            char hhmm[8];
+            snprintf_P(hhmm, sizeof(hhmm), PSTR("%02u:%02u"), clock.hour, clock.minute);
+            return hhmm;
+        }
+
+        // The "Состояние" line of the master's page, as of the page build: reopening
+        // the menu refreshes it. Not pushed - riding on pushLog() would cost ~330 B
         // of the worst-case heap (tools/memory_budget.py) for a live number.
         String statusLine()
         {
@@ -434,26 +441,13 @@ namespace net::web
             info += F(" · RSSI ");
             info += WiFi.RSSI();
             info += F(" · ");
-            if (g_service)
-            {
-                info += app::lamp().fps();
-                info += F(" к/с · ");
-            }
-            const core::Clock& clock = core::env().clock;
-            if (clock.valid)
-            {
-                char hhmm[8];
-                snprintf_P(hhmm, sizeof(hhmm), PSTR("%02u:%02u"), clock.hour, clock.minute);
-                info += hhmm;
-            }
-            else
-            {
-                info += F("время не синхронизировано");
-            }
+            info += app::lamp().fps();
+            info += F(" к/с · время ");
+            info += timeText();
             // What the effect's render() takes of the 16.7 ms frame, average
             // and worst of the last seconds (app::Lamp::RenderCost).
             const app::RenderCost cost = app::lamp().renderCost();
-            if (g_service && cost.frames != 0)
+            if (cost.frames != 0)
             {
                 info += F(" · кадр эффекта ");
                 info += msText(cost.avgUs);
@@ -464,18 +458,28 @@ namespace net::web
             return info;
         }
 
+        // Settings' file list opens and deletes the settings file at a touch: not
+        // for the owner's eyes.
+        void turnPage(sets::Builder& b)
+        {
+            settings.config.useFS = g_service;
+            b.reload();
+        }
+
         void buildSystemMenu(sets::Builder& b)
         {
-            sets::Menu menu(b, "Система");
-            if (b.Input(kLampName, "Имя лампы")) trimVal(kLampName);
-            if (b.Input(kPairName, "Парная лампа")) trimVal(kPairName);
-            if (b.Pass(kPanelPass, "Пароль панели"))
+            sets::Menu menu(b, F("Система"));
+            if (b.Input(kLampName, F("Имя лампы"))) trimVal(kLampName);
+            if (b.Input(kPairName, F("Парная лампа (по MQTT)"))) trimVal(kPairName);
+            // Right under the two fields that count from the restart.
+            if (b.Button(kIdRestart, F("Применить и перезагрузить"))) g_pending = Pending::Restart;
+            if (b.Pass(kPanelPass, F("Пароль панели")))
             {
                 trimVal(kPanelPass);
                 g_passwordEdited = true;
             }
 
-            b.Paragraph(kIdInfo, "Состояние", statusLine());
+            b.Label(kIdInfo, F("Время"), timeText());
 
             // An offset from UTC and one daylight-saving rule (hal/Clock.h). The
             // Select holds a position in kZoneQuarters; an offset stored that
@@ -493,24 +497,24 @@ namespace net::web
                 }
                 // Applied right here: storing an int and two words of the clock
                 // is all it takes, nothing a sys-context callback must avoid.
-                if (b.Select(kIdZone, F("Часовой пояс, UTC"), zones, &g_uiZone) && g_uiZone < kZoneCount)
+                if (b.Select(kIdZone, F("Часовой пояс (Москва +3)"), zones, &g_uiZone) && g_uiZone < kZoneCount)
                     app::lamp().setUtcOffset(zoneMinutes(g_uiZone));
-                if (b.Switch(app::keys::kSummerTime, "Летнее время (Европа)"))
+                if (b.Switch(app::keys::kSummerTime, F("Летнее время (Европа)")))
                     app::lamp().setSummerTime(app::lamp().summerTime());
             }
 
+            // The questions come with the update that opens them, not in every page.
+            bool sure = false;
 #ifdef LAMP_MODULES
-            b.Paragraph(kIdUpdateState, "Прошивка", update::status());
-            if (!update::ownBuild()) b.Switch(kUpdateAuto, "Обновляться самой, ночью");
-            if (b.Button(kIdUpdate, "Обновить сейчас")) update::request();
+            b.Paragraph(kIdUpdateState, F("Прошивка"), update::status());
+            if (!update::ownBuild()) b.Switch(kUpdateAuto, F("Обновляться самой, ночью"));
+            if (b.Button(kIdUpdate, F("Обновить сейчас"))) g_pending = Pending::AskUpdate;
+            if (b.Confirm(kIdUpdateSure, "", &sure) && sure) update::request();
 #endif
 
-            if (b.Button(kIdRestart, "Применить и перезагрузить")) g_pending = Pending::Restart;
-            if (b.Button(kIdErase, F("Стереть всё и начать заново"))) g_pending = Pending::AskErase;
-            // Its question comes with the update that opens it, not in every page.
-            bool sure = false;
+            if (b.Button(kIdErase, F("Стереть всё и начать заново"), sets::Colors::Red)) g_pending = Pending::AskErase;
             if (b.Confirm(kIdEraseSure, "", &sure) && sure) g_pending = Pending::Erase;
-            if (b.Switch(kIdService, "Для мастера", &g_service)) b.reload();
+            if (b.Switch(kIdService, F("Для мастера"), &g_service)) turnPage(b);
             memlog::sampleStack();
         }
 
@@ -519,11 +523,10 @@ namespace net::web
         {
             if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
 #ifdef LAMP_MODULES
-            // The warning is in the label: a paragraph of its own is 200 B more
-            // of a page that has to fit the heap at once.
             bool developer = modules::developer();
-            if (b.Switch(kIdDeveloper, F("Режим разработчика: эффекты без проверки, на свой риск"), &developer))
-                modules::setDeveloper(developer);
+            if (b.Switch(kIdDeveloper, F("Режим разработчика"), &developer)) modules::setDeveloper(developer);
+            // Not in the label: a phone cuts a long one, and the switch with it.
+            b.Label(F("Ставит и непроверенные эффекты"));
 #endif
         }
 
@@ -533,7 +536,7 @@ namespace net::web
         void buildServicePage(sets::Builder& b)
         {
             sets::Group group(b, F("Для мастера"));
-            if (b.Switch(kIdService, F("Для мастера"), &g_service)) b.reload();
+            if (b.Switch(kIdService, F("Для мастера"), &g_service)) turnPage(b);
             // For the cost of a frame in the status line, effect by effect.
             buildEffectSelects(b);
 
@@ -564,6 +567,14 @@ namespace net::web
 
         void build(sets::Builder& b)
         {
+            // Without this the page of somebody who has not logged in is one empty
+            // menu, and Settings does not say where its password field is.
+            if (!b.build.granted)
+            {
+                sets::GuestAccess guest(b);
+                b.Paragraph(F("Нужен пароль панели"), F("Нажмите ☰ вверху, затем красный ключ."));
+                return;
+            }
             if (g_service && b.build.isBuild())
             {
                 buildServicePage(b);
@@ -578,8 +589,8 @@ namespace net::web
             buildStoreGroup(b);
 #endif
             buildWifiMenu(b);
-            buildMqttMenu(b);
             buildSystemMenu(b);
+            buildMqttMenu(b);
         }
 
         // At once, not at the next restart: whoever has changed the password
@@ -613,6 +624,7 @@ namespace net::web
 
         settings.setProjectInfo("SmartLamp", "https://github.com/RuVl/SmartLamp");
         settings.config.sliderTout = kSliderThrottleMs;
+        settings.config.useFS = g_service;
         settings.onBuild(build);
         // Every page load brings the browser's time. With no server in reach -
         // no internet at home, or the lamp still on its own access point - it
@@ -665,6 +677,13 @@ namespace net::web
         const Pending pending = g_pending;
         g_pending = Pending::None;
         if (pending == Pending::None) return;
+        if (pending == Pending::AskUpdate)
+        {
+            settings.updater().update(kIdUpdateSure,
+                F("Поставить новую версию, если она есть? Панель закроется на пару минут, потом картинка "
+                  "замрёт секунд на десять. Не выключайте лампу из розетки."));
+            return;
+        }
         if (pending == Pending::AskErase)
         {
             settings.updater().update(kIdEraseSure,
@@ -700,9 +719,7 @@ namespace net::web
         auto packet = settings.updater(); // sent when it goes out of scope
         packet.update(kIdWifiState, wifi::status())
             .update(kIdMqttState, mqtt::status());
-        // Each page's own widgets only: the packet is heap too, twice.
         if (g_service) packet.update(kIdLog, log());
-        else packet.update(kIdWifiLed, wifi::connected()).update(kIdMqttLed, mqtt::connected());
         return true;
     }
 
