@@ -61,6 +61,17 @@ namespace net::firstrun
         *out = 0;
     }
 
+    // For some milliseconds, on a clock that wraps. May be asked with a time from
+    // before it was set: everything in one round of loop() uses the time the
+    // round began. To be cleared when it is over, or it is on again 25 days later.
+    struct Until
+    {
+        uint32_t from = 0, length = 0;
+
+        void set(uint32_t now, uint32_t ms) { from = now, length = ms; }
+        [[nodiscard]] bool active(uint32_t now) const { return length != 0 && int32_t(now - from) < int32_t(length); }
+    };
+
     enum class Lamp : uint8_t
     {
         Known, // its access point password is in the database

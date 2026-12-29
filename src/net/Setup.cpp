@@ -38,15 +38,6 @@ namespace net::setup
         // The SDK builds its list of everything it heard, ~100 B a network.
         constexpr uint32_t kScanHeap = 10 * 1024;
 
-        // Milliseconds from now, on a clock that wraps. 8 bytes.
-        struct Until
-        {
-            uint32_t from = 0, length = 0;
-
-            void set(uint32_t now, uint32_t ms) { from = now, length = ms; }
-            [[nodiscard]] bool active(uint32_t now) const { return length != 0 && now - from < length; }
-        };
-
         uint8_t g_stage = kUsed;
         uint8_t g_asks = 0; // bits of Ask
         bool g_scanning = false;
@@ -55,7 +46,7 @@ namespace net::setup
         enum class Outcome : uint8_t { None, Trying, Joined, Failed };
         Outcome g_outcome = Outcome::None;
         JoinFailure g_why = JoinFailure::None;
-        Until g_help, g_farewell;
+        firstrun::Until g_help, g_farewell;
 
         // On the heap only while the access point is up.
         std::unique_ptr<NetList> g_nets;
@@ -201,7 +192,7 @@ namespace net::setup
     {
         if (!pending() && g_outcome != Outcome::Trying) return;
         g_outcome = Outcome::Joined;
-        g_help = Until{};
+        g_help = {};
         g_farewell.set(millis(), kFarewellMs);
         if (g_stage == kWaiting) setStage(kDone);
         app::lamp().guide(app::Scene::Connected, (wifi::networkName() + F(".local")).c_str(),
@@ -223,9 +214,10 @@ namespace net::setup
         if (app::lamp().consumeHelp()) help();
         if (g_help.length != 0 && !g_help.active(nowMs))
         {
-            g_help = Until{};
+            g_help = {};
             if (!pending()) app::lamp().endGuide();
         }
+        if (!g_farewell.active(nowMs)) g_farewell = {};
 
         const uint8_t asks = g_asks;
         g_asks = 0;
@@ -237,7 +229,7 @@ namespace net::setup
         {
             // The access point is the way to the panel from now on.
             if (pending()) setStage(kDone);
-            g_help = Until{};
+            g_help = {};
             app::lamp().endGuide();
         }
 

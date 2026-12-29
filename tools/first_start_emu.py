@@ -332,7 +332,8 @@ def gesture(args):
     """Five quick power-ons on a lamp in use, whose owner forgot everything."""
     used = lamp_after_update(args)
     ap = "ownerpass"
-    flash = used
+    # The scenario before this one pulled the plug twice, and quickly.
+    flash = used[:0x3FB000] + b"\xff" * 4096 + used[0x3FC000:]
     for n in range(1, 5):
         lamp = Lamp(args, flash)
         # An empty sector takes an erase and a header first.
@@ -476,10 +477,12 @@ def wipe(args):
         time.sleep(1)
         flash = lamp.off()
         expect(("wipe: done" in lamp.uart()) != gone and len(made_passwords(flash)) == 1 and
-               not any(s in flash for s in secrets + [HOME[0].encode()]), "  and the next start ends it: nothing is left")
+               not any(s in flash[FS:] for s in secrets + [HOME[0].encode()]), "  and the next start ends it: nothing is left")
     made = made_passwords(flash)
     expect(len(made) == 1, f"a new lamp with a password of its own: {made}")
-    expect(flash[0x200000:0x208000] == modules, "the installed effects are untouched")
+    # The firmware included: what a builder has compiled in from secrets.ini is
+    # not a setting, and stays.
+    expect(flash[:FS] == bytes(used[:FS]), "below the filesystem not a byte has changed, the installed effects included")
     lamp = Lamp(args, flash, phone=made.pop())
     status, headers, _ = lamp.http("/")
     expect(status == 302 and headers["Location"].endswith("/setup"), "and the page of the first start")
