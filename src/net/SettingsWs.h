@@ -12,10 +12,15 @@
 // fork of the server read the header past the segment and corrupted the heap;
 // platformio.ini pins the fork that parses it byte by byte.)
 //
-// It also takes the firmware upload over from Settings (see addOta()).
+// It also takes the firmware upload over from Settings (see addOta()) and turns
+// away requests other sites make through the owner's browser (see Gate).
 //
 // Header-only and included by WebUi.cpp alone: Settings' headers carry the
 // page itself as arrays, and a second translation unit would link them twice.
+
+// Settings answers with "Access-Control-Allow-Origin: *" otherwise: any site
+// open in the owner's browser could read the panel page, the WiFi password in it.
+#define SETS_NO_CORS
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -23,7 +28,12 @@
 #include <SettingsAsync.h>
 #pragma GCC diagnostic pop
 
+#include <memory>
 #include <new>
+#include <vector>
+
+#include "Setup.h"
+#include "WebGuard.h"
 
 namespace net
 {
@@ -36,6 +46,10 @@ namespace net
         void begin()
         {
             setWSPort(80);
+            // The lamp's pages must not be shown inside another site, where a
+            // click meant for that site would land on them.
+            DefaultHeaders::Instance().addHeader(F("X-Frame-Options"), F("DENY"));
+            server.addHandler(new Gate(*this)); // sees every request first
             addOta(); // before Settings' own /ota: the first handler wins
             SettingsAsync::begin();
             ws_.onEvent([this](AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void* arg,
@@ -64,6 +78,86 @@ namespace net
         }
 
     private:
+        // Takes the requests that are not to be answered, before any other
+        // handler, the WebSocket's included: whoever is refused here gets
+        // neither a reply worth reading nor a side effect.
+        class Gate final : public AsyncWebHandler
+        {
+        public:
+            explicit Gate(SettingsWs& panel) : panel_(panel) {}
+
+            bool canHandle(AsyncWebServerRequest* r) const override { return !panel_.admitted(r); }
+
+            void handleRequest(AsyncWebServerRequest* r) override
+            {
+                if (guest(r))
+                {
+                    AsyncWebServerResponse* res = r->beginResponse(302);
+                    res->addHeader(F("Location"), String(F("http://")) + WiFi.softAPIP().toString() +
+                                                      (setup::pageOpen() ? F("/setup") : F("/")));
+                    res->addHeader(F("Cache-Control"), F("no-store"));
+                    r->send(res);
+                    return;
+                }
+                r->send(403, F("text/plain; charset=utf-8"),
+                        F("Запрос пришёл не со страницы лампы. Откройте панель по IP-адресу лампы."));
+            }
+
+        private:
+            // A phone on the lamp's own access point, where every name leads to
+            // the lamp, asking whether there is internet. It is sent to the
+            // lamp's address, which is how the page pops up there. That is all
+            // a foreign name gets, on this side too.
+            static bool guest(AsyncWebServerRequest* r)
+            {
+                return r->method() == HTTP_GET && r->client()->localIP() == WiFi.softAPIP() &&
+                       !guard::homeHost(r->host().c_str());
+            }
+
+            SettingsWs& panel_;
+        };
+
+        bool admitted(AsyncWebServerRequest* r)
+        {
+            const AsyncWebHeader* host = r->getHeader("Host");
+            const char* self = host != nullptr ? host->value().c_str() : "";
+            if (host != nullptr && !guard::homeHost(self)) return false;
+            if (const AsyncWebHeader* origin = r->getHeader("Origin"))
+                if (!guard::sameSite(origin->value().c_str(), self)) return false;
+            // Its route takes whatever follows the name, too.
+            return !r->url().startsWith(F("/settings")) || harmless(r, self);
+        }
+
+        // Settings' HTTP twin of the WebSocket, which the panel uses until the
+        // socket is up. A change needs proof that our page asked for it - a GET
+        // from another site carries no Origin, but no Referer of ours either.
+        bool harmless(AsyncWebServerRequest* r, const char* self)
+        {
+            const AsyncWebParameter* p = r->getParam(F("action"));
+            const size_t action = p != nullptr ? su::hash(p->value().c_str()) : 0;
+            if (!allowed(r) && !forStrangers(action)) return false;
+            switch (action)
+            {
+            case su::SH("set"):
+            case su::SH("click"):
+            case su::SH("remove"):
+            case su::SH("create"): break;
+            default: return true;
+            }
+            const AsyncWebHeader* from = r->getHeader("Referer");
+            return from != nullptr && guard::sameSite(from->value().c_str(), self);
+        }
+
+        // What Settings may be asked without the password: the login page is a
+        // "load", "fs" answers that access is denied. The rest it does not check
+        // well: a "set" is stored before it looks at the password - any key, the
+        // password's own included - and an "update" tells the latest changes.
+        static bool forStrangers(size_t action)
+        {
+            return action == su::SH("load") || action == su::SH("discover") || action == su::SH("ping") ||
+                   action == su::SH("fs");
+        }
+
         // No image is larger than the megabyte it runs from; the form around it
         // adds a few hundred bytes to the request.
         static constexpr size_t kMaxUpload = 0x100000;
@@ -159,6 +253,12 @@ namespace net
 
         void deliver(uint32_t client, uint8_t* data, size_t len)
         {
+            WSHeader header;
+            if (len < sizeof(header)) return;
+            memcpy(&header, data, sizeof(header));
+            const bool known = authenticate(header.auth);
+            if (AsyncWebSocketClient* c = ws_.client(client)) c->_tempObject = known ? this : nullptr;
+            if (!known && !forStrangers(header.action)) return;
             replyTo_ = client;
             parseWS(data, len);
         }
@@ -173,8 +273,17 @@ namespace net
 
         void sendWS(uint8_t* data, size_t len, bool broadcast) override
         {
-            if (broadcast) ws_.binaryAll(data, len);
-            else ws_.binary(replyTo_, data, len);
+            if (!broadcast) ws_.binary(replyTo_, data, len);
+            else if (authenticate(0)) ws_.binaryAll(data, len); // no password: everyone, silent or not
+            else
+            {
+                // Settings means every open socket, but what it sends are new
+                // values, a WiFi password as it is typed among them: only for
+                // those whose last message had the password (deliver()).
+                const auto shared = std::make_shared<std::vector<uint8_t>>(data, data + len);
+                for (AsyncWebSocketClient& c : ws_.getClients())
+                    if (c._tempObject != nullptr && c.status() == WS_CONNECTED) c.binary(shared);
+            }
         }
     };
 }

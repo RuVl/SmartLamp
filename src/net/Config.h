@@ -56,6 +56,9 @@ namespace net
     constexpr size_t kIdErase = "ui_erase"_h;
     constexpr size_t kIdEraseSure = "ui_erase_sure"_h;
     constexpr size_t kIdCheck = "ui_check"_h;
+    constexpr size_t kIdStoreMem = "ui_store_mem"_h;
+    constexpr size_t kIdStoreNote = "ui_store_note"_h;
+    constexpr size_t kIdDeveloper = "ui_developer"_h;
 
     // "lamp-a4f2" from the MAC until the owner names it in the panel.
     const String& lampName();

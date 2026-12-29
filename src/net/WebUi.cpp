@@ -21,6 +21,7 @@
 #include "SetupRoutes.h"
 #ifdef LAMP_MODULES
 #include "ModuleRoutes.h"
+#include "StorePage.h"
 #endif
 
 #include "Config.h"
@@ -281,6 +282,52 @@ namespace net::web
             }
         }
 
+#ifdef LAMP_MODULES
+        // On the panel's first screen, not in a menu: the way to the store, what
+        // room there is for it, and an effect that has been switched off.
+        void buildStoreGroup(sets::Builder& b)
+        {
+            sets::Group group(b, "Эффекты");
+            const bool building = b.build.isBuild();
+            b.Link(F("Магазин эффектов"), F("/store"));
+
+            String text;
+            if (building)
+            {
+                const modules::Usage u = modules::usage();
+                const auto part = [&text](const __FlashStringHelper* name, uint32_t bytes)
+                {
+                    text += name;
+                    text += (bytes + 512) / 1024;
+                    text += F(" КБ");
+                };
+                part(F("система "), u.firmware);
+                part(F(" · эффекты "), u.modules);
+                part(F(" · свободно "), u.free);
+            }
+            b.Paragraph(kIdStoreMem, F("Память"), text);
+
+            // Crashed twice with nobody to blame: nothing to switch on again, the
+            // next start loads the modules by itself.
+            if (modules::skipped()) b.Paragraph(kIdStoreNote, F("Сбой"), building ? moduleNote() : String());
+
+            // The note and the button are one widget, the page has little room.
+            for (uint32_t m = modules::nextInstalled(0); m != 0; m = modules::nextInstalled(m))
+            {
+                const modules::Installed i = modules::describe(m);
+                if (i.state != modules::State::Off) continue;
+                text = String();
+                if (building)
+                {
+                    text += F("«");
+                    text += fs(i.name);
+                    text += F("» отключён после двух сбоев. Включить снова");
+                }
+                if (b.Button(i.id, text)) modules::requestEnable(i.id); // ends in a restart
+            }
+        }
+#endif
+
         void buildWifiMenu(sets::Builder& b)
         {
             sets::Menu menu(b, "WiFi");
@@ -390,6 +437,14 @@ namespace net::web
             b.Paragraph(kIdMem, "Память, байт", mem);
 
             if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
+#ifdef LAMP_MODULES
+            // The warning is in the label: a paragraph of its own is 200 B more
+            // of a page that has to fit the heap at once.
+            bool developer = modules::developer();
+            if (b.Switch(kIdDeveloper, F("Режим разработчика: эффекты без проверки, на свой риск"), &developer))
+                modules::setDeveloper(developer);
+#endif
+
             if (b.Button(kIdRestart, "Применить имя и перезагрузить")) g_pending = Pending::Restart;
             if (b.Button(kIdErase, F("Стереть всё и начать заново"))) g_pending = Pending::AskErase;
             // Its question comes with the update that opens it, not in every page.
@@ -405,6 +460,9 @@ namespace net::web
         void build(sets::Builder& b)
         {
             buildLampMenu(b);
+#ifdef LAMP_MODULES
+            buildStoreGroup(b);
+#endif
             buildWifiMenu(b);
             buildMqttMenu(b);
             buildSystemMenu(b);
@@ -428,6 +486,7 @@ namespace net::web
         settings.http().addHandler(new SetupPortal());
 #ifdef LAMP_MODULES
         addModuleRoutes(settings);
+        addStorePage(settings);
 #endif
     }
 

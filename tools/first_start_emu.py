@@ -161,7 +161,8 @@ class Lamp:
         while True:
             c = http.client.HTTPConnection("127.0.0.1", self.args.port, timeout=180)
             try:
-                headers = {"Host": host, "Connection": "close"}
+                # As the lamp's own page sends them, or it takes no changes.
+                headers = {"Host": host, "Connection": "close", "Referer": f"http://{host}/"}
                 body = None
                 if form is not None:
                     body = urllib.parse.urlencode(form)

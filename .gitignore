@@ -14,6 +14,8 @@ src/sim/lamp.h
 
 # Generated from src/net/SetupPage.html by src/net/SetupPage.py (pre-build script).
 src/net/SetupPageData.h
+# Generated from src/net/StorePage.html by src/net/StorePage.py (pre-build script).
+src/net/StorePageData.h
 
 # Local build secrets, see secrets.ini.example
 secrets.ini
