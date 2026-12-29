@@ -51,7 +51,6 @@ namespace net::setup
         uint8_t g_asks = 0; // bits of Ask
         bool g_scanning = false;
         bool g_scanWanted = false;
-        bool g_powerOnsOpen = true;
         // What became of the network typed in last.
         enum class Outcome : uint8_t { None, Trying, Joined, Failed };
         Outcome g_outcome = Outcome::None;
@@ -68,7 +67,13 @@ namespace net::setup
         // Written by the web server's callback, taken by tick(); one word.
         Join* volatile g_join = nullptr;
 
-        uint32_t hardwareRandom() { return ESP.random(); }
+        // The register is fed by the radio's noise, and slowly: read in a tight
+        // loop it repeats itself.
+        uint32_t hardwareRandom()
+        {
+            delayMicroseconds(100);
+            return RANDOM_REG32;
+        }
 
         void setStage(uint8_t s)
         {
@@ -172,7 +177,6 @@ namespace net::setup
         {
             // Acted upon: the next five start from one.
             hal::endPowerOns();
-            g_powerOnsOpen = false;
             help();
             return;
         }
@@ -212,11 +216,7 @@ namespace net::setup
 
     void tick(uint32_t nowMs)
     {
-        if (g_powerOnsOpen && nowMs >= kStayedMs)
-        {
-            g_powerOnsOpen = false;
-            hal::endPowerOns();
-        }
+        if (nowMs >= kStayedMs) hal::endPowerOns(); // once; after that a comparison
 
         if (app::lamp().consumeHelp()) help();
         if (g_help.length != 0 && !g_help.active(nowMs))

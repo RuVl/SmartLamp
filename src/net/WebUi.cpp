@@ -404,12 +404,8 @@ namespace net::web
         }
     }
 
-    void applyPassword()
-    {
-        const String pass = hal::database().get(kPanelPass).toString();
-        // No text at all is Settings' "no password"; an empty one has a hash.
-        settings.setPass(pass.isEmpty() ? Text() : Text(pass));
-    }
+    // An empty one hashes to 0, which is Settings' "no password".
+    void applyPassword() { settings.setPass(hal::database().get(kPanelPass).toString()); }
 
     void begin()
     {

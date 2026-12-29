@@ -277,7 +277,6 @@ namespace app
         uint8_t brightnessPercent_ = 0;
         uint16_t currentLimitMa_ = LED_CURRENT_LIMIT_MA;
         bool changed_ = false;
-        bool help_ = false;
         int8_t holdDirection_ = 1;
         uint32_t lastHoldStepMs_ = 0;
 
@@ -293,6 +292,7 @@ namespace app
         Transition transition_ = Transition::None;
         uint16_t transitionMs_ = 0;
         std::atomic<bool> activated_{false};
+        bool help_ = false; // written by tick()
         std::atomic<uint16_t> fps_{0};
 
         // The text effects read, through core::env(). Rewritten only by
@@ -301,14 +301,14 @@ namespace app
         char text_[core::kTextMax + 1] = {};
         std::atomic<bool> textDirty_{false};
 
-        std::unique_ptr<Guide> guide_;
-        bool guideOver_ = false;
-        Status shownStatus_ = Status::Ok;
-        uint16_t checkMs_ = 0;
-        uint32_t statusSinceMs_ = 0;
-
+        // In this order the small ones fill the gaps: this object is static RAM.
         bool overriding_ = false;
+        bool guideOver_ = false;
+        std::unique_ptr<Guide> guide_;
+        uint32_t statusSinceMs_ = 0;
         uint32_t overrideAtMs_ = 0;
+        uint16_t checkMs_ = 0;
+        Status shownStatus_ = Status::Ok;
         uint8_t overrideBrightness_ = 0; // 0: bytes as sent
 
         uint32_t lastRenderMs_ = 0;

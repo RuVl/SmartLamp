@@ -105,7 +105,7 @@ namespace net::wifi
                     F(", RSSI ") + WiFi.RSSI() + F(" дБм"));
             hal::wallClock().resync();
             ota::start(); // idempotent
-            mdns::start(networkName(), WiFi.localIP());
+            mdns::start(WiFi.localIP());
             if (g_began) mqtt::reconnect();
             g_began = false;
             setup::onConnected();
@@ -295,7 +295,7 @@ namespace net::wifi
 
     bool configured() { return !hal::database().get(kWifiSsid).toString().isEmpty(); }
 
-    String networkName() { return lampName(); }
+    const String& networkName() { return lampName(); }
 
     String status()
     {

@@ -8,7 +8,7 @@
 namespace net::mdns
 {
     // Each time the station comes up: the address may be another one.
-    void start(const String& name, IPAddress address);
+    void start(IPAddress address);
 
     // Before the station interface goes away.
     void stop();

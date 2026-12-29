@@ -7,13 +7,15 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "core/Flash.h"
+
 namespace net::firstrun
 {
     // Lower case, so a phone needs no Shift; and only characters that stay
     // apart in the 6x10 font on 16 LEDs (at least eight pixels between any
     // two) and in the head of whoever types them: no 0/o, 1/l/i, 5/s, 6/b,
     // 8/3, 9/g, r/p, u/v, c/o, e/a, z/2.
-    constexpr char kLetters[] = "adfhkmptwxy2347";
+    inline const char kLetters[] CORE_PROGMEM = "adfhkmptwxy2347";
     constexpr uint8_t kLetterCount = sizeof(kLetters) - 1;
     constexpr uint8_t kPasswordLength = 8; // the least WPA2 takes; 31 bits
 
@@ -29,7 +31,7 @@ namespace net::firstrun
         {
             uint32_t bits = random();
             for (uint8_t i = 0; i < 4 && n < kPasswordLength; ++i, bits >>= 8)
-                if (uint8_t(bits) < limit) out[n++] = kLetters[uint8_t(bits) % kLetterCount];
+                if (uint8_t(bits) < limit) out[n++] = char(CORE_READ_BYTE(&kLetters[uint8_t(bits) % kLetterCount]));
         }
         out[n] = 0;
     }
@@ -65,11 +67,12 @@ namespace net::firstrun
     }
 
     // The password of a build without secrets.ini is in the public repository.
-    constexpr char kPublicPassword[] = "smartlamp";
+    // (A literal and not an array: the build's own copies are the same string.)
+    inline const char* publicPassword() { return "smartlamp"; }
 
     // Then it protects nothing, and a new lamp makes its own. Whoever builds with
     // a password of their own gets that one, on new lamps too.
-    inline bool isPublic(const char* compiled) { return strcmp(compiled, kPublicPassword) == 0; }
+    inline bool isPublic(const char* compiled) { return strcmp(compiled, publicPassword()) == 0; }
 
     // What ArduinoOTA asks for: the builder's own password, else the lamp's.
     // nullptr: neither is a secret, so it must not listen at all; the panel's

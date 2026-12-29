@@ -33,7 +33,7 @@ namespace net::wifi
     bool configured();
 
     // The name of the lamp's own network, and "<name>.local" on the home one.
-    String networkName();
+    const String& networkName();
 
     // One line for the panel: IP and RSSI when connected, otherwise what
     // is going on and the last reason the router gave.

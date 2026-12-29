@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "core/Flash.h"
+
 namespace net::mdns
 {
     constexpr uint16_t kPort = 5353;
@@ -24,9 +26,9 @@ namespace net::mdns
         if (n == 0 || n > 32 || at + n + 8 > len || packet[at] != n) return false;
         for (size_t i = 0; i < n; ++i)
             if (lower(packet[at + 1 + i]) != lower(uint8_t(host[i]))) return false;
-        static constexpr uint8_t tail[] = {5, 'l', 'o', 'c', 'a', 'l', 0};
+        static const char tail[] CORE_PROGMEM = "\5local"; // its end is the name's
         for (size_t i = 0; i < sizeof(tail); ++i)
-            if (lower(packet[at + 1 + n + i]) != tail[i]) return false;
+            if (lower(packet[at + 1 + n + i]) != CORE_READ_BYTE(&tail[i])) return false;
         return true;
     }
 

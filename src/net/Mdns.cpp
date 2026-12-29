@@ -5,6 +5,7 @@
 #include <lwip/udp.h>
 
 #include "MdnsAnswer.h"
+#include "Wifi.h"
 
 namespace net::mdns
 {
@@ -13,7 +14,6 @@ namespace net::mdns
         constexpr const char* kCommonName = "smartlamp";
 
         udp_pcb* g_pcb = nullptr;
-        String g_name;
         ip4_addr_t g_address{};
 
         ip4_addr_t group()
@@ -27,7 +27,7 @@ namespace net::mdns
         void onPacket(void*, udp_pcb* pcb, pbuf* p, const ip_addr_t* from, u16_t port)
         {
             uint8_t reply[kMaxReply];
-            const char* const hosts[] = {g_name.c_str(), kCommonName};
+            const char* const hosts[] = {wifi::networkName().c_str(), kCommonName};
             const auto* ip = reinterpret_cast<const uint8_t*>(&g_address.addr);
             const bool legacy = port != kPort;
             // Not the ones that came over the access point: the address is not
@@ -54,10 +54,9 @@ namespace net::mdns
         }
     }
 
-    void start(const String& name, IPAddress address)
+    void start(IPAddress address)
     {
         stop();
-        g_name = name;
         g_address.addr = address.v4();
         g_pcb = udp_new();
         if (g_pcb == nullptr) return;

@@ -46,7 +46,9 @@ namespace net::web
             const bool own = r->host() == WiFi.softAPIP().toString() && url.startsWith(F("/setup"));
             if (!own)
             {
-                r->redirect(String(F("http://")) + WiFi.softAPIP().toString() + F("/setup"));
+                AsyncWebServerResponse* res = r->beginResponse(302);
+                res->addHeader(F("Location"), String(F("http://")) + WiFi.softAPIP().toString() + F("/setup"));
+                send(r, res);
             }
             else if (r->method() == HTTP_POST)
             {
