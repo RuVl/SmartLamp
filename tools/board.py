@@ -19,6 +19,7 @@ bootloader (its first 4096 bytes are taken) to compare with the stock one.
 import argparse
 import contextlib
 import fcntl
+import glob
 import hashlib
 import io
 import json
@@ -37,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.environ.get("ESPTOOL_DIR", os.path.expanduser("~/.platformio/packages/tool-esptoolpy")))
 import rollback_emu as images  # noqa: E402  the record and the crashing images are the same
 from esptool.targets.esp8266 import ESP8266ROM  # noqa: E402
+from esptool.util import FatalError  # noqa: E402
 
 FLASH, SECTOR, IMAGE = images.FLASH, images.SECTOR, images.IMAGE
 COPY, JOURNAL, STAGE = images.COPY, images.JOURNAL, 0x200000
@@ -169,7 +171,10 @@ class Board:
         while True:
             left = max(0, end - time.monotonic())
             if select.select([self.port.fd], [], [], left)[0]:
-                self.raw += os.read(self.port.fd, 4096)
+                got = os.read(self.port.fd, 4096)
+                if not got:
+                    raise OSError("the cable is out")
+                self.raw += got
                 self.text = self.raw.decode("utf-8", errors="replace")
             if time.monotonic() >= end:
                 return
@@ -344,27 +349,31 @@ def returns(b, builds):
     """The return, again and again: does it always come, and does anything else restart on the way?"""
     was = settled(b, builds)
     before = b.md5(0, IMAGE)
+    # Whoever ends the start decides at what speed the chip then talks: a crash
+    # and the SDK's own watchdog restart by software, the chip's watchdog resets it.
+    kinds = [("crash in setup()", "setup", images.ILL, True), ("crash in a constructor", "constructor", images.ILL, True),
+             ("hang in setup()", "setup", images.HANG, True), ("hang in a constructor", "constructor", images.HANG, False)]
     for n in range(b.args.rounds):
-        hang = n % 3 == 2
-        install(b, builds.crash("setup", images.HANG if hang else images.ILL))
+        kind, name, code, software = kinds[n % len(kinds)]
+        install(b, builds.crash(name, code))
         began = time.monotonic() - b.t0
-        # A crash restarts through the SDK, the watchdog of a hang resets the chip.
-        b.boot_speed(not hang)
-        ordered = b.until("\nrollback\r", seconds=120, after=b.at)
+        b.boot_speed(software)
+        ordered = b.until("rollback\r", seconds=120, after=b.at)
         copied = b.until("0\r\nld", seconds=30, after=b.at) if ordered else None
         b.boot_speed(False)
         after = b.at
         up = b.until(images.RETURNED, seconds=60, after=after)
-        reason = re.findall(r"reset: ([^\r\n]*)", b.text[after:])
         b.listen(1)
+        tail = b.text[after:]
+        extra = tail.count("rst cause:")
         r, now = b.record(), b.md5(0, IMAGE)
-        say("return", round=n + 1, kind="hang" if hang else "crash",
-            five_starts_s=ordered and round(ordered - began, 1), copy_s=copied and round(copied - ordered, 1),
-            start_s=up and copied and round(up - copied, 1), last_reset=reason[:1], record=str(r))
+        say("return", round=n + 1, kind=kind, five_starts_s=ordered and round(ordered - began, 1),
+            copy_s=copied and round(copied - ordered, 1), start_s=up and copied and round(up - copied, 1),
+            resets_after_the_copy=extra, record=str(r))
         expect(up is not None and now == before and r.started == 5 and r.ordered == 1, f"round {n + 1}: back by itself")
-        expect(not any("Watchdog" in x for x in reason) , f"round {n + 1}: no watchdog reset after the copy")
+        expect(copied is not None and extra == 0, f"round {n + 1}: seen from the order to the start, no reset after the copy")
         if up is None:
-            raise SystemExit(b.text[after - 200:][-1500:])
+            raise SystemExit(tail[-1500:])
         expect(state(b.text) == was, f"settings: {state(b.text)}")
 
 
@@ -470,6 +479,128 @@ def cuts(b, builds):
                 # Over USB, as the owner would have to: any whole image will do.
                 b.write(0, pair[new][1])
                 running = new
+
+
+# --- with a hand on the cable ---
+
+GONE = (OSError, termios.error)  # what a port says once its cable is out; pyserial's errors are OSErrors
+
+
+def plugged_in(b, seconds=900):
+    """Waits for the cable, opens the port at once; the board has been running for a second by then."""
+    with contextlib.suppress(*GONE):
+        b.port.close()
+    end = time.monotonic() + seconds
+    while True:
+        if time.monotonic() > end:
+            raise SystemExit("nobody plugged the board in")
+        for path in sorted(glob.glob("/dev/ttyUSB*")):
+            with contextlib.suppress(FatalError, *GONE):
+                fresh = Board(path, b.mac)
+                fresh.args, fresh.work = b.args, b.work
+                b.__dict__.update(fresh.__dict__)
+                b.boot_speed(False)
+                b.t0 = time.monotonic()
+                return
+        time.sleep(0.05)
+
+
+def pulled(b, seconds=900):
+    """Waits for the cable to be pulled."""
+    end = time.monotonic() + seconds
+    with contextlib.suppress(*GONE):
+        while time.monotonic() < end:
+            b.listen(0.5)
+            if not os.path.exists(b.port.name):
+                return time.monotonic()
+        raise SystemExit("nobody pulled the cable")
+    return time.monotonic()
+
+
+def by_hand_trial(b, builds):
+    """BY HAND: a new firmware on trial, the cable pulled six times, the last five after three seconds: it must stay."""
+    settled(b, builds)
+    install(b, builds.good)
+    b.need("on trial, start 1", ALIVE, seconds=30, after=b.at)
+    print("ГОТОВО: выдёргивайте кабель, 6 раз. В розетке 3 секунды, снаружи 3 секунды", flush=True)
+    for n in range(6):  # the first ends a start that has been on for long: that one is a failure
+        out = pulled(b)
+        on = out - b.t0
+        plugged_in(b)
+        say("cable", n=n + 1, was_on_s=round(on, 1) if n else None, off_s=round(b.t0 - out, 1))
+    print("ХВАТИТ, кабель оставьте в порту", flush=True)
+    b.listen(12)
+    r = b.record()
+    marks = {0x4F4E4F4E: "on", 0x53544159: "stayed", 0x50574C31: "log:"}  # src/hal/PowerLog.h
+    log = [marks.get(w, hex(w)) for w in struct.unpack("<32I", b.read(POWER_LOG, 128)) if w != 0xFFFFFFFF]
+    expect(b.md5(0, len(builds.good)) == hashlib.md5(builds.good).hexdigest(), f"the new firmware stays: {r}")
+    expect(r.ordered == 0 and r.excused == 5, f"the plug is told from a crash: excused {r.excused}")
+    expect(" ".join(log).count("on on on on on stayed") == 1, f"the fifth short one asks for the password: {log}")
+
+
+def by_hand_cuts(b, builds):
+    """BY HAND: the bootloader copies again and again, the cable is pulled at any moment."""
+    other = open(b.args.other, "rb").read()  # a probe build too: it speaks every half second, whenever the port opens
+    z = builds.probe
+    say("images", differ=sum(other[i:i + SECTOR] != z[i:i + SECTOR] for i in range(SECTOR, len(z), SECTOR)), sectors=len(z) // SECTOR + 1)
+    boots = [("stock", z[:SECTOR], 2), ("9354", open(b.args.eboot, "rb").read(SECTOR), 6)]
+    for name, boot, wanted in boots:
+        pair = [(COPY, with_boot(boot, other)), (STAGE, with_boot(boot, z))]
+        md5 = [hashlib.md5(i).hexdigest() for _, i in pair]
+        prepared, hits = False, 0
+        while hits < wanted:
+            try:
+                if not prepared:
+                    b.erase()
+                    for at, image in pair:
+                        b.write(at, image)
+                    b.write(0, pair[0][1])
+                    running, prepared = 0, True
+                    print(f"ГОТОВО ({name}, осталось {wanted - hits}): выдерните кабель, через 3 секунды верните и ждите", flush=True)
+                began = None
+                new = 1 - running
+                b.flash()
+                b.rtc(0, copy_command(pair[new][0], len(pair[new][1])))
+                b.run()
+                b.need("cp:", seconds=10)
+                began = time.monotonic()
+                b.need("0\r\nld", seconds=60, after=b.at)
+                began, running = None, new
+                b.listen(0.3)
+            except GONE + (FatalError,):
+                out = time.monotonic()
+                while os.path.exists(b.port.name) and time.monotonic() < out + 2:
+                    time.sleep(0.02)
+                if os.path.exists(b.port.name):
+                    raise SystemExit("the port fails with the cable in: stopped")
+                plugged_in(b)
+                off = b.t0 - out
+                if not prepared or began is None:
+                    say("cable", bootloader=name, hit="not during the copy", off_s=round(off, 1))
+                    if prepared:
+                        print(f"ГОТОВО ({name}, осталось {wanted - hits}): мимо копирования, ещё раз", flush=True)
+                    continue  # the next round starts from a whole image or prepares anew
+                try:
+                    up = b.until("board: up=", seconds=25)
+                    b.listen(1)
+                    text = b.text
+                    now = b.md5(0, len(pair[new][1]))
+                except GONE + (FatalError,):
+                    say("cable", bootloader=name, hit="pulled again before it was judged")
+                    prepared = False
+                    plugged_in(b)
+                    continue
+                hits += 1
+                left = "new" if now == md5[new] else "old" if now == md5[running] else "mixture"
+                say("cable", bootloader=name, n=hits, at_s=round(out - began, 2), off_s=round(off, 1),
+                    up_s=up and round(up, 1), flash=left, uart="" if up else text[-200:])
+                if up and left != "mixture":
+                    running = new if left == "new" else running
+                    print(f"ГОТОВО ({name}, осталось {wanted - hits}): ещё раз", flush=True)
+                else:
+                    prepared = False
+                    print("подождите, плата не поднялась сама, восстанавливаю", flush=True)
+    print("ВСЁ: кабель больше не нужен", flush=True)
 
 
 def first_start(b, builds):
@@ -613,27 +744,29 @@ def leave(b, builds):
 
 
 SCENARIOS = {f.__name__: f for f in (returns, rollback, accepted, switching, cuts, first_start, power_ons, wipe, heap, access_point, leave)}
+BY_HAND = {f.__name__: f for f in (by_hand_trial, by_hand_cuts)}  # only by name
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
+    p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS | BY_HAND))
     p.add_argument("--port", default="/dev/ttyUSB0")
     p.add_argument("--mac", required=True, help="the board's; any other is refused")
     p.add_argument("--build", default=os.path.join(images.ROOT, ".pio", "build"))
     p.add_argument("--module", help="an effect module (tools/module.py build), for the scenarios with settings")
     p.add_argument("--eboot", help="a file that starts with another bootloader, for `cuts`")
+    p.add_argument("--other", help="another build of d1_mini_board, for `by_hand_cuts`")
     p.add_argument("--cuts", type=int, default=36, help="moments per bootloader")
-    p.add_argument("--rounds", type=int, default=12, help="of `returns`; every third is a hang")
+    p.add_argument("--rounds", type=int, default=12, help="of `returns`")
     p.add_argument("--work", default="out/board", help="a directory for the logs")
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)
     builds, b = Builds(args), Board(args.port, args.mac)
     b.args, b.work = args, args.work
     for name in args.scenario or list(SCENARIOS):
-        print(f"== {name}: {SCENARIOS[name].__doc__.splitlines()[0]}", flush=True)
+        print(f"== {name}: {(SCENARIOS | BY_HAND)[name].__doc__.splitlines()[0]}", flush=True)
         try:
-            SCENARIOS[name](b, builds)
+            (SCENARIOS | BY_HAND)[name](b, builds)
         except SystemExit as e:
             FAILED.append(name)
             print(e, flush=True)
