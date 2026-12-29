@@ -117,8 +117,12 @@ namespace net
     {
         refreshNames();
         logInfo(String(F("Лампа ")) + lampName() + F(", адрес ") + lampAddress());
-        if (rollback::state() == rollback::State::Returned)
-            logWarn(F("Новая прошивка не заработала, вернулась прежняя"));
+        switch (rollback::state())
+        {
+        case rollback::State::Trial: logInfo(F("Новая прошивка на испытании")); break;
+        case rollback::State::Returned: logWarn(F("Новая прошивка не заработала, вернулась прежняя")); break;
+        case rollback::State::Settled: break;
+        }
 
         // Order matters: WiFi sets the radio mode the panel's server needs,
         // and OTA registers its callbacks before WiFi can call start() on it.
@@ -156,7 +160,9 @@ namespace net
 #ifdef LAMP_MODULES
         modules::tick(nowMs);
 #endif
+        const bool trial = rollback::state() == rollback::State::Trial;
         rollback::tick(nowMs, wifi::connected() || !wifi::configured());
+        if (trial && rollback::state() == rollback::State::Settled) logInfo(F("Новая прошивка прошла испытание"));
 
         // The panel is not pushed to: its widgets are bound to the database and
         // Settings syncs them itself. MQTT is the only subscriber to changes.

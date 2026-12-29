@@ -24,7 +24,7 @@ FLASH_BASE = 0x40200000
 # The first sector of our images: eboot of core 3.1.2, DIO, 4 MB, 40 MHz.
 BOOTLOADER = "0ce1b495ac9a113bfdedadd7abce10fc1de2e551e517cc972dd0c451e0760e75"
 
-ROM = {"SPIRead", "SPIWrite", "SPIEraseSector", "ets_printf", "ets_wdt_disable", "ets_wdt_enable",
+ROM = {"SPIRead", "SPIWrite", "SPIEraseSector", "ets_printf", "ets_wdt_disable", "ets_wdt_restore",
        "memcpy", "memset", "ets_memcpy", "ets_memset"}
 CORE = {"g_pcont", "mmu_wrap_irom_fn", "umm_init", "call_user_start"}
 IRAM = range(0x40100000, 0x4010C000)

@@ -26,25 +26,28 @@ extern "C"
     int SPIWrite(uint32_t at, const void* from, uint32_t bytes);
     int SPIEraseSector(uint32_t sector);
     int ets_printf(const char* format, ...);
-    void ets_wdt_disable();
-    void ets_wdt_enable();
+    uint32_t ets_wdt_disable(); // the mode it was in
+    void ets_wdt_restore(uint32_t mode);
 }
 
 namespace
 {
+    constexpr uint32_t kRtcUser = 0x60001200; // the bootloader's command is its first 32 words
+
     struct RomFlash
     {
         bool watchdogOff = false;
+        uint32_t watchdog = 0;
 
         ROLLBACK_INLINE bool read(uint32_t at, uint32_t* words, uint32_t bytes) { return SPIRead(at, words, bytes) == 0; }
         ROLLBACK_INLINE bool write(uint32_t at, const uint32_t* words, uint32_t bytes) { return SPIWrite(at, words, bytes) == 0; }
 
         // Checking a megabyte outlasts the watchdog, and feeding it is the
-        // SDK's business. The bootloader copies under the same pair of calls.
+        // SDK's business. The bootloader copies with it off as well.
         ROLLBACK_INLINE void pause()
         {
             if (watchdogOff) return;
-            ets_wdt_disable();
+            watchdog = ets_wdt_disable();
             watchdogOff = true;
         }
     };
@@ -58,16 +61,19 @@ extern "C" void IRAM_ATTR app_entry_redefinable(void)
         RomFlash flash;
         rollback::Record record;
         uint32_t words[rollback::kPiece / 4];
-        if (rollback::startUp(flash, record, words))
+        volatile uint32_t& power = reinterpret_cast<volatile uint32_t*>(kRtcUser)[rollback::kPowerSlot];
+        const bool powerLost = power != rollback::kPowerKept;
+        power = rollback::kPowerKept;
+        if (rollback::startUp(flash, record, words, powerLost))
         {
             ets_printf("rollback\n");
             rollback::returnCommand(words);
             for (uint32_t i = 0; i < rollback::kCommandWords; ++i)
-                reinterpret_cast<volatile uint32_t*>(0x60001200)[i] = words[i];
+                reinterpret_cast<volatile uint32_t*>(kRtcUser)[i] = words[i];
             *reinterpret_cast<volatile uint32_t*>(0x60000700) |= 0x80000000; // reset, as the bootloader does it
             while (true) {}
         }
-        if (flash.watchdogOff) ets_wdt_enable();
+        if (flash.watchdogOff) ets_wdt_restore(flash.watchdog);
     }
 
     // From here on this is the core's own version of this function

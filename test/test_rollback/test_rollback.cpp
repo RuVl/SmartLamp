@@ -92,6 +92,7 @@ namespace
         Flash flash;
         bool resuming = false; // the bootloader of PR 9354, which goes on after a power cut
         uint32_t rtc[kCommandWords] = {};
+        bool kept = false; // the guard's word in RTC memory
         uint32_t journal[kCommandWords] = {}; // ... and what it keeps in flash
 
         explicit Lamp(const std::vector<uint32_t>& f) { put(f); }
@@ -101,7 +102,7 @@ namespace
             for (size_t i = 0; i < f.size(); ++i) flash.words[i] = f[i], flash.written[i] = f[i] != kErased;
         }
 
-        void powerLoss() { memset(rtc, 0, sizeof(rtc)); }
+        void powerLoss() { memset(rtc, 0, sizeof(rtc)), kept = false; }
 
         bool holds(const std::vector<uint32_t>& f, uint32_t at = 0)
         {
@@ -134,7 +135,9 @@ namespace
             bootloader();
             Record r;
             uint32_t piece[kPiece / 4];
-            if (!startUp(flash, r, piece)) return false;
+            const bool powerLost = !kept;
+            kept = true;
+            if (!startUp(flash, r, piece, powerLost)) return false;
             returnCommand(rtc);
             return true;
         }
@@ -168,6 +171,21 @@ namespace
             uint32_t id = 0;
             readId(flash, kImage, id);
             return id;
+        }
+
+        // One start, running for so long, and what ends it.
+        enum End { Crash, Plug };
+        bool run(uint32_t ms, End end)
+        {
+            const bool returning = start();
+            if (!returning)
+            {
+                const uint32_t slot = starts() - 1;
+                if (ms != 0) flag(offsetof(Record, reached), slot);
+                if (ms >= 8000) flag(offsetof(Record, late), slot);
+            }
+            if (end == Plug) powerLoss();
+            return returning;
         }
 
         // The app's part (Rollback.cpp): the last started slot is this start's.
@@ -214,6 +232,9 @@ void test_layout_is_frozen()
     TEST_ASSERT_EQUAL(40, offsetof(Record, ordered));
     TEST_ASSERT_EQUAL(64, offsetof(Record, started));
     TEST_ASSERT_EQUAL(192, offsetof(Record, survived));
+    TEST_ASSERT_EQUAL(320, offsetof(Record, reached));
+    TEST_ASSERT_EQUAL(448, offsetof(Record, late));
+    TEST_ASSERT_EQUAL(576, offsetof(Record, excused));
 }
 
 void test_checksums()
@@ -282,7 +303,7 @@ void test_state_table()
         for (int i = 0; i < row.ordered; ++i) r.ordered[i] = 0;
         if (row.good) r.good = 0;
         if (row.badCopy) r.badCopy = 0;
-        const Decision d = decide(r, row.running);
+        const Decision d = decide(r, row.running, false);
         TEST_ASSERT_EQUAL_MESSAGE(int(row.next), int(d.next), row.what);
         TEST_ASSERT_EQUAL_MESSAGE(row.slot, d.slot, row.what);
     }
@@ -297,12 +318,12 @@ void test_no_record_no_action()
         {
             Record broken = r;
             (&broken.magic)[word] ^= 1u << bit;
-            TEST_ASSERT_TRUE(decide(broken, 2).next == Next::Run);
+            TEST_ASSERT_TRUE(decide(broken, 2, false).next == Next::Run);
         }
     memset(static_cast<void*>(&r), 0xFF, sizeof(r));
-    TEST_ASSERT_TRUE(decide(r, 2).next == Next::Run);
+    TEST_ASSERT_TRUE(decide(r, 2, false).next == Next::Run);
     memset(static_cast<void*>(&r), 0, sizeof(r));
-    TEST_ASSERT_TRUE(decide(r, 2).next == Next::Run);
+    TEST_ASSERT_TRUE(decide(r, 2, false).next == Next::Run);
 }
 
 // --- whole updates ---
@@ -414,6 +435,75 @@ void test_the_same_build_again_is_no_trial()
     TEST_ASSERT_EQUAL_HEX32(kErased, l.record().magic);
 }
 
+// --- the plug, and five short power-ons in a row (docs/first-start.md) ---
+
+void test_short_power_ons_are_no_failures()
+{
+    Lamp l = updated();
+    for (uint32_t i = 0; i < kMaxExcused; ++i) // the first of them right after the update
+    {
+        const uint32_t slot = l.starts() - 1;
+        l.flag(offsetof(Record, reached), slot);
+        l.powerLoss();
+        TEST_ASSERT_FALSE(l.start());
+        TEST_ASSERT_TRUE(l.record().excused[slot] != kErased);
+    }
+    TEST_ASSERT_TRUE(isB(l));
+    // ... and take nothing from what crashes are allowed.
+    for (uint32_t i = 1; i < kMaxFailed; ++i) TEST_ASSERT_FALSE(l.start());
+    TEST_ASSERT_TRUE(l.start());
+}
+
+void test_a_firmware_that_dies_within_seconds_is_returned()
+{
+    // By a reset: the reason given to the next start tells it from the plug.
+    for (const uint32_t ms : {0u, 1u, 7999u, 8000u, 200000u})
+    {
+        Lamp l(A);
+        l.stage(B);
+        l.save(B);
+        for (uint32_t i = 0; i < kMaxFailed; ++i) TEST_ASSERT_FALSE(l.run(ms, Lamp::Crash));
+        TEST_ASSERT_TRUE(l.start());
+        l.start();
+        TEST_ASSERT_TRUE(l.holds(A));
+    }
+    // Hung before loop() where no watchdog looks, or on for a while and of no
+    // use: all the owner can do is to switch it off and on.
+    for (const uint32_t ms : {0u, 8000u, 200000u})
+    {
+        Lamp l(A);
+        l.stage(B);
+        l.save(B);
+        for (uint32_t i = 0; i < kMaxFailed; ++i) TEST_ASSERT_FALSE(l.run(ms, Lamp::Plug));
+        TEST_ASSERT_TRUE(l.start());
+        l.start();
+        TEST_ASSERT_TRUE(l.holds(A));
+    }
+}
+
+void test_crashes_between_short_power_ons_count()
+{
+    Lamp l(A);
+    l.stage(B);
+    l.save(B);
+    for (uint32_t i = 0; i < kMaxFailed; ++i)
+    {
+        TEST_ASSERT_FALSE(l.run(1000, Lamp::Plug));
+        TEST_ASSERT_FALSE(l.run(1000, Lamp::Crash));
+    }
+    TEST_ASSERT_TRUE(l.start());
+}
+
+void test_endless_switching_returns_in_the_end()
+{
+    Lamp l(A);
+    l.stage(B);
+    l.save(B);
+    uint32_t n = 0;
+    while (!l.run(1000, Lamp::Plug)) TEST_ASSERT_LESS_THAN(kMaxStarts, ++n);
+    TEST_ASSERT_EQUAL(kMaxExcused + kMaxFailed, n);
+}
+
 // --- power lost at every flash operation ---
 
 namespace
@@ -489,7 +579,7 @@ void test_power_cut_during_a_trial_start()
     {
         Lamp l = updated();
         for (uint32_t i = 0; i < before; ++i) l.start();
-        everyCut(l, [](Lamp& x) { Record r; uint32_t p[kPiece / 4]; startUp(x.flash, r, p); },
+        everyCut(l, [](Lamp& x) { Record r; uint32_t p[kPiece / 4]; startUp(x.flash, r, p, false); },
                  [](Lamp& x) { crashUntilReturned(x, A); });
     }
     Lamp l = updated();
@@ -498,6 +588,14 @@ void test_power_cut_during_a_trial_start()
         x.flag(offsetof(Record, survived), 0);
         x.flag(offsetof(Record, good), 0);
     };
+    // An excuse noted, or not, or half: the start is still one the plug ended.
+    Lamp brief = updated();
+    brief.flag(offsetof(Record, reached), 0);
+    everyCut(brief, [](Lamp& x) { x.powerLoss(); x.start(); }, [](Lamp& x)
+    {
+        TEST_ASSERT_FALSE(x.start());
+        TEST_ASSERT_TRUE(x.record().excused[0] != kErased);
+    });
     everyCut(l, confirm, [](Lamp& x)
     {
         for (uint32_t i = 0; i < 3; ++i) TEST_ASSERT_FALSE(x.start());
@@ -543,6 +641,10 @@ int main(int, char**)
     RUN_TEST(test_update_of_an_unproven_firmware_keeps_the_proven_copy);
     RUN_TEST(test_update_of_a_proven_firmware_replaces_the_copy);
     RUN_TEST(test_the_same_build_again_is_no_trial);
+    RUN_TEST(test_short_power_ons_are_no_failures);
+    RUN_TEST(test_a_firmware_that_dies_within_seconds_is_returned);
+    RUN_TEST(test_crashes_between_short_power_ons_count);
+    RUN_TEST(test_endless_switching_returns_in_the_end);
     RUN_TEST(test_power_cut_while_saving);
     RUN_TEST(test_power_cut_during_a_trial_start);
     RUN_TEST(test_power_cut_while_the_bootloader_copies);

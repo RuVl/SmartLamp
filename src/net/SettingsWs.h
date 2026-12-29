@@ -43,6 +43,7 @@
 #include "UpdateGuard.h"
 #include "WebGuard.h"
 
+#include "app/Lamp.h"
 #include "rollback/Rollback.h"
 
 namespace net
@@ -92,7 +93,7 @@ namespace net
             if (otaRestart_)
             {
                 otaRestart_ = false;
-                rollback::beforeRestart();
+                rollback::beforeRestart([] { app::lamp().render(millis()); }); // the effect goes on
             }
             SettingsAsync::tick();
             ws_.cleanupClients();

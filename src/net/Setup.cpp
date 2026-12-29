@@ -31,9 +31,6 @@ namespace net::setup
         // After the lamp has joined, the phone is still on its access point,
         // reading the address.
         constexpr uint32_t kFarewellMs = 120 * 1000;
-        // Longer than anybody keeps the lamp on while flicking the switch, and
-        // shorter than it is on in earnest.
-        constexpr uint32_t kStayedMs = 8000;
         constexpr uint8_t kHelpPowerOns = 5;
         // The SDK builds its list of everything it heard, ~100 B a network.
         constexpr uint32_t kScanHeap = 10 * 1024;
@@ -209,7 +206,7 @@ namespace net::setup
 
     void tick(uint32_t nowMs)
     {
-        if (nowMs >= kStayedMs) hal::endPowerOns(); // once; after that a comparison
+        if (nowMs >= hal::kStayedMs) hal::endPowerOns(); // once; after that a comparison
 
         if (app::lamp().consumeHelp()) help();
         if (g_help.length != 0 && !g_help.active(nowMs))

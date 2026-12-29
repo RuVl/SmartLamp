@@ -694,7 +694,11 @@ namespace net::web
         }
         if (pending == Pending::Erase)
         {
-            if (hal::requestWipe()) ESP.restart(); // the next start erases
+            if (hal::requestWipe()) // the next start erases
+            {
+                rollback::beforeRestart();
+                ESP.restart();
+            }
             logError(F("Стереть настройки не удалось: ошибка флеша"));
             return;
         }

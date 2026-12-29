@@ -79,11 +79,13 @@ namespace rollback
     // A flash that fails to answer or to write ends in "run": that is what the
     // lamp did before there was a guard.
     template <class F>
-    ROLLBACK_INLINE bool startUp(F& f, Record& r, uint32_t* piece)
+    ROLLBACK_INLINE bool startUp(F& f, Record& r, uint32_t* piece, bool powerLost)
     {
         uint32_t running;
         if (!f.read(kJournal, &r.magic, sizeof(r)) || !readId(f, kImage, running)) return false;
-        const Decision d = decide(r, running);
+        const Decision d = decide(r, running, powerLost);
+        // Before this start is noted: from then on it is the one judged.
+        if (d.excuse) setFlag(f, offsetof(Record, excused), d.slot - 1);
         switch (d.next)
         {
         case Next::Run: return false;
@@ -115,15 +117,14 @@ namespace rollback
 
         uint32_t* const from = pieces;
         uint32_t* const to = pieces + kPiece / 4;
-        Record next;
-        for (uint32_t i = 0; i < sizeof(next) / 4; ++i) (&next.magic)[i] = kErased;
+        uint32_t savedId, copyCrc;
 
         if (onTrial(r, running) && copyIntact(f, r.copyCrc, from))
         {
             // The running firmware has not proved itself yet. The copy holds
             // the last one that did, and stays.
-            next.savedId = r.savedId;
-            next.copyCrc = r.copyCrc;
+            savedId = r.savedId;
+            copyCrc = r.copyCrc;
             if (!f.erase(kJournal)) return false;
         }
         else
@@ -154,16 +155,19 @@ namespace rollback
                 }
                 f.pause();
             }
-            next.copyCrc = ~crc;
-            if (!copyIntact(f, next.copyCrc, from)) return false;
-            next.savedId = running;
+            copyCrc = ~crc;
+            if (!copyIntact(f, copyCrc, from)) return false;
+            savedId = running;
         }
-        next.magic = kMagic;
-        next.format = kFormat;
-        next.trialId = trialId;
-        next.copySize = kImageSize;
-        next.headCrc = headCrc(next);
-        if (!f.write(kJournal, &next.magic, (kHeadWords + 1) * 4)) return false;
+        // In the caller's record: two of them are too much for the loop() stack.
+        r.magic = kMagic;
+        r.format = kFormat;
+        r.savedId = savedId;
+        r.trialId = trialId;
+        r.copySize = kImageSize;
+        r.copyCrc = copyCrc;
+        r.headCrc = headCrc(r);
+        if (!f.write(kJournal, &r.magic, (kHeadWords + 1) * 4)) return false;
         return f.read(kJournal, &r.magic, sizeof(r)) && valid(r) && r.trialId == trialId;
     }
 }

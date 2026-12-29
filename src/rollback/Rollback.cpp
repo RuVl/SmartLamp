@@ -8,6 +8,7 @@ extern "C" {
 }
 
 #include "Flow.h"
+#include "hal/PowerOns.h"
 
 namespace rollback
 {
@@ -32,15 +33,17 @@ namespace rollback
 
         State g_state = State::Settled;
         uint32_t g_slot = 0;      // this start's place in the record
-        bool g_survived = false;
+        bool g_reached = false, g_late = false, g_survived = false;
 
-        void survived()
+        // Once per start: a word of flash is written once.
+        void note(bool& noted, uint32_t offset)
         {
-            if (g_survived) return;
-            g_survived = true;
+            if (noted) return;
+            noted = true;
             SdkFlash f;
-            setFlag(f, offsetof(Record, survived), g_slot);
+            setFlag(f, offset, g_slot);
         }
+        void survived() { note(g_survived, offsetof(Record, survived)); }
     }
 
     void begin()
@@ -55,6 +58,12 @@ namespace rollback
             return;
         }
         if (!onTrial(r, running)) return;
+        if (r.started[0] == kErased)
+        {
+            // Without its mark there is no trial, whatever the record says.
+            Serial.println(F("rollback: the guard has not counted this start"));
+            return;
+        }
         g_state = State::Trial;
         while (g_slot + 1 < kMaxStarts && r.started[g_slot + 1] != kErased) ++g_slot;
         Serial.printf_P(PSTR("rollback: new firmware on trial, start %u\n"), unsigned(g_slot + 1));
@@ -62,7 +71,10 @@ namespace rollback
 
     void tick(uint32_t nowMs, bool online)
     {
-        if (g_state != State::Trial || nowMs < kWellMs) return;
+        if (g_state != State::Trial) return;
+        note(g_reached, offsetof(Record, reached));
+        if (nowMs >= hal::kStayedMs) note(g_late, offsetof(Record, late));
+        if (nowMs < kWellMs) return;
         survived(); // no WiFi is no verdict: the router may be the one that is off
         if (!online) return;
         SdkFlash f;

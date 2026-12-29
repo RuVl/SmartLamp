@@ -44,6 +44,19 @@ namespace rollback
     constexpr uint32_t kMaxOrders = 3;
     constexpr uint32_t kMaxStarts = 32;
 
+    // Five short power-ons in a row are how the owner asks for the lamp's
+    // password (hal/PowerLog.h): a start ended by the plug within seconds says
+    // nothing about the firmware. Two such gestures are let pass. Whoever goes
+    // on switching has a lamp that does not do what it should, although it
+    // neither crashes nor trips the watchdog, and gets the previous firmware.
+    constexpr uint32_t kMaxExcused = 10;
+
+    // A word of RTC memory (its number among the user's 128): there after any
+    // reset, gone with the power. The guard leaves it at every start. Past the
+    // bootloader's command, the module guard's words and the self-update's.
+    constexpr uint32_t kPowerSlot = 52;
+    constexpr uint32_t kPowerKept = 0x4B455054;
+
     // A flag is one word, written once between erases: a second write to the
     // same word is not safe on every flash chip (PUYA). Any value but kErased
     // counts as set, so a flag cut off half way is a flag.
@@ -64,9 +77,12 @@ namespace rollback
         uint32_t spare2[3];
         uint32_t started[kMaxStarts];
         uint32_t survived[kMaxStarts]; // that start ran for long enough, or ended on purpose
+        uint32_t reached[kMaxStarts];  // it got through setup() and into loop()
+        uint32_t late[kMaxStarts];     // it was on for longer than a short power-on
+        uint32_t excused[kMaxStarts];  // the plug ended it before that: no failure
     };
     constexpr uint32_t kHeadWords = offsetof(Record, headCrc) / 4;
-    static_assert(sizeof(Record) == 80 * 4 && sizeof(Record) <= kSector, "the layout is shared between firmwares");
+    static_assert(sizeof(Record) == 176 * 4 && sizeof(Record) <= kSector, "the layout is shared between firmwares");
 
 // The guard runs before the flash cache is on, and may not call anything that
 // is not in RAM: its parts have to be inlined into it, not merely may.
@@ -118,6 +134,7 @@ namespace rollback
     {
         Next next;
         uint32_t slot; // the flag to set: of started[] or ordered[]
+        bool excuse;   // set excused[] of the start before this one first
     };
 
     // On trial means exactly the build the record names. Anything else that is
@@ -128,23 +145,38 @@ namespace rollback
         return valid(r) && running == r.trialId && running != r.savedId && r.good == kErased;
     }
 
-    ROLLBACK_INLINE Decision decide(const Record& r, uint32_t running)
+    // `powerLost`: what ended the previous start was the plug, not a crash, the
+    // watchdog or a restart. That is known only now, by the start after it. A
+    // firmware that dies in its first seconds comes back by a reset, with the
+    // power on, so each of its deaths counts however early it is; one that
+    // hangs before loop() where no watchdog looks is counted by reached[].
+    ROLLBACK_INLINE Decision decide(const Record& r, uint32_t running, bool powerLost)
     {
-        if (!onTrial(r, running)) return {Next::Run, 0};
-        uint32_t starts = 0, failed = 0;
+        if (!onTrial(r, running)) return {Next::Run, 0, false};
+        uint32_t starts = 0, failed = 0, excused = 0;
         for (uint32_t i = 0; i < kMaxStarts; ++i)
         {
             if (r.started[i] == kErased) continue;
             starts = i + 1;
-            failed += r.survived[i] == kErased;
+            if (r.survived[i] != kErased) continue;
+            if (r.excused[i] != kErased) ++excused;
+            else ++failed;
+        }
+        bool excuse = false;
+        if (starts != 0 && powerLost && excused < kMaxExcused)
+        {
+            const uint32_t last = starts - 1;
+            excuse = r.survived[last] == kErased && r.excused[last] == kErased &&
+                     r.reached[last] != kErased && r.late[last] == kErased;
+            failed -= excuse;
         }
         if (failed >= kMaxFailed)
         {
             const uint32_t n = orders(r);
-            if (r.badCopy != kErased || n >= kMaxOrders) return {Next::Run, 0};
-            return {Next::Return, n};
+            if (r.badCopy != kErased || n >= kMaxOrders) return {Next::Run, 0, false};
+            return {Next::Return, n, false};
         }
-        if (starts == kMaxStarts) return {Next::Settle, 0};
-        return {Next::Count, starts};
+        if (starts == kMaxStarts) return {Next::Settle, 0, excuse};
+        return {Next::Count, starts, excuse};
     }
 }

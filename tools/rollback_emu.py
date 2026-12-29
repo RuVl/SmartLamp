@@ -12,7 +12,7 @@ bekensim: https://github.com/openshwprojects/BekenEmulator at 8b46268 with
 tools/bekensim.patch (I2S registers, illegal instructions, a log of flash writes, a power cut at the
 n-th of them). bootrom.bin: the ESP8266 mask ROM, jcmvbkbc/esp-elf-rom.
 Neither is part of this repository. `--eboot FILE` puts another bootloader into
-the images. Needs the build of env d1_mini_guard; no network, no lamp.
+the images. Needs the build of env d1_mini; no network, no lamp.
 """
 import argparse
 import json
@@ -93,14 +93,16 @@ def on_trial(good, bad, failures=0):
 
 class Record:
     def __init__(self, flash):
-        w = struct.unpack_from("<80I", flash, JOURNAL)
+        w = struct.unpack_from("<176I", flash, JOURNAL)
         n = lambda a, b: sum(x != 0xFFFFFFFF for x in w[a:b])
         self.saved, self.trial = w[2], w[3]
         self.good, self.bad_copy, self.ordered = n(8, 9), n(9, 10), n(10, 13)
         self.started, self.survived = n(16, 48), n(48, 80)
+        self.reached, self.late, self.excused = n(80, 112), n(112, 144), n(144, 176)
 
     def __str__(self):
-        return (f"starts {self.started}, survived {self.survived}, good {self.good}, "
+        return (f"starts {self.started}, survived {self.survived}, reached loop() {self.reached}, "
+                f"past 8 s {self.late}, excused {self.excused}, good {self.good}, "
                 f"bad copy {self.bad_copy}, ordered {self.ordered}")
 
 
@@ -149,6 +151,16 @@ class Lamp:
                 raise SystemExit(f"no {t!r} on the UART; the end of it:\n{out[-1500:]}")
             time.sleep(0.05)
 
+    def noted(self, slot, seconds=300):
+        """Waits for the firmware's word that this start got into loop()."""
+        at, end = JOURNAL + 80 * 4 + slot * 4, time.time() + seconds
+        while time.time() < end:
+            if os.path.exists(self.ops) and any(int(l.split()[2], 16) == at for l in open(self.ops) if len(l.split()) == 4):
+                return
+            time.sleep(0.05)
+        self.off()
+        raise SystemExit(f"start {slot + 1} never got into loop():\n{self.uart()[-1500:]}")
+
     def off(self):
         """Pulls the plug; the flash as it is then."""
         if self.proc.poll() is None:
@@ -179,6 +191,7 @@ def http(args, path, body=None, headers=None, timeout=300):
 
 ALIVE = "state: power="  # printed at the end of setup()
 RETURNED = "вернулась прежняя"
+HELP = "показываю сеть и пароль лампы"  # after five short power-ons (src/net/Setup.cpp)
 ORDER = "\nrollback\r"  # the guard
 COPIED = "0\r\nld"      # the bootloader, after "cp:" and possibly "B"
 
@@ -297,17 +310,28 @@ def trial(args, good, symbols):
 
 
 def switching(args, good, symbols):
-    """The plug pulled after a second, again and again; and a copy that is damaged."""
+    """The plug pulled after a second, five times: the password, not the return. And a damaged copy."""
     new = working(good)
     flash, first = on_trial(good, new)
     for n in range(5):
         lamp = Lamp(args, flash)
-        lamp.until(ALIVE)
+        lamp.noted(n)
+        if n == 4:
+            lamp.until(HELP)
         flash = lamp.off()
-        expect(Record(flash).started == n + 1, f"start {n + 1} is on record")
+        r = Record(flash)
+        expect(r.started == n + 1 and r.excused == n and not r.late, str(r))
+    lamp = Lamp(args, flash)
+    lamp.noted(5)
+    out, after = lamp.uart(), lamp.off()
+    r = Record(after)
+    expect(ORDER not in out and after[:len(new)] == new and r.excused == 5, f"the new firmware stays: {r}")
+
+    # On for longer than that, and switched off all the same: of no use to anybody.
+    flash, first = on_trial(good, new, failures=5)
     lamp = Lamp(args, flash)
     lamp.until(ORDER, COPIED, ALIVE, seconds=120)
-    expect(lamp.off()[:IMAGE] == first, "the sixth power-on brings the previous firmware back")
+    expect(lamp.off()[:IMAGE] == first, "five failures and a power-on bring the previous firmware back")
 
     broken = bytearray(on_trial(good, new, failures=5)[0])
     broken[COPY + 0x5000] ^= 1
@@ -365,7 +389,7 @@ def main():
     p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
     p.add_argument("--emulator")
     p.add_argument("--rom")
-    p.add_argument("--build", default=os.path.join(ROOT, ".pio", "build", "d1_mini_guard"))
+    p.add_argument("--build", default=os.path.join(ROOT, ".pio", "build", "d1_mini"))
     p.add_argument("--symbols", help="nm's output for firmware.elf, if nm is not at hand")
     p.add_argument("--eboot", help="4096 bytes to put into the first sector")
     p.add_argument("--work", default="out/rollback", help="a directory for flash images and logs")
