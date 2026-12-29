@@ -1,0 +1,83 @@
+# A pull request that sends an effect: store/community/<Name>.cpp. The code is a
+# stranger's, so: `pull_request`, never `pull_request_target`; a token that can
+# only read; no secrets, no environment, no cache. The tools that judge the
+# effect come from the branch it is sent to - a request cannot bring its own.
+name: Эффект
+
+on:
+  pull_request:
+    paths: ["store/community/**"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail, which the default shell does not have
+
+concurrency:
+  group: effect-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Проверка эффекта
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+      REQUEST: ${{ github.event.pull_request.number }}
+      PLATFORMIO_NO_ANSI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Взять из запроса только эффекты
+        run: |
+          git fetch --no-tags origin "+refs/pull/$REQUEST/head:refs/remotes/request"
+          mkdir "$RUNNER_TEMP/sent"
+          bad=0
+          while IFS= read -r -d '' file; do
+            if [[ ! $file =~ ^store/community/[A-Z][A-Za-z0-9]{1,30}\.cpp$ ]]; then
+              bad=1
+            elif git cat-file -e "refs/remotes/request:$file" 2>/dev/null; then
+              git show "refs/remotes/request:$file" > "$RUNNER_TEMP/sent/${file##*/}"
+            fi
+          done < <(git diff -z --no-renames --name-only "$BASE...refs/remotes/request")
+          if [[ $bad = 1 ]]; then
+            echo "В запросе есть и другие файлы. Эффект присылают отдельно: только store/community/Имя.cpp" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv tool install --with-requirements .github/requirements.txt platformio==6.2.0
+      - run: |
+          pio pkg install -g -p platformio/espressif8266@4.2.1
+          pio pkg install -e d1_mini
+      - name: Песочница
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          # Ubuntu 24.04 lets only listed programs make a sandbox without root.
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --unshare-all true
+      - name: Проверить
+        run: |
+          failed=0
+          for file in "$RUNNER_TEMP"/sent/*.cpp; do
+            [[ -e $file ]] || continue
+            cp "$file" store/community/
+            uv run tools/store_review.py "store/community/${file##*/}" || failed=1
+          done
+          cat out/review/*/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: preview
+          path: out/review
+          if-no-files-found: ignore
+          retention-days: 30
