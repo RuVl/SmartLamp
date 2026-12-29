@@ -33,6 +33,7 @@
 #include "core/Env.h"
 #include "core/Registry.h"
 #include "hal/Database.h"
+#include "hal/PowerOns.h"
 #include "hal/Storage.h"
 
 namespace net::web
@@ -85,7 +86,9 @@ namespace net::web
             None,
             WifiReconnect,
             MqttReconnect,
-            Restart
+            Restart,
+            AskErase,
+            Erase
         };
         Pending g_pending = Pending::None;
 
@@ -388,6 +391,10 @@ namespace net::web
 
             if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
             if (b.Button(kIdRestart, "Применить имя и перезагрузить")) g_pending = Pending::Restart;
+            if (b.Button(kIdErase, F("Стереть всё и начать заново"))) g_pending = Pending::AskErase;
+            // Its question comes with the update that opens it, not in every page.
+            bool sure = false;
+            if (b.Confirm(kIdEraseSure, "", &sure) && sure) g_pending = Pending::Erase;
             // The full journal lives here only; the WiFi and MQTT pages get
             // their own short ones - every Log widget is its buffer's size in
             // the page and in each pushLog() packet, see docs/memory.md.
@@ -441,6 +448,19 @@ namespace net::web
         const Pending pending = g_pending;
         g_pending = Pending::None;
         if (pending == Pending::None) return;
+        if (pending == Pending::AskErase)
+        {
+            settings.updater().update(kIdEraseSure,
+                F("Лампа забудет WiFi, пароли и настройки и покажет новый пароль, как из коробки. "
+                  "Установленные эффекты останутся. Свет погаснет, это займёт до минуты."));
+            return;
+        }
+        if (pending == Pending::Erase)
+        {
+            if (hal::requestWipe()) ESP.restart(); // the next start erases
+            logError(F("Стереть настройки не удалось: ошибка флеша"));
+            return;
+        }
 
         hal::storage().flush(); // the panel edited the database; keep the change
         switch (pending)
@@ -448,7 +468,7 @@ namespace net::web
             case Pending::WifiReconnect: wifi::reconnect(); break;
             case Pending::MqttReconnect: mqtt::reconnect(); break;
             case Pending::Restart: ESP.restart(); break;
-            case Pending::None: break;
+            default: break;
         }
     }
 

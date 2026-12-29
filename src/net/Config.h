@@ -53,6 +53,8 @@ namespace net
     constexpr size_t kIdWifiReconnect = "ui_wifi_reconnect"_h;
     constexpr size_t kIdMqttReconnect = "ui_mqtt_reconnect"_h;
     constexpr size_t kIdRestart = "ui_restart"_h;
+    constexpr size_t kIdErase = "ui_erase"_h;
+    constexpr size_t kIdEraseSure = "ui_erase_sure"_h;
     constexpr size_t kIdCheck = "ui_check"_h;
 
     // "lamp-a4f2" from the MAC until the owner names it in the panel.

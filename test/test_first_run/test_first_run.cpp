@@ -203,6 +203,44 @@ void test_the_count_survives_a_full_sector_and_torn_marks()
     TEST_ASSERT_EQUAL(2, plug(ram, false));
 }
 
+// ---- erase everything ----
+
+void test_a_wipe_is_asked_for_by_one_word()
+{
+    using W = hal::Wipe<Ram>;
+    Ram ram; // somebody else's data, the magic word among it
+    ram.w[1023] = W::kWanted;
+    TEST_ASSERT_FALSE(W::wanted(ram));
+    TEST_ASSERT_TRUE(W::request(ram));
+    TEST_ASSERT_TRUE(W::wanted(ram));
+    ram.erase(); // done
+    TEST_ASSERT_FALSE(W::wanted(ram));
+
+    // Beside the log of power-ons, which goes on.
+    plug(ram, true);
+    plug(ram, false);
+    TEST_ASSERT_TRUE(W::request(ram));
+    TEST_ASSERT_EQUAL(2, plug(ram, false));
+
+    // The plug was pulled while the word was written: not a request, and it
+    // can be asked for again.
+    ram.erase();
+    plug(ram, true);
+    ram.w[1023] = W::kWanted | 0xFFFF0000;
+    TEST_ASSERT_FALSE(W::wanted(ram));
+    TEST_ASSERT_TRUE(W::request(ram));
+}
+
+void test_the_log_never_looks_like_a_wipe()
+{
+    Ram ram;
+    for (int i = 0; i < 6000; ++i)
+    {
+        plug(ram, i % 3 != 0);
+        TEST_ASSERT_EQUAL_HEX32(hal::PowerLog<Ram>::kFree, ram.w[1023]);
+    }
+}
+
 // ---- networks ----
 
 void test_networks_are_sorted_and_listed_once()
@@ -320,6 +358,8 @@ int main()
     RUN_TEST(test_made_passwords_are_typeable_and_differ);
     RUN_TEST(test_a_stuck_generator_byte_is_skipped);
     RUN_TEST(test_only_a_made_password_is_shown_in_groups);
+    RUN_TEST(test_a_wipe_is_asked_for_by_one_word);
+    RUN_TEST(test_the_log_never_looks_like_a_wipe);
     RUN_TEST(test_ota_never_listens_behind_the_public_password);
     RUN_TEST(test_five_quick_power_ons_are_counted);
     RUN_TEST(test_ordinary_use_never_adds_up);

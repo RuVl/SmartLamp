@@ -19,7 +19,7 @@ namespace hal
     class PowerLog
     {
     public:
-        static constexpr uint16_t kWords = 1024;
+        static constexpr uint16_t kWords = 1023; // the last word is Wipe's
         static constexpr uint32_t kFree = 0xFFFFFFFF;
         static constexpr uint32_t kHead = 0x50574C31; // "PWL1": the sector is ours
         static constexpr uint32_t kOn = 0x4F4E4F4E;
@@ -79,5 +79,30 @@ namespace hal
 
         Sector& sector_;
         uint16_t next_;
+    };
+
+    // "Erase everything and start anew", as one word in the same sector. The
+    // erasing takes seconds, and the plug may be pulled in the middle: it is
+    // done at the start of the lamp, by this word, which goes last. So there is
+    // either the lamp as it was or, however many starts it takes, a new one.
+    template <typename Sector>
+    struct Wipe
+    {
+        static constexpr uint16_t kAt = PowerLog<Sector>::kWords;
+        static constexpr uint32_t kWanted = 0x45504957; // "WIPE"
+
+        // The sector may hold a stranger's data, hence both words.
+        static bool wanted(Sector& s) { return s.read(0) == PowerLog<Sector>::kHead && s.read(kAt) == kWanted; }
+
+        static bool request(Sector& s)
+        {
+            if (s.read(0) != PowerLog<Sector>::kHead || s.read(kAt) != PowerLog<Sector>::kFree)
+            {
+                s.erase(); // not ours, or a request cut short by the plug
+                s.write(0, PowerLog<Sector>::kHead);
+            }
+            s.write(kAt, kWanted);
+            return wanted(s);
+        }
     };
 }
