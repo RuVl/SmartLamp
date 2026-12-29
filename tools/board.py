@@ -113,6 +113,7 @@ class Board:
             f.flash_defl_block(packed[n:n + f.FLASH_WRITE_SIZE], n // f.FLASH_WRITE_SIZE, timeout=30)
         if self.md5(at, len(data)) != hashlib.md5(data).hexdigest():
             raise SystemExit(f"{at:#x}: written wrong")
+        time.sleep(0.5)  # a USB controller died in the middle of these transfers once
 
     def md5(self, at, size):
         return self.flash().flash_md5sum(at, size)
@@ -337,6 +338,34 @@ def rollback(b, builds):
         expect(r.started == 5 and r.ordered == 1 and not r.good, "five starts, ordered once")
         with open(os.path.join(b.work, f"rollback-{name}-{'hang' if code == images.HANG else 'crash'}.txt"), "w") as f:
             f.write(out)
+
+
+def returns(b, builds):
+    """The return, again and again: does it always come, and does anything else restart on the way?"""
+    was = settled(b, builds)
+    before = b.md5(0, IMAGE)
+    for n in range(b.args.rounds):
+        hang = n % 3 == 2
+        install(b, builds.crash("setup", images.HANG if hang else images.ILL))
+        began = time.monotonic() - b.t0
+        # A crash restarts through the SDK, the watchdog of a hang resets the chip.
+        b.boot_speed(not hang)
+        ordered = b.until("\nrollback\r", seconds=120, after=b.at)
+        copied = b.until("0\r\nld", seconds=30, after=b.at) if ordered else None
+        b.boot_speed(False)
+        after = b.at
+        up = b.until(images.RETURNED, seconds=60, after=after)
+        reason = re.findall(r"reset: ([^\r\n]*)", b.text[after:])
+        b.listen(1)
+        r, now = b.record(), b.md5(0, IMAGE)
+        say("return", round=n + 1, kind="hang" if hang else "crash",
+            five_starts_s=ordered and round(ordered - began, 1), copy_s=copied and round(copied - ordered, 1),
+            start_s=up and copied and round(up - copied, 1), last_reset=reason[:1], record=str(r))
+        expect(up is not None and now == before and r.started == 5 and r.ordered == 1, f"round {n + 1}: back by itself")
+        expect(not any("Watchdog" in x for x in reason) , f"round {n + 1}: no watchdog reset after the copy")
+        if up is None:
+            raise SystemExit(b.text[after - 200:][-1500:])
+        expect(state(b.text) == was, f"settings: {state(b.text)}")
 
 
 def accepted(b, builds):
@@ -583,7 +612,7 @@ def leave(b, builds):
     b.need(ALIVE, seconds=60)
 
 
-SCENARIOS = {f.__name__: f for f in (rollback, accepted, switching, cuts, first_start, power_ons, wipe, heap, access_point, leave)}
+SCENARIOS = {f.__name__: f for f in (returns, rollback, accepted, switching, cuts, first_start, power_ons, wipe, heap, access_point, leave)}
 
 
 def main():
@@ -595,6 +624,7 @@ def main():
     p.add_argument("--module", help="an effect module (tools/module.py build), for the scenarios with settings")
     p.add_argument("--eboot", help="a file that starts with another bootloader, for `cuts`")
     p.add_argument("--cuts", type=int, default=36, help="moments per bootloader")
+    p.add_argument("--rounds", type=int, default=12, help="of `returns`; every third is a hang")
     p.add_argument("--work", default="out/board", help="a directory for the logs")
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)

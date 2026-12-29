@@ -29,6 +29,7 @@ extern "C"
     int ets_printf(const char* format, ...);
     uint32_t ets_wdt_disable(); // the mode it was in
     void ets_wdt_restore(uint32_t mode);
+    void ets_wdt_enable(uint32_t mode, uint32_t time, uint32_t time2);
 }
 
 namespace
@@ -76,6 +77,11 @@ extern "C" void IRAM_ATTR app_entry_redefinable(void)
             // which no emulator shows. This is how the SDK restarts: into the
             // ROM's reset vector, once the flash has taken the last mark.
             Wait_SPI_Idle(flashchip);
+            // About 13 s. The stock bootloader switches the watchdog on after
+            // the copy without setting its time. After a watchdog or a reset
+            // from outside that is zero, and the firmware just brought back
+            // would be cut short at once and start a second time.
+            ets_wdt_enable(4, 12, 12);
             reinterpret_cast<void (*)()>(0x40000080)();
             while (true) {}
         }
