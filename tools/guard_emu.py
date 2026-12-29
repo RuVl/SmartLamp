@@ -192,10 +192,15 @@ def ota(args, image):
     c = http.client.HTTPConnection("127.0.0.1", args.port, timeout=900)
     c.request("POST", f"/ota?auth={sc.slm.su_hash(args.password)}", body,
               {"Content-Type": f"multipart/form-data; boundary={edge}"})
-    r = c.getresponse()
-    text = r.read().decode()
-    c.close()
-    return r.status, text
+    try:
+        r = c.getresponse()
+        return r.status, r.read().decode()
+    except http.client.RemoteDisconnected:
+        # The emulator's forwarding may drop what it still holds when the lamp
+        # restarts, two seconds after its answer (--pcap-ip shows it leave).
+        return 0, "lost on the way"
+    finally:
+        c.close()
 
 
 def upload(args):
@@ -218,7 +223,7 @@ def upload(args):
             m.until(lambda: "Прошивка не поставлена: " + answer in m.uart(), "the line in the journal", 60)
             expect(m.uart().count("reset: ") == 1, "no restart")
         code, answer = ota(args, other)
-        expect(code == 200, f"a good one: {code} {answer}")
+        expect(code in (200, 0), f"a good one: {code} {answer}")
         m.until(lambda: "cp:" in m.uart() and len(m.starts()) == 2, "the new firmware", 900)
         expect(m.off()[:len(other)] == other, "the new firmware is in place")
 

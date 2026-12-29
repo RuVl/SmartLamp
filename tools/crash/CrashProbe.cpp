@@ -7,6 +7,7 @@
 
 #include <Arduino.h>
 #include <FastLED.h>
+#include <cont.h>
 
 #include "app/Keys.h"
 #include "core/Registry.h"
@@ -22,11 +23,16 @@ namespace
 
     void illegal() { __asm__ __volatile__("ill"); }
 
-    __attribute__((noinline)) uint32_t deeper(uint32_t n)
+    // Fills the 4 KB loop() has and the guard word below them, no more: under it
+    // lies what the core's crash dump needs, and with that gone the emulator
+    // gives up on the dump, where the chip's watchdog would end it.
+    __attribute__((noinline)) uint32_t deeper()
     {
-        volatile uint8_t frame[256];
-        for (uint32_t i = 0; i < sizeof(frame); ++i) frame[i] = uint8_t(n + i);
-        return n == 0 ? 0 : deeper(n - 1) + frame[n];
+        volatile uint8_t frame[64];
+        const auto* const floor = reinterpret_cast<const uint8_t*>(&g_pcont->stack_guard1);
+        for (volatile uint8_t& b : frame)
+            if (const_cast<const uint8_t*>(&b) >= floor) b = 0x55;
+        return const_cast<const uint8_t*>(frame) > floor ? deeper() + frame[0] : 0;
     }
 
     // What the owner chose: it is saved, and crashes.
@@ -44,7 +50,7 @@ namespace
             {
             case Render: illegal(); break;
             case Abort: abort();
-            case Stack: sum_ += deeper(20); break; // 4 KB is all loop() has
+            case Stack: sum_ += deeper(); break;
             case NoMemory: sum_ += *new uint8_t[60000]; break;
             case Hang: while (true) {}
             case Restart: ESP.restart(); break;

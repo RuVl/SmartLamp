@@ -16,6 +16,7 @@ Branch `dev` is the v2 rebuild; `main` holds the previous, superseded implementa
 pio run                     # firmware (env d1_mini)
 pio run -e d1_mini_mem      # the same with heap telemetry, see docs/memory.md
 pio run -e d1_mini_all      # the same with the store's effects built in, for the bench
+# d1_mini_crash is for the emulator only (tools/guard_emu.py): it crashes on purpose
 python3 tools/module.py build Aurora --sign <key.pem>   # an effect as a module, see docs/effect-store.md
 pio test -e native          # core tests on the host - run these before touching core/
 pio run -e sim && .pio/build/sim/program   # effect preview at http://localhost:8266
