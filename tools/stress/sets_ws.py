@@ -9,7 +9,7 @@ Commands:
     set KEY VALUE              KEY: app key (lamp|brgt), widget id or db key by name (ui_category,
                                ui_effect, wifi_ssid, mqtt_host, ...),
                                or effect param as "Effect.param" (paramKey FNV-1a)
-    click LABEL                press a button ("Переподключить" etc. - hash of label text)
+    click LABEL                press a button ("Подключить" etc. - hash of label text)
     spam Effect.param MIN MAX N DELAY_MS    slider spam
     effects N DELAY_MS         walk the catalogue N steps through the category + effect Selects
     twin                       open a second client that only pings (run in a second process)
