@@ -1,9 +1,11 @@
-#include "hal/Button.h"
+#include "SimTouch.h"
 
 namespace hal
 {
     namespace
     {
+        Gesture g_next = Gesture::None;
+
         class SimButton final : public Button
         {
         public:
@@ -11,10 +13,14 @@ namespace hal
 
             Gesture poll() override
             {
-                return Gesture::None;
+                const Gesture g = g_next;
+                g_next = Gesture::None;
+                return g;
             }
         };
     }
+
+    void simTouch(Gesture g) { g_next = g; }
 
     Button& button()
     {

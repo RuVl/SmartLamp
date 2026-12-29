@@ -18,6 +18,7 @@
 #include "app/Lamp.h"
 #include "core/Env.h"
 #include "core/Registry.h"
+#include "sim/hal/SimTouch.h"
 #include "sim/ModuleStore.h"
 
 // Generated from src/sim/index.html by src/sim/page.py (pre-build script).
@@ -152,6 +153,9 @@ std::string HttpServer::stateJson() const
     doc["on"] = lamp.isOn();
     doc["brightness"] = lamp.brightness();
     doc["limit"] = lamp.currentLimit();
+    doc["favourite"] = lamp.effect() != nullptr && lamp.favourites().has(lamp.effect()->id());
+    doc["carousel"] = lamp.carousel();
+    doc["shuffle"] = lamp.shuffle();
     // The lamp's render() timing (app::Lamp::RenderCost), here in host
     // microseconds: an order of magnitude below the board's. For a device
     // estimate, tools/preview.py perf.
@@ -333,6 +337,23 @@ void HttpServer::handleRequest(int fd, const Request& r)
         const size_t eq = body.find('=');
         if (eq != std::string::npos)
             lamp.setParam(body.substr(0, eq).c_str(), body.c_str() + eq + 1);
+        noContent(fd);
+    }
+    else if (post && (path == "/api/favourite" || path == "/api/carousel" || path == "/api/shuffle"))
+    {
+        // As MQTT's cmd/favourite, cmd/carousel (minutes) and cmd/shuffle.
+        const int v = atoi(body.c_str());
+        if (path == "/api/favourite") lamp.setFavourite(v != 0);
+        else if (path == "/api/carousel") lamp.setCarousel(v);
+        else lamp.setShuffle(v != 0);
+        noContent(fd);
+    }
+    else if (post && path == "/api/touch")
+    {
+        // The number of taps: the pad's gestures without the pad.
+        const int taps = atoi(body.c_str());
+        if (taps >= 1 && taps <= 3)
+            hal::simTouch(taps == 1 ? hal::Gesture::Click : taps == 2 ? hal::Gesture::DoubleClick : hal::Gesture::TripleClick);
         noContent(fd);
     }
     else if (post && path == "/api/text")

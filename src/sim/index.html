@@ -241,6 +241,8 @@
     <select id="cat"></select>
     <label for="fx">Эффект</label>
     <select id="fx"></select>
+    <label>Касание <small>как по лампе</small></label>
+    <div id="touch"><button class="press" value="1">1</button> <button class="press" value="2">2</button> <button class="press" value="3">3</button></div>
     <label for="br">Яркость <span id="bv"></span>%</label>
     <input id="br" type="range" min="1" max="100">
     <div id="params"></div>
@@ -807,6 +809,7 @@
     document.getElementById('tLed').onchange = e => settings.led = e.target.checked;
     document.getElementById('tDiffuser').onchange = e => settings.diffuser = e.target.checked;
     document.getElementById('tShade').onchange = e => settings.shade = e.target.checked;
+    document.getElementById('touch').onclick = e => e.target.value && query('/api/touch', e.target.value);
     document.getElementById('tLimit').onchange = e => query('/api/limit', e.target.checked ? 3000 : 0);
 
     load();
