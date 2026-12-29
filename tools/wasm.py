@@ -62,8 +62,8 @@ FLAGS = [
     "-DEFFECT_ARENA_SIZE=768", "-DLED_CURRENT_LIMIT_MA=3000", "-DFASTLED_STUB_IMPL",
 ]
 # GCC, the lamp's compiler, does not count a constexpr table used only in a
-# static_assert as unused.
-WARN = ["-Wall", "-Wextra", "-Wno-unused-const-variable"]
+# static_assert as unused, nor asks for braces around every nested member.
+WARN = ["-Wall", "-Wextra", "-Wno-unused-const-variable", "-Wno-missing-braces"]
 LINK = [
     "-mexec-model=reactor", "-Wl,--gc-sections", "-Wl,--strip-all", "-Wl,--no-entry",
     # The deepest effect frame is a few hundred bytes; the rest is margin.
