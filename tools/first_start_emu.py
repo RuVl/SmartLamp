@@ -36,6 +36,8 @@ ALIVE = "\nWiFi: "  # the network part of the start is under way
 CONNECTED = "WiFi: подключено, IP "
 AP_OPEN = "сети нет, точка доступа открыта"
 HELP = "показываю пароль лампы"
+STALL = "цикл стоял"  # no frame for a while
+SDK, SDK_END = 0x3FD000, 0x400000  # where the SDK keeps the network and the key it made of it
 
 
 def crc32(data):
@@ -265,10 +267,15 @@ def first_start(args):
            "only the network that works is saved")
     expect(made_passwords(flash) == {password}, "the lamp's password is unchanged")
 
-    lamp = Lamp(args, flash, router=HOME)
-    lamp.until(CONNECTED)
-    lamp.off()
-    expect(True, "after a power cut it connects by itself")
+    # Twice: the first start as a lamp in use still changes the SDK's settings.
+    for _ in range(2):
+        before = flash
+        lamp = Lamp(args, before, router=HOME)
+        lamp.until(CONNECTED)
+        time.sleep(5)
+        flash = lamp.off()
+        expect(STALL not in lamp.uart(), "after a power cut it connects by itself, and the picture never stops")
+    expect(flash[SDK:SDK_END] == before[SDK:SDK_END], "nor is anything written to the SDK's sectors")
 
 
 def wait_outcome(lamp, seconds=2400):
@@ -385,6 +392,7 @@ def router(args):
     lamp.until(CONNECTED, seconds=9000, after=at)
     time.sleep(5)
     expect(lamp.uart().count("reset:") == 1, "it was gone for more than a minute: connected again, no restart")
+    expect(STALL not in lamp.uart(), "the picture never stopped")
     flash = lamp.off()
     expect(HOME[1].encode() in flash[FS:FS_END], "the network is still saved")
     # The file is complete only now, and holds nothing from while the router was
