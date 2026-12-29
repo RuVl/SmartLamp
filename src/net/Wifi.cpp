@@ -222,6 +222,11 @@ namespace net::wifi
         if (!accessPointUp()) switchMode(WIFI_AP_STA);
         g_apClosing = false;
         WiFi.softAP(networkName(), setup::accessPointPassword());
+        // The SDK feeds the hardware watchdog from an alarm at an absolute time
+        // of the WiFi clock, and starting an access point sets that clock back
+        // to zero. After an hour of light the next feeding would be an hour
+        // away. This sets the alarm anew, by the clock as it is now.
+        system_soft_wdt_restart();
     }
 
     void tick()
