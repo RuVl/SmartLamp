@@ -352,10 +352,7 @@ async function run(job) {
       const step = work("Спрашиваем лампу");
       step("Это несколько секунд.");
       let s = await look().catch(() => null);
-      if (s && aim && aim.restart && (aim.gone.length || outcome(s))) { // written, but it may not have heard that it should start anew
-        await order("/module/restart", {});
-        s = await comeBack(step).catch(() => null);
-      }
+      if (s && s.pending) s = await comeBack(step).catch(() => null);
       if (!s || s.done) error = "Лампа пока не отвечает. Подождите минуту. Если не помогло, выключите её из розетки и включите снова.";
       else {
         lost = false;
@@ -375,7 +372,7 @@ async function run(job) {
 
 const hold = e => e.preventDefault();
 
-let aim = null; // what the lamp should have in the end: {add: [items], gone: [modules], restart: still to do}
+let aim = null; // what the lamp should have in the end: {add: [items], gone: [modules]}
 
 // Empty if the lamp has all that was wanted, or what it has not.
 function outcome(s) {
@@ -590,11 +587,9 @@ async function change(gone, items, title) {
   const total = items.reduce((n, i) => n + i.data.length, 0), failed = [];
   let done = 0, changed = false, freed = false, lost = null;
   const settle = async wait => { // what has been written shows up only after this
-    aim.restart = true;
     await order("/module/restart", {});
     changed = freed = false;
     await comeBack(step, wait);
-    aim.restart = false;
   };
   try {
     for (const m of gone) {
@@ -789,7 +784,10 @@ async function comeBack(step, ms = BACK_MS) {
   const wait = patience(ms), hurry = patience(15000);
   while (!wait.over()) {
     const s = await look();
-    if (s && !s.done) return s;
+    if (s && !s.done) {
+      if (!s.pending) return s;
+      await lamp("POST", "/module/restart", {}); // written, and it has not heard that it should start anew
+    }
     if (hurry.over()) step("Лампа перезапускается дольше обычного, ждём ещё немного…");
     await sleep(700);
   }

@@ -222,6 +222,8 @@ namespace modules
         std::atomic<const char*> g_error{nullptr};
         uint32_t g_touchedMs = 0;
         uint32_t g_doneMs = 0;
+        // The list of modules is not the one this start began with. Only a restart clears it.
+        std::atomic<bool> g_changed{false};
 
         // The one request waiting for tick().
         enum class Request : uint8_t { None, Remove, Enable, Restart };
@@ -302,6 +304,7 @@ namespace modules
             // Out of the list first, its code still in flash: a module that
             // crashes the lamp even now is then gone all the same.
             if (!overwrite(m, kLeaving)) return PSTR("ошибка записи");
+            g_changed = true;
             // Not a built-in effect's: that one goes on using the same keys.
             // Nor another ABI's: this firmware cannot build it.
             if (state == State::Ok || state == State::Off) eraseSettings(m, h);
@@ -389,6 +392,7 @@ namespace modules
             uint32_t own[2] = {s.target, imageCrc(s.target, s.header.size)};
             if (!ESP.flashWrite(at + offsetof(Header, loadAddress), own, sizeof(own))) return PSTR("ошибка записи");
             if (!overwrite(s.target, kMagic)) return PSTR("ошибка записи");
+            g_changed = true;
             Header h;
             if (!present(s.target, h, false) || h.imageCrc != own[1]) return PSTR("ошибка записи");
             brokenByte(s.target) &= uint8_t(~brokenBit(s.target));
@@ -456,6 +460,7 @@ namespace modules
                 const uint32_t m = find(g_requestId);
                 if (m == 0) return fail(PSTR("такого эффекта нет"));
                 if (!setOff(m, false)) return fail(PSTR("не получилось включить, установите эффект заново"));
+                g_changed = true;
                 break;
             }
             case Request::Restart: break;
@@ -615,6 +620,7 @@ namespace modules
 
     uint32_t nextOffset() { return g_next; }
     bool done() { return g_step == Step::Done; }
+    bool pending() { return g_changed; }
     const char* error() { return g_error; }
     bool skipped() { return g_skipped; }
 }

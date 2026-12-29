@@ -686,6 +686,42 @@ def check_lost_at_the_end(tab, shop, lamp):
     assert lamp.installed() == {"Угли": "ok"}
 
 
+def check_last_answer_lost(tab, shop, lamp):
+    """The last piece is written, its answer and the link are lost: «Проверить снова» restarts the lamp too."""
+    t = tab().enter(lamp).ready()
+    link = {"up": True}
+
+    def pass_on(r):
+        if link["up"] and f"/module?at={size - 384}&" in r.request.url:
+            r.fetch()
+            link["up"] = False
+        return r.continue_() if link["up"] else r.abort()
+
+    size = shop.file("Угли").stat().st_size
+    t.page.route(re.compile(r"/module(/restart)?\?"), pass_on)
+    order_only(t, "Угли")
+    t.asks("Не получилось", "перестала отвечать", timeout=80000)
+    assert lamp.state()["pending"], "the lamp restarted by itself: this checks nothing"
+    link["up"] = True
+    t.page.wait_for_timeout(700)
+    t.answer("Проверить снова")
+    t.dock("«Угли» на лампе")
+    assert lamp.installed() == {"Угли": "ok"}
+    assert not lamp.state()["pending"], "said to be ready without a restart"
+
+
+def check_restart_lost(tab, shop, lamp):
+    """The request to restart does not get through at first: it is sent until the lamp has restarted."""
+    t = tab().enter(lamp).ready()
+    asked = []
+    t.page.route("**/module/restart*", lambda r: asked.append(True) or (r.abort() if len(asked) < 5 else r.continue_()))
+    order_only(t, "Угли")
+    t.dock("«Угли» на лампе", timeout=60000)
+    assert len(asked) >= 5, asked
+    assert lamp.installed() == {"Угли": "ok"}
+    assert not lamp.state()["pending"], "said to be ready without a restart"
+
+
 def check_no_store(tab, shop, lamp):
     """The store's site is down: the lamp says so and its memory can still be cleared."""
     lamp.put(shop, "Угли", "Свеча")
