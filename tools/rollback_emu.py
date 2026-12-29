@@ -273,9 +273,9 @@ def update(args, good, symbols):
 
 def working(good):
     """Another build that works: one letter of its log differs."""
-    text = "Лампа ".encode()
+    text = b"led: pin "  # main.cpp
     assert good.count(text) == 1
-    return stamp(good.replace(text, "лампа ".encode()))
+    return stamp(good.replace(text, b"LED: pin "))
 
 
 def trial(args, good, symbols):
@@ -284,7 +284,7 @@ def trial(args, good, symbols):
     flash, _ = on_trial(good, new)
     lamp = Lamp(args, flash)
     lamp.until("on trial, start 1", ALIVE)
-    lamp.until("the new firmware stays", seconds=1500)
+    lamp.until("the new firmware stays", seconds=7000)  # five minutes of its time, slower than ours
     after = lamp.off()
     r = Record(after)
     expect(r.good == 1 and r.survived == 1 and r.started == 1, str(r))
