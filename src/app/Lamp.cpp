@@ -510,7 +510,11 @@ namespace app
         core::Favourites f = was;
         if (info == nullptr || !f.set(info->id(), on)) return false;
         for (uint8_t i = 0; i < core::Favourites::kMax; ++i)
-            if (f.ids[i] != was.ids[i]) hal::storage().setInt(app::keys::kFavourites + i, int32_t(f.ids[i]));
+        {
+            if (f.ids[i] == was.ids[i]) continue;
+            if (f.ids[i] != 0) hal::storage().setInt(app::keys::kFavourites + i, int32_t(f.ids[i]));
+            else hal::storage().remove(app::keys::kFavourites + i); // 8 bytes of heap back
+        }
         markChanged();
         return true;
     }
