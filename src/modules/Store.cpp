@@ -213,6 +213,10 @@ namespace modules
         uint32_t g_requestId = 0;
         bool g_requestMore = false;
 
+        // Developer mode was switched. Settings reach flash ten seconds later,
+        // and "off" is not one to lose to a power cut.
+        std::atomic<bool> g_saveNow{false};
+
         void endSession()
         {
             delete g_session;
@@ -288,6 +292,16 @@ namespace modules
             return nullptr;
         }
 
+        // Effects after the next boot, at most: the built-in and the installed.
+        uint16_t catalogueSize()
+        {
+            uint16_t n = 0;
+            for (const core::EffectInfo* e = core::Registry::head(); e != nullptr; e = e->next())
+                if (builtIn(*e)) ++n;
+            for (uint32_t m = nextInstalled(0); m != 0; m = nextInstalled(m)) ++n;
+            return n;
+        }
+
         const char* start(Session& s)
         {
             if (g_len < kHeaderSize) return PSTR("файл слишком короткий");
@@ -303,6 +317,10 @@ namespace modules
             }
             const core::EffectInfo* same = core::Registry::byId(s.header.id);
             if (same != nullptr && builtIn(*same)) return PSTR("этот эффект уже есть в прошивке");
+            // The registry's table is fixed. What does not fit into it would be
+            // installed, take its flash and never be offered.
+            if (find(s.header.id) == 0 && catalogueSize() >= core::kEffectCapacity)
+                return PSTR("слишком много эффектов, удалите лишние");
             s.target = place(s.header.size);
             if (s.target == 0) return PSTR("не хватает места");
             s.crc = kCrcStart;
@@ -435,7 +453,11 @@ namespace modules
     bool builtIn(const core::EffectInfo& effect) { return uint32_t(&effect.desc()) < firmwareEnd(); }
 
     bool developer() { return hal::storage().getInt(app::keys::kDeveloper, 0) != 0; }
-    void setDeveloper(bool on) { hal::storage().setInt(app::keys::kDeveloper, on ? 1 : 0); }
+    void setDeveloper(bool on)
+    {
+        hal::storage().setInt(app::keys::kDeveloper, on ? 1 : 0);
+        g_saveNow = true;
+    }
 
     Installed describe(uint32_t address)
     {
@@ -522,6 +544,12 @@ namespace modules
             g_guardArmed = false;
             guardStable(g_guard);
             saveGuard();
+        }
+
+        if (g_saveNow)
+        {
+            g_saveNow = false;
+            hal::storage().flush();
         }
 
         switch (g_step.load())
