@@ -387,13 +387,17 @@ def router(args):
     expect(lamp.uart().count("reset:") == 1, "it was gone for more than a minute: connected again, no restart")
     flash = lamp.off()
     expect(HOME[1].encode() in flash[FS:FS_END], "the network is still saved")
-    seen = beacons(air)  # the file is complete only now
-    expect(49 < seen[0] < 60, f"the lamp's own network appears {seen[0]:.0f} s after the start")
-    gaps = [(a, b) for a, b in zip(seen, seen[1:]) if b - a > 20]
-    expect(len(gaps) == 1, f"the lamp's network was up twice, away in between: {gaps}")
-    spans = [t for t in seen if t > gaps[0][1]]
-    longest = max(b - a for a, b in zip(spans, spans[1:]))
-    print(f"  the longest pause between its beacons while the lamp looked for the router: {longest * 1000:.0f} ms")
+    # The file is complete only now, and holds nothing from while the router was
+    # off. So it cannot tell when the lamp's network opened, only that it was
+    # there when the router came back: the fifty seconds are test_station's.
+    seen = beacons(air)
+    for back in (60, 160):
+        first = next(t for t in seen if t >= back)
+        expect(first < back + 1, f"router back at {back} s: the lamp's own network was up already ({first:.2f} s)")
+    heard = [t for t, _ in frames(air + ".air") if 75 < t < 89]
+    expect(heard and not [t for t in seen if 75 < t < 89], "and it is gone while the lamp is connected")
+    longest = max(b - a for a, b in zip(seen, seen[1:]) if b < 90 or a >= 160)
+    print(f"  the longest pause between its beacons until the lamp was connected: {longest * 1000:.0f} ms")
 
 
 def frames(path):
