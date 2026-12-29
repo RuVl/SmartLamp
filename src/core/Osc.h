@@ -103,9 +103,12 @@ namespace core
     //   const uint16_t w = wind_.advance(dtMs, 300);         // ~3 s per turn
     struct Drift
     {
+        // From the middle, so that a fresh Drift is all zeros: GCC would start
+        // an array of anything else from a constant, which costs RAM and which
+        // a module (src/modules) cannot have.
         uint32_t acc = 0;
-        uint16_t from = 32768;
-        uint16_t to = 32768;
+        int16_t from = 0;
+        int16_t to = 0;
 
         // `milliHz` is how many new targets a second, x1000.
         uint16_t advance(uint16_t dtMs, uint32_t milliHz)
@@ -116,7 +119,7 @@ namespace core
             if (acc < before) // passed a knot: start towards a new target
             {
                 from = to;
-                to = random16();
+                to = int16_t(random16() - 32768);
             }
             return get();
         }
@@ -126,7 +129,7 @@ namespace core
             // Smoothstep 3t^2 - 2t^3 on the position between knots.
             const uint64_t t = acc >> 16;
             const uint64_t s = (t * t * ((3ULL << 16) - 2 * t)) >> 32;
-            return uint16_t(from + ((int32_t(to) - from) * int64_t(s) >> 16));
+            return uint16_t(32768 + from + ((int32_t(to) - from) * int64_t(s) >> 16));
         }
     };
 }

@@ -98,7 +98,11 @@ namespace
         void meteor()
         {
             const uint8_t s = uint8_t(5 + random8(3));
-            seed(random8(kN), random8(kN), s, s, false);
+            // One at a time: the order of draws within a call is the compiler's
+            // choice, and the store's preview is built by another compiler.
+            const uint8_t y = random8(kN);
+            const uint8_t x = random8(kN);
+            seed(x, y, s, s, false);
             won_ = 0;
         }
 
@@ -222,7 +226,9 @@ namespace
         // a majority keeps them crisp and lets the border between them move.
         uint8_t inherit(uint8_t x, uint8_t y) const
         {
-            uint8_t h[3] = {};
+            // Three are used. Zeroing three bytes GCC copies them from a
+            // constant, zeroing four is one store.
+            uint8_t h[4] = {};
             uint8_t n = 0;
             for (int8_t dy = -1; dy <= 1 && n < 3; ++dy)
                 for (int8_t dx = -1; dx <= 1 && n < 3; ++dx)
@@ -279,7 +285,7 @@ namespace
                     if (!alive(x, y))
                     {
                         // The dead fade slowly: a ghost of where life was.
-                        nblend(px, CRGB::Black, death);
+                        px.nscale8(uint8_t(255 - death));
                         continue;
                     }
                     const uint8_t c = cell_[y * kN + x];
@@ -312,4 +318,5 @@ namespace
     };
 }
 
+// store: Клетки игры «Жизнь» рождаются, спорят за место и гаснут, а когда всё замирает, прилетает метеор и снова их будит.
 REGISTER_EFFECT(Life, "Жизнь", Simulation)

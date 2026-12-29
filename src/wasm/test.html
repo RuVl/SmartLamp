@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Проверка превью</title>
+<!-- For tools/wasm_check.py serve: every effect as a card, one large lamp with
+     its params, and the figures. Not part of the storefront.
+     ?2d forces the fallback, ?cards=N limits the grid, ?big=0 hides the large lamp. -->
+<style>
+    body { margin: 0; padding: 16px; background: #17151c; color: #ddd; font: 14px system-ui }
+    #top { display: flex; flex-wrap: wrap; gap: 24px; margin-bottom: 24px }
+    #big { width: 420px; height: 520px; max-width: 100%; touch-action: pan-y }
+    #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px }
+    #grid div { background: #211e29; border-radius: 10px; padding: 8px; text-align: center; cursor: pointer }
+    #grid canvas { width: 100%; height: 190px; display: block }
+    #params label { display: block; margin: 8px 0 }
+    input[type=range] { width: 240px; vertical-align: middle }
+</style>
+<div id="top"><canvas id="big"></canvas><div><h2 id="name"></h2><div id="params"></div><pre id="figures"></pre></div></div>
+<div id="grid"></div>
+<script type="module">
+    import {loadPreview, play} from './preview.js';
+    import {mountLamp} from './lamp3d.js';
+
+    const query = new URLSearchParams(location.search);
+    const mode = query.has('2d') ? '2d' : 'auto';
+    const lib = await loadPreview();
+    const drawn = new Map();
+    const counted = (name, lamp) => ({
+        draw(pixels) {
+            drawn.set(name, (drawn.get(name) ?? 0) + 1);
+            lamp.draw(pixels);
+        },
+        get visible() { return lamp.visible; },
+    });
+
+    const showBig = query.get('big') !== '0';
+    const big = showBig && mountLamp(document.getElementById('big'), {mode});
+    let view, player, angle = 0;
+    function show(effect) {
+        player?.stop();
+        view?.free();
+        view = lib.create(effect.id, {seed: 1});
+        player = play(view, big, {fps: 60});
+        document.getElementById('name').textContent = effect.name;
+        const box = document.getElementById('params');
+        box.replaceChildren(...effect.params.map((p) => {
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = {button: 'button', switch: 'checkbox', color: 'color', slider: 'range', hue: 'range', select: 'range'}[p.kind] ?? 'text';
+            if (input.type === 'range') Object.assign(input, {min: p.min, max: p.max});
+            input.value = p.def ?? p.label;
+            input.checked = !!p.def;
+            const send = () => { view.set(p.key, p.kind === 'switch' ? input.checked : input.value); player.refresh(); };
+            if (p.kind === 'button') input.onclick = send;
+            else input.oninput = send;
+            label.append(input, ' ' + p.label);
+            return label;
+        }));
+    }
+    if (showBig) {
+        show(lib.effects().find((e) => e.name === (query.get('effect') ?? 'Огонь')));
+        const canvas = document.getElementById('big');
+        canvas.onpointerdown = (e) => canvas.setPointerCapture(e.pointerId);
+        canvas.onpointermove = (e) => canvas.hasPointerCapture(e.pointerId) && big.rotate(angle += e.movementX / 90);
+    }
+
+    const grid = document.getElementById('grid');
+    for (const effect of lib.effects().slice(0, +(query.get('cards') ?? 99))) {
+        const card = document.createElement('div');
+        const canvas = document.createElement('canvas');
+        card.append(canvas, effect.name);
+        card.onclick = () => showBig && show(effect);
+        grid.append(card);
+        const lamp = mountLamp(canvas, {scene: 'none', zoom: 1.6, mode});
+        play(lib.create(effect.id), counted(effect.name, lamp));
+    }
+
+    let since = performance.now(), frames = 0;
+    requestAnimationFrame(function count() { frames++; requestAnimationFrame(count); });
+    setInterval(() => {
+        const s = (performance.now() - since) / 1000;
+        const rates = [...drawn.values()].map((n) => n / s);
+        window.figures = {page: frames / s, cards: rates.length, perCard: rates.reduce((a, b) => a + b, 0) / (rates.length || 1),
+                          slowest: Math.min(...rates)};
+        document.getElementById('figures').textContent = Object.entries(window.figures).map(([k, v]) => `${k} ${v.toFixed(1)}`).join('\n');
+        drawn.clear();
+        frames = 0;
+        since = performance.now();
+    }, 2000);
+    Object.assign(window, {lib, mountLamp, play});
+</script>

@@ -15,6 +15,8 @@ Branch `dev` is the v2 rebuild; `main` holds the previous, superseded implementa
 ```bash
 pio run                     # firmware (env d1_mini)
 pio run -e d1_mini_mem      # the same with heap telemetry, see docs/memory.md
+pio run -e d1_mini_all      # the same with the store's effects built in, for the bench
+python3 tools/module.py build Aurora --sign <key.pem>   # an effect as a module, see docs/effect-store.md
 pio test -e native          # core tests on the host - run these before touching core/
 pio run -e sim && .pio/build/sim/program   # effect preview at http://localhost:8266
 pio run -t upload
@@ -71,9 +73,12 @@ Read `docs/architecture.md` first. The rules that matter when editing:
 frosted shade lets through. Read it before adding or retuning one, and judge the result by
 `uv run tools/evening.py "Имя"` (three minutes on the shade), not by a six-second sheet.
 
-Effects as installable modules are a trial (`src/modules/`, `env:d1_mini_mod`,
-`docs/effect-store.md`). `src/modules/exports.inc` is append-only; changing the layout of
-`Param`, `Frame`, `Env` or `EffectDesc` means raising `kAbi` in `Format.h`.
+The store's effects are not in the firmware: they are installed as modules
+(`src/modules/`, `docs/effect-store.md`; the list is `build_src_filter` in `env:d1_mini`).
+`src/modules/exports.inc` is append-only; changing the layout of `Param`, `Frame`, `Env`,
+`Font`, `DigitFont` or `EffectDesc` means raising `kAbi` in `Format.h`. An effect must build
+as a module even when it is built in: `python3 tools/module.py build --all`. The private
+signing keys live in `~/.config/smartlamp/keys/`, never in git.
 
 ## Hardware constraints worth knowing
 

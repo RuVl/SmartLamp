@@ -217,7 +217,7 @@ namespace
 
         void tree(const core::Frame& f, uint8_t season, uint8_t frac, int16_t windQ)
         {
-            const CRGB bark = CRGB(88, 40, 9);
+            const CRGB bark = core::rgb(88, 40, 9);
             // Growth: each level of branches appears in its turn.
             const uint32_t grown = uint32_t(growMs_) * kDepth * 256 / kGrowMs;   // Q8 levels
             for (uint8_t i = 0; i < kSegments; ++i)
@@ -302,8 +302,8 @@ namespace
                 const uint8_t turn = scale8(h, 90);
                 const int16_t past = int16_t((int16_t(frac) - turn) * 2);
                 const uint8_t a = past < 0 ? 0 : past > 255 ? 255 : uint8_t(past);
-                const CRGB green = CRGB(40, 120, 12);
-                const CRGB gold = CRGB(230, 170, 0);
+                const CRGB green = core::rgb(40, 120, 12);
+                const CRGB gold = core::rgb(230, 170, 0);
                 const CRGB red = (h & 1) ? CRGB(220, 60, 0) : CRGB(170, 20, 10);
                 c = a < 128 ? blend(green, gold, uint8_t(a * 2)) : blend(gold, red, uint8_t((a - 128) * 2));
                 return true;
@@ -383,4 +383,5 @@ namespace
     };
 }
 
+// store: Одно дерево в поле живёт по календарю: зимой стоит в снегу, весной цветёт, летом зеленеет, осенью желтеет и роняет листья.
 REGISTER_EFFECT(Seasons, "Времена года", Sky)

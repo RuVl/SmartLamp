@@ -168,7 +168,7 @@ namespace
             const auto lit = uint8_t(150 + (t >> 10) + (core::wave8(uint16_t(t * 3)) >> 5)); // 150..220
             for (uint8_t x = kHouseX; x < kHouseX + 5; ++x)
                 for (uint8_t y = 1; y < 5; ++y) f.at(x, y) = CRGB(9, 4, 2);
-            const CRGB snow(70, 78, 100);
+            const CRGB snow = core::rgb(70, 78, 100);
             for (uint8_t x = kHouseX; x < kHouseX + 5; ++x) f.at(x, 5) = snow;
             for (uint8_t x = kHouseX + 1; x < kHouseX + 4; ++x) f.at(x, 6) = snow;
             const CRGB fire = CRGB(255, 130, 28).nscale8(lit);
@@ -218,8 +218,8 @@ namespace
             }
             // Shaded by depth: a lit crust on top, darker blue-grey below, so
             // it reads as a drift and not as a grey bar.
-            const CRGB crust(70, 78, 100);
-            const CRGB deep(20, 24, 40);
+            const CRGB crust = core::rgb(70, 78, 100);
+            const CRGB deep = core::rgb(20, 24, 40);
             for (uint8_t x = 0; x < f.width() && x < MATRIX_WIDTH; ++x)
             {
                 const uint8_t h = height_[x];
@@ -245,4 +245,5 @@ namespace
     };
 }
 
+// store: Тихий снегопад без ветра: крупные хлопья близко, мелкие вдали, внизу растут сугробы, и среди них можно поставить домик со светом в окне.
 REGISTER_EFFECT(Snow, "Снегопад", Sky)
