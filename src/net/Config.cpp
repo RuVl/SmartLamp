@@ -12,7 +12,7 @@ namespace net
     {
         String g_lampName;
         String g_lampAddress;
-        String g_pairName;
+        String g_pairAddress;
 
         String defaultName()
         {
@@ -35,7 +35,8 @@ namespace net
         static_assert(sizeof(buf) > core::kAddressMax);
         core::slug(buf, sizeof(buf), g_lampName.c_str());
         g_lampAddress = buf[0] != 0 ? String(buf) : defaultName();
-        g_pairName = hal::dbString(kPairName);
+        core::slug(buf, sizeof(buf), hal::dbString(kPairName).c_str());
+        g_pairAddress = buf;
     }
 
     const String& lampName()
@@ -50,10 +51,10 @@ namespace net
         return g_lampAddress;
     }
 
-    const String& pairName()
+    const String& pairAddress()
     {
         if (g_lampName.isEmpty()) refreshNames();
-        return g_pairName;
+        return g_pairAddress;
     }
 
     String topicOf(const String& address, const char* suffix)

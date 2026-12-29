@@ -287,6 +287,8 @@ def page_model(root):
     # "В избранном", "Менять эффекты" and, with the carousel on, "Вперемешку".
     label, options = re.search(r'b\.Select\(kIdCarousel,\s*F\("([^"]+)"\),\s*F\("([^"]+)"\)', webui).groups()
     favourites = 3 * PAGE_SELECT + B(label) + B(options) + B("В избранном") + B("Вперемешку")
+    # The beacon's button, in the longer of its two wordings.
+    favourites += PAGE_SELECT + B("Ответить на привет")
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
