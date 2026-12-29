@@ -36,10 +36,12 @@ IDLE_TAKEN = 19_600
 TRANSIENT_PEAK_MEASURED = None  # not measured yet on the 1-Log firmware; model below is used
 
 # --- source: sizes fixed by the libraries ---
-PACKET_SIZE = 1024       # sets::SettingsBase::_packet_size - page chunk before ws.binary()
+PACKET_SIZE = 1024       # sets::SettingsBase::_packet_size - page chunk before ws.binary(). A browser takes the
+                         # page over HTTP; only our own tools ask for it over the WebSocket (tools/stress)
+HTTP_PIECE = 512         # SettingsWs::kPiece - what the page is built of over HTTP, 16 B of heap around each
 WS_MAX_QUEUED = 8        # ESPAsyncWebServer-esphome WS_MAX_QUEUED_MESSAGES on ESP8266
 TCP_SND_BUF = 2 * 536    # lwip2-536-feat: TCP_MSS 536, one pbuf copy per send
-HTTP_BURST = 6 * 1024    # 3-4 parallel HTTP connections while the browser loads the page
+HTTP_BURST = 6 * 1024    # parallel HTTP connections while the browser loads the page; net::Door keeps to it
 MQTT_JSON = 2_400        # floor for one MQTT JSON message (state); the light config is modelled below
 AJ_POOL_PAGE = 1024      # ArduinoJson 7 on 32-bit: pools of 128 slots x 8 B, one malloc each
 AJ_POOL_SLOTS = 128
@@ -367,7 +369,7 @@ class Page:
         # A page build inside the WebSocket callback: the packet buffer (grows
         # past PACKET_SIZE by up to one widget), a malloc'd copy of every chunk
         # in the client's queue and one pbuf copy of the first chunk in flight.
-        self.build_peak = (PACKET_SIZE + 128 + widest) + size + TCP_SND_BUF + 300
+        self.build_peak = (HTTP_PIECE + 128 + widest) + size + -(-size // HTTP_PIECE) * 16 + TCP_SND_BUF + 300
         self.push_peak = push_packet * 2 + TCP_SND_BUF
         self.peak = self.build_peak + self.push_peak
 
