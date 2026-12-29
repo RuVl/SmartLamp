@@ -37,6 +37,7 @@ jobs:
       - run: pio test -e native
       - run: pio run -e sim
       - run: python3 tools/tests/test_store.py
+      - run: node --test store/test/
       - name: Песочница
         run: |
           sudo apt-get update -qq
