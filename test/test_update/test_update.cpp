@@ -106,7 +106,7 @@ namespace
         std::map<int, Bytes> stagedModules;
         Bytes stagedFirmware;
         int target = -2;
-        bool committed = false, lightOn = false;
+        bool lightOn = false;
         int connections = 0, lights = 0;
 
         bool openNow = false;
@@ -204,13 +204,13 @@ namespace
             if (flashLies && at == 1024) to[5] ^= 1;
             return true;
         }
-        bool commit(const Release&) override { committed = true; return true; }
         void drop() override { wanted.clear(); stagedModules.clear(); stagedFirmware.clear(); }
         bool noRoom = false;
         bool tight() override { return noRoom && !lightOn; }
         void light(bool on) override { lightOn = on; ++lights; }
         void situation(Situation& o) override { o = s; }
-        bool inUse() override { return used; }
+        long usedAfter = -1; // writes: somebody comes while it is loading
+        bool inUse() override { return used || (usedAfter >= 0 && writes > usedAfter); }
     };
 
     struct Offer
@@ -258,7 +258,6 @@ namespace
 
     void assertUntouched(const Lamp& lamp)
     {
-        TEST_ASSERT_FALSE(lamp.committed);
         TEST_ASSERT_FALSE(lamp.lightOn); // the panel is back
         TEST_ASSERT_TRUE(lamp.stagedFirmware.empty());
         TEST_ASSERT_TRUE(lamp.wanted.empty());
@@ -501,7 +500,6 @@ void test_an_update_goes_through()
     publish(lamp);
     const Run r = run(lamp);
     TEST_ASSERT_TRUE(r.outcome == Outcome::Ready);
-    TEST_ASSERT_TRUE(lamp.committed);
     TEST_ASSERT_TRUE(lamp.stagedFirmware == lamp.files["firmware/2.1.0.bin"]);
     TEST_ASSERT_TRUE(lamp.stagedModules.empty()); // same ABI: the modules stay as they are
     TEST_ASSERT_EQUAL_INT(1, lamp.lights);
@@ -688,6 +686,22 @@ void test_not_now_leaves_the_panel_alone()
     TEST_ASSERT_TRUE(run(lamp).outcome == Outcome::Ready);
 }
 
+void test_somebody_comes_while_it_is_loading()
+{
+    // The image is there and good, and must be forgotten all the same.
+    Lamp lamp;
+    Offer o;
+    o.abi = 2;
+    publish(lamp, o);
+    lamp.usedAfter = 0;
+    TEST_ASSERT_TRUE(run(lamp).outcome == Outcome::InUse);
+    TEST_ASSERT_TRUE(lamp.writes > 20);
+    assertUntouched(lamp);
+    lamp.writes = 0;
+    lamp.s.asked = true;
+    TEST_ASSERT_TRUE(run(lamp).outcome == Outcome::Ready);
+}
+
 void test_the_signature_waits_for_memory_but_not_forever()
 {
     Lamp lamp;
@@ -709,7 +723,6 @@ void test_no_room_for_the_connection_closes_the_panel_first()
     TEST_ASSERT_TRUE(run(lamp).outcome == Outcome::Ready);
     TEST_ASSERT_EQUAL_INT(1, lamp.lights); // once, and it stays closed
 
-    lamp.committed = false;
     lamp.lightOn = false;
     lamp.lights = 0;
     lamp.s.now = kReleased; // nothing to do today: the panel comes back
@@ -764,6 +777,7 @@ int main()
     RUN_TEST(test_answers_that_are_not_the_file);
     RUN_TEST(test_another_lamps_file);
     RUN_TEST(test_not_now_leaves_the_panel_alone);
+    RUN_TEST(test_somebody_comes_while_it_is_loading);
     RUN_TEST(test_the_signature_waits_for_memory_but_not_forever);
     RUN_TEST(test_no_room_for_the_connection_closes_the_panel_first);
     RUN_TEST(test_retries_get_rarer);

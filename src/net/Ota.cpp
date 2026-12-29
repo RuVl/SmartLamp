@@ -1,6 +1,7 @@
 #include "Ota.h"
 
 #include <ArduinoOTA.h>
+#include <eboot_command.h>
 
 #include "Config.h"
 #include "FirstRun.h"
@@ -32,6 +33,7 @@ namespace net::ota
         ArduinoOTA.onStart([]
         {
             g_active = true;
+            eboot_command_clear(); // it would point at what is overwritten now
             app::lamp().setStatus(app::Status::Updating);
             // Whatever was pending must reach flash before the partition is
             // rewritten underneath the filesystem driver.
