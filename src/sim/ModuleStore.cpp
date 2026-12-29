@@ -445,10 +445,12 @@ namespace sim
             if (!switchedOff(h.toggles)) return nullptr;
             if (h.toggles == 0) return "не получилось включить, установите эффект заново";
             overwrite(m + offsetof(Header, toggles), toggled(h.toggles));
+            changed_ = true;
             return nullptr;
         }
         const std::string state = stateOf(m, h);
         overwrite(m, kLeaving);
+        changed_ = true;
         // Not a built-in effect's settings: that one goes on using them.
         if (state == "ok" || state == "off") eraseSettings(m, h);
         printf("module: %s removed\n", nameOf(m, h).c_str());
@@ -488,6 +490,7 @@ namespace sim
             {
                 const bool last = pieceAt_ != 0 && pieceAt_ == trailerAt(header_.size);
                 if (const char* why = writePiece()) return fail(why);
+                changed_ = changed_ || last;
                 if (!last) step_ = Step::Waiting;
                 else if (more_) step_ = Step::Idle;
                 else restartSoon();
@@ -561,6 +564,7 @@ namespace sim
         doc["free"] = kTableOffset - firmwareEnd_ - used;
         doc["next"] = next_;
         doc["done"] = step_ == Step::Done;
+        doc["pending"] = changed_;
         doc["error"] = error_;
         doc["note"] = note();
         JsonArray builtin = doc["builtin"].to<JsonArray>();
