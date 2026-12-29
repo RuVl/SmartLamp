@@ -22,6 +22,7 @@ import contextlib
 import hashlib
 import io
 import json
+import random
 import re
 import shutil
 import signal
@@ -139,6 +140,12 @@ class Shop:
 
 # ----------------------------------------------------------------- the lamp --
 
+def vacant(port):
+    with contextlib.suppress(OSError), socket.create_server(("127.0.0.1", port)):
+        return True
+    return False
+
+
 class Lamp:
     """The simulator, which serves the lamp's store page as the lamp does."""
 
@@ -148,8 +155,9 @@ class Lamp:
                         "--state", tempfile.mkdtemp(dir=work), "--password", password, *options]
         if "--firmware" not in options:
             self.options += ["--firmware", str(shop.catalog["firmware"]["size"])]
-        with contextlib.closing(socket.create_server(("127.0.0.1", 0))) as s:
-            self.port = s.getsockname()[1]
+        # Below the range outgoing connections are numbered from: during a restart
+        # the port is free, and one of those could take it.
+        self.port = next(p for p in iter(lambda: random.randrange(20000, 32000), None) if vacant(p))
         self.url = f"http://127.0.0.1:{self.port}"
         self.on()
 
@@ -217,14 +225,30 @@ SLOPPY = """() => {
 }"""
 
 
+# Every message between the frames, with its time: into the browser's log.
+HEAR = """addEventListener('message', (e) => {
+    const m = e.data, s = m?.state;
+    console.log(parent === window ? 'storefront says' : 'lamp says', JSON.stringify(s ? {...m, state:
+        {next: s.next, done: s.done, error: s.error, free: s.free, list: s.list.map((x) => x.name + ' ' + x.state)}} : m));
+});"""
+
+
 class Tab:
     def __init__(self, context, name):
         self.page, self.name = context.new_page(), name
         self.errors, self.asked, self.shots = [], [], 0
+        self.began, self.talk = time.time(), []  # what the lamp and the two pages said, for a failure
+        self.page.add_init_script(HEAR)
+        self.page.on("console", lambda m: self.note("console", m.text) if not m.text.startswith("[.WebGL") else None)
+        self.page.on("requestfailed", lambda r: self.note("no answer", f"{r.method} {r.url} {r.failure}"))
+        self.page.on("response", lambda r: self.note(r.status, f"{r.request.method} {r.url}") if "/module" in r.url else None)
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.on("request", lambda r: self.asked.append(r.url))
         self.shop = self.page  # where the storefront is: here, or in the lamp page's frame
         self.box = self.page.locator("dialog#box")
+
+    def note(self, kind, text):
+        self.talk.append(f"{time.time() - self.began:7.2f}  {kind}  {text}")
 
     def visit(self, shop, tail=""):
         self.page.goto(shop.url + tail)
@@ -422,6 +446,17 @@ def check_several(tab, shop, lamp):
     assert "Лотос" not in lamp.installed() and "Лотос" not in lamp.listed()
 
 
+def check_set(tab, shop, lamp):
+    """The ready set of twelve on an empty lamp. The longest work there is; --repeat it to catch what is rare."""
+    t = tab().enter(lamp).ready()
+    t.shop.get_by_role("button", name="Поставить набор").click()
+    t.asks("Установить 12 эффектов?")
+    t.answer("Установить")
+    t.dock("Набор на лампе")
+    t.box.wait_for(state="hidden", timeout=5000)
+    assert lamp.installed() == dict.fromkeys(FORMER, "ok")
+
+
 def check_everything(tab, shop, lamp):
     """The twelve that used to be built in, with one button; then all the rest: they fit."""
     t = tab().enter(lamp).ready()
@@ -526,6 +561,131 @@ def check_unplugged(tab, shop, lamp):
     t.dock("«Кот на окне» на лампе")
 
 
+def check_frozen(tab, shop, lamp):
+    """The lamp is silent for a while in the middle of a file and forgets it: the file goes again by itself."""
+    t = tab().enter(lamp).ready()
+    t.page.route("**/module?at=*", lambda r: time.sleep(0.15) or r.continue_())
+    t.open("Кот на окне")
+    t.order("Установить")
+    t.asks("Установить «Кот на окне»?")
+    t.answer("Установить")
+    t.box.get_by_text("Записываем").wait_for()
+    t.page.wait_for_timeout(400)
+    lamp.process.send_signal(signal.SIGSTOP)
+    t.page.wait_for_timeout(12000)
+    lamp.process.send_signal(signal.SIGCONT)
+    t.dock("«Кот на окне» на лампе")
+    assert lamp.installed() == {"Кот на окне": "ok"}
+
+
+def starts(t):
+    """How many times a file was sent from its beginning."""
+    return sum("/module?at=0&" in u for u in t.asked)
+
+
+def order_only(t, name):
+    t.open(name)
+    t.order("Установить")
+    t.asks(f"Установить «{name}»?")
+    t.answer("Установить")
+
+
+def check_forgotten(tab, shop, lamp):
+    """The third piece is lost until the lamp drops the whole file, once: it goes again from the start and is there once."""
+    t = tab().enter(lamp).ready()
+    t.page.route("**/module?at=2112&*", lambda r: r.abort() if starts(t) < 2 else r.continue_())
+    order_only(t, "Угли")
+    t.dock("«Угли» на лампе")
+    assert starts(t) == 2, starts(t)
+    assert [m["name"] for m in lamp.state()["list"]] == ["Угли"]
+
+
+def check_always_forgotten(tab, shop, lamp):
+    """The same every time: after a few attempts the window says why it stopped."""
+    t = tab().enter(lamp).ready()
+    t.page.route("**/module?at=2112&*", lambda r: r.abort())
+    order_only(t, "Угли")
+    t.asks("Не получилось", "Связь с лампой всё время рвётся", timeout=90000)
+    t.shot("gave-up")
+    assert starts(t) == 4, starts(t)
+    assert lamp.installed() == {}
+
+
+def check_slow_lamp(tab, shop, lamp):
+    """Fifteen seconds over the signature (no memory for it at first), and the answer to the last piece lost: neither is a failure."""
+    t = tab().enter(lamp).ready()
+    held = {}
+
+    def last(r):
+        if held:
+            return r.fulfill(status=409)  # what a lamp busy with the piece says
+        held["state"], held["until"] = lamp.ask("/module").decode(), time.time() + 15
+        r.fetch()
+        r.abort()
+
+    size = shop.file("Угли").stat().st_size
+    t.page.route(f"**/module?at={size - 384}&*", last)
+    t.page.route(re.compile(r"/module\?(auth=\w+)?$"), lambda r: r.fulfill(body=held["state"], content_type="application/json")
+                 if time.time() < held.get("until", 0) else r.continue_())
+    order_only(t, "Угли")
+    t.dock("«Угли» на лампе")
+    assert held and starts(t) == 1, starts(t)
+    assert [m["name"] for m in lamp.state()["list"]] == ["Угли"]
+
+
+def check_slow_phone(tab, shop, lamp):
+    """Every piece of the largest file takes almost as long as the page gives an answer: slow is not a failure."""
+    t = tab().enter(lamp).ready()
+    t.page.route("**/module?at=*", lambda r: time.sleep(4) or r.continue_())
+    name = max((e["name"] for e in shop.for_sale), key=lambda n: shop.file(n).stat().st_size)
+    order_only(t, name)
+    t.dock(f"«{name}» на лампе", timeout=120000)
+    assert starts(t) == 1, starts(t)
+
+
+def check_no_way_through(tab, shop, lamp):
+    """The lamp answers, but no file ever reaches it: the window does not wait for ever."""
+    t = tab().enter(lamp).ready()
+    t.open("Угли")
+    t.order("Установить")
+    t.asks("Установить «Угли»?")
+    t.answer("Установить")
+    t.asks("Не получилось", "файл до неё не доходит", timeout=60000)
+    t.shot("stuck")
+    t.page.wait_for_timeout(700)
+    t.answer("Проверить снова")
+    t.asks("Не получилось", "Не установлено: «Угли»")
+    t.answer("Понятно")
+    t.dock("Установить не получилось")
+    assert lamp.installed() == {}
+    assert starts(t) == 1, "the file went from the start again, though the lamp still had its beginning"
+
+
+no_way_through_options = ["--fail", "drop"]
+
+
+def check_lost_at_the_end(tab, shop, lamp):
+    """Everything is written, and the lamp does not come back from its restart in time.
+    «Проверить снова» finds out that all is well."""
+    t = tab().enter(lamp).ready()
+    t.open("Угли")
+    t.order("Установить")
+    t.asks("Установить «Угли»?")
+    t.answer("Установить")
+    t.box.get_by_text("перезапускается").wait_for(timeout=30000)
+    lamp.off()
+    t.asks("Не получилось", "не вернулась", timeout=80000)
+    t.page.wait_for_timeout(700)
+    t.answer("Проверить снова")
+    t.asks("Не получилось", "пока не отвечает")
+    lamp.on()
+    t.page.wait_for_timeout(700)
+    t.answer("Проверить снова")
+    t.dock("«Угли» на лампе")
+    t.box.wait_for(state="hidden")
+    assert lamp.installed() == {"Угли": "ok"}
+
+
 def check_no_store(tab, shop, lamp):
     """The store's site is down: the lamp says so and its memory can still be cleared."""
     lamp.put(shop, "Угли", "Свеча")
@@ -621,6 +781,22 @@ def check_forged(tab, shop, lamp):
 
 # ------------------------------------------------------------------ the run --
 
+def evidence(path, tab, lamp):
+    """All there is to know about a failure: the picture, the lamp's state, who said what."""
+    lines = []
+    with contextlib.suppress(Exception):
+        tab.page.screenshot(path=f"{path}.png")
+        lines += ["the lamp's window: " + (tab.box.inner_text() if tab.box.is_visible() else "closed")]
+    for _ in range(3):
+        try:
+            lines.append("GET /module: " + lamp.ask("/module").decode())
+        except Exception as e:
+            lines.append(f"GET /module: {e}")
+        time.sleep(0.5)
+    lines.append(f"the simulator: {'runs' if lamp.process.poll() is None else 'has ended, ' + str(lamp.process.returncode)}")
+    Path(f"{path}.txt").write_text("\n".join(lines + tab.talk) + "\n", encoding="utf-8")
+
+
 def build():
     """What out/store-parts and the simulator are made from; quick when nothing changed."""
     # The simulator last: the first build for the lamp generates a header, and
@@ -642,6 +818,7 @@ def main():
     a.add_argument("--width", type=int, action="append", choices=tuple(SIZES))
     a.add_argument("--only", action="append", default=[], metavar="CHECK")
     a.add_argument("--shots", type=Path)
+    a.add_argument("--repeat", type=int, default=1, metavar="N", help="each check N times")
     ARGS = a.parse_args()
     checks = {n[6:]: f for n, f in globals().items() if n.startswith("check_")}
     if unknown := set(ARGS.only) - set(checks):
@@ -662,7 +839,7 @@ def main():
         # Any chromium already here will do, whatever this playwright would rather have.
         shells = sorted(Path.home().glob(".cache/ms-playwright/chromium_headless_shell-*/*/*headless*shell*"))
         browser = getattr(pw, ARGS.browser).launch(executable_path=shells[-1] if shells and ARGS.browser == "chromium" else None)
-        for width, name in ((w, c) for w in ARGS.width or SIZES for c in ARGS.only or checks):
+        for width, name in ((w, c) for w in ARGS.width or SIZES for c in ARGS.only or checks for _ in range(ARGS.repeat)):
             options = globals().get(name + "_options", [])
             # So that every check meets both kinds of address across the widths.
             deep = (list(checks).index(name) + list(SIZES).index(width)) % 2
@@ -689,8 +866,7 @@ def main():
                 failed += 1
                 print(f"FAIL  {width:5} {name:14}{type(e).__name__}: {str(e)[:900]}", flush=True)
                 if tabs and ARGS.shots:
-                    with contextlib.suppress(Exception):
-                        tabs[-1].page.screenshot(path=ARGS.shots / f"FAIL-{name}-{width}.png")
+                    evidence(ARGS.shots / f"FAIL-{name}-{width}-{int(time.time())}", tabs[-1], lamp)
             finally:
                 if lamp:
                     lamp.off()  # first: the browser may already be gone
