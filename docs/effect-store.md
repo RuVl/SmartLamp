@@ -109,7 +109,7 @@
 ## Живые превью
 
 Эффект на витрине считается в браузере из тех же исходников, что на лампе. `tools/wasm.py build`
-собирает `src/core`, `src/effects` и `src/wasm` в один файл `preview.wasm` (все эффекты, 108 КБ
+собирает `src/core`, `src/effects` и `src/wasm` в один файл `preview.wasm` (все эффекты, 119 КБ
 в gzip); компилятор — закреплённый wasi-sdk, скачивается сам в `~/.cache/smartlamp-tools`.
 
 - `store/site/preview.js` запускает эффекты. У каждого превью свои случайные числа, часы и
