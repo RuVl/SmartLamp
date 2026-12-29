@@ -39,11 +39,11 @@ namespace {
 
         void tellTime() { clock = core::civilTime(startS + now / 1000, 0, uint16_t(now % 1000)); }
 
-        void boot(bool timeKnown = true) {
+        void boot(bool timeKnown = true, bool plain = false) {
             clock.valid = false;
             if (timeKnown) tellTime();
             lamp = std::make_unique<app::Lamp>();
-            lamp->begin();
+            lamp->begin(plain);
         }
 
         void run(uint32_t ms, uint32_t stepMs = 50) {
@@ -459,6 +459,30 @@ namespace {
         assertOwnersChoiceKept(false);
     }
 
+    void test_after_repeated_crashes_nothing_brings_another_effect() {
+        Rig rig(6, 39);
+        turnCarousel(rig);
+        rig.lamp->selectEffect("Рассвет"); // the owner's, and say it crashes
+        rig.lamp->setAlarm(wake(7, 0));
+        rig.boot(true, true);
+        const int32_t alarm = saved(app::keys::kAlarm);
+        for (int i = 0; i < 45 * 60; ++i) {
+            if (i == 300) rig.lamp->beacon().call(rig.now);
+            if (i == 400) hal::simTouch(hal::Gesture::Click);
+            rig.run(1000);
+            TEST_ASSERT_TRUE(rig.lamp->effect() == core::Registry::find("Белый свет"));
+            TEST_ASSERT_FALSE(rig.lamp->dawn());
+        }
+        TEST_ASSERT_TRUE(rig.lamp->isOn());
+        TEST_ASSERT_EQUAL_INT32(int32_t(core::Registry::find("Рассвет")->id()), saved(app::keys::kEffect));
+        TEST_ASSERT_EQUAL_INT32(alarm, saved(app::keys::kAlarm));
+        TEST_ASSERT_TRUE(rig.lamp->alarm().days == core::Alarm::Daily);
+        rig.boot(); // the next start is an ordinary one
+        rig.run(1000);
+        TEST_ASSERT_TRUE(shows(rig, "Рассвет"));
+        noFavourites(rig);
+    }
+
     void test_a_restart_waits_for_what_it_would_spoil() {
         Rig rig(6, 39);
         rig.run(1000);
@@ -505,6 +529,7 @@ int main() {
     RUN_TEST(test_call_in_quiet_hours_is_seen_and_does_not_dazzle);
     RUN_TEST(test_one_touch_answers_and_stops_the_dawn);
     RUN_TEST(test_matrix_check_gives_the_lamp_back);
+    RUN_TEST(test_after_repeated_crashes_nothing_brings_another_effect);
     RUN_TEST(test_a_restart_waits_for_what_it_would_spoil);
     return UNITY_END();
 }

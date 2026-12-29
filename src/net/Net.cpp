@@ -10,6 +10,7 @@
 #include "RawFrame.h"
 #include "SelfUpdate.h"
 #include "Setup.h"
+#include "UpdateGuard.h"
 #include "WebUi.h"
 #include "Wifi.h"
 #include "app/Lamp.h"
@@ -117,6 +118,7 @@ namespace net
 
         // Order matters: WiFi sets the radio mode the panel's server needs,
         // and OTA registers its callbacks before WiFi can call start() on it.
+        update_guard::begin();
         ota::begin();
         wifi::begin();
         web::begin();

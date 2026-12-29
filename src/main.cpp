@@ -45,8 +45,10 @@ void setup()
     modules::begin(); // the saved effect may be one of them
     net::update::installStagedModules(); // and may be waiting to be put in
     app::lamp().onActivate(modules::effectStarting);
-#endif
+    app::lamp().begin(modules::skipped());
+#else
     app::lamp().begin();
+#endif
     char effect[48];
     app::lamp().effect()->name().copyTo(effect, sizeof(effect)); // the name is in flash
     Serial.printf("state: power=%d brightness=%u effect=%s\n",

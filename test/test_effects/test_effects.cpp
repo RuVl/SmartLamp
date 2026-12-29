@@ -11,7 +11,9 @@
 
 #include "core/Frame.h"
 #include "core/Matrix.h"
+#include "app/Start.h"
 #include "core/Registry.h"
+#include "modules/Guard.h"
 
 using namespace core;
 
@@ -202,6 +204,34 @@ void test_an_effect_can_leave_and_return()
     TEST_ASSERT_EQUAL_UINT32(id, Registry::head()->id());
 }
 
+// A built-in effect that kills the lamp at once, saved as the owner's choice.
+void test_after_repeated_crashes_the_culprit_is_not_drawn()
+{
+    using namespace modules;
+    TEST_ASSERT_NOT_NULL(Registry::byId(app::kPlainEffect));
+    const auto noModules = [](uint32_t) { return false; };
+    for (const EffectInfo* culprit = Registry::head(); culprit != nullptr; culprit = culprit->next())
+    {
+        if (culprit->id() == app::kPlainEffect) continue;
+        GuardRecord memory{};
+        guardBoot(memory, false, noModules);
+        for (uint8_t crashes = 0; crashes < kMaxCrashes; ++crashes)
+        {
+            const EffectInfo* drawn = app::startingEffect(culprit->id(), false);
+            TEST_ASSERT_TRUE(drawn == culprit);
+            guardActive(memory, drawn->id());
+            const bool plain = guardBoot(memory, true, noModules).kind == GuardAction::SkipAll;
+            TEST_ASSERT_EQUAL(crashes + 1 == kMaxCrashes, plain);
+        }
+        TEST_ASSERT_EQUAL_UINT32(app::kPlainEffect, app::startingEffect(culprit->id(), true)->id());
+    }
+}
+
+void test_an_unknown_choice_starts_the_fallback()
+{
+    TEST_ASSERT_TRUE(app::startingEffect(0, false) == Registry::fallback());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_registry_has_expected_effects);
@@ -212,6 +242,8 @@ int main() {
     RUN_TEST(test_the_matrix_check_is_not_offered);
     RUN_TEST(test_fallback_is_not_a_diagnostic);
     RUN_TEST(test_an_effect_can_leave_and_return);
+    RUN_TEST(test_after_repeated_crashes_the_culprit_is_not_drawn);
+    RUN_TEST(test_an_unknown_choice_starts_the_fallback);
     RUN_TEST(test_every_effect_stays_in_bounds);
     return UNITY_END();
 }

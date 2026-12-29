@@ -57,7 +57,11 @@ namespace app
     class Lamp
     {
     public:
-        void begin();
+        // `plain`: a start after repeated crashes. The lamp draws the plainest
+        // effect with its own defaults, and what was chosen stays saved. Nor do
+        // the carousel or the alarm bring another one until the next start:
+        // theirs may be the one that crashes.
+        void begin(bool plain = false);
 
         // Drives everything that is not rendering: button, storage, state.
         void tick(uint32_t nowMs);
@@ -277,7 +281,7 @@ namespace app
 
         core::Frame frameOf();
 
-        void activate(const core::EffectInfo* info);
+        void activate(const core::EffectInfo* info, bool plain = false);
 
         // Render side: picks up a changed wantOn_/wantEffect_, or a dawn that
         // comes before both, and starts the fade.
@@ -397,6 +401,7 @@ namespace app
         // The last frame was black and nobody waits for the next: the moment
         // for a flash write, which stops the picture (hal::Storage::tick).
         bool dark_ = false;
+        bool plain_ = false; // see begin()
         std::atomic<bool> activated_{false};
         bool help_ = false; // written by tick()
         std::atomic<uint16_t> fps_{0};

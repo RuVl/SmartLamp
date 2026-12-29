@@ -94,7 +94,8 @@ namespace core
         // until the clock says otherwise: a lamp whose power blinks at night
         // must not shine at full until the time server answers.
         // A dawn that should be under way is picked up where the clock has it.
-        void begin(const QuietHours& q, const Alarm& a);
+        // `noDawn`: the alarm stays silent until the next start, its settings kept.
+        void begin(const QuietHours& q, const Alarm& a, bool noDawn = false);
 
         // Once a frame, before light(). `on` is the owner's switch; `goingOut`
         // says that the lamp is on its way to black, and nothing may get
@@ -165,6 +166,7 @@ namespace core
         // the clock is set back, nor after a touch.
         uint8_t servedDay_ = 0;
         bool dawn_ = false;
+        bool noDawn_ = false;
         uint16_t sleepSeen_ = 0;
         uint16_t gain_ = kFull; // of the light, 0..kFull
         uint16_t quietShare_ = 0; // how far into the quiet hours, 0..kFull

@@ -116,6 +116,12 @@ namespace net::web
         uint32_t g_lastPushMs = 0;
         bool g_reloadPending = false;
 
+        // The page itself only says that an upload failed, and starts itself anew
+        // three seconds later: the reason waits until it listens again.
+        constexpr uint32_t kRefusedMs = 30000;
+        const __FlashStringHelper* g_refused = nullptr;
+        uint32_t g_refusedMs = 0;
+
         // Claims the right to send one unsolicited WebSocket message now.
         bool pushSlot()
         {
@@ -638,6 +644,22 @@ namespace net::web
         {
             g_passwordEdited = false;
             changePassword();
+        }
+
+        if (const __FlashStringHelper* why = settings.takeRefused())
+        {
+            logError(String(F("Прошивка не поставлена: ")) + why);
+            g_refused = why;
+            g_refusedMs = millis();
+        }
+        if (g_refused != nullptr)
+        {
+            if (millis() - g_refusedMs > kRefusedMs) g_refused = nullptr;
+            else if (settings.listening() && pushSlot())
+            {
+                settings.updater().alert(g_refused);
+                g_refused = nullptr;
+            }
         }
 
         const Pending pending = g_pending;

@@ -102,8 +102,9 @@ namespace core
         alarm_.store(a.pack(), std::memory_order_relaxed);
     }
 
-    void Routine::begin(const QuietHours& q, const Alarm& a)
+    void Routine::begin(const QuietHours& q, const Alarm& a, bool noDawn)
     {
+        noDawn_ = noDawn;
         setQuiet(q);
         setAlarm(a);
         alarmSeen_ = a.pack();
@@ -123,6 +124,7 @@ namespace core
 
     uint16_t Routine::stepDawn(const Clock& clock, bool touched)
     {
+        if (noDawn_) return kFull;
         const uint32_t word = alarm_.load(std::memory_order_relaxed);
         const bool edited = word != alarmSeen_;
         alarmSeen_ = word;

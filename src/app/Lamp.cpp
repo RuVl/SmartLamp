@@ -8,6 +8,7 @@
 
 #include "Defaults.h"
 #include "Keys.h"
+#include "Start.h"
 #include "core/PostFX.h"
 #include "hal/Clock.h"
 #include "hal/LedDriver.h"
@@ -15,7 +16,7 @@
 
 namespace app
 {
-    void Lamp::begin()
+    void Lamp::begin(bool plain)
     {
         geometry_ = core::Geometry{
             MATRIX_WIDTH, MATRIX_HEIGHT,
@@ -78,18 +79,20 @@ namespace app
         hal::wallClock().setSummerTime(summerTime());
         hal::wallClock().now(core::envWritable().clock);
 
-        const int32_t saved = hal::storage().getInt(app::keys::kEffect, 0);
-        const core::EffectInfo* info = core::Registry::byId(uint32_t(saved));
-        selectEffect(info != nullptr ? info : core::Registry::fallback());
+        const uint32_t saved = uint32_t(hal::storage().getInt(app::keys::kEffect, 0));
+        const core::EffectInfo* info = startingEffect(saved, plain);
+        plain_ = plain;
+        if (plain) wantEffect_ = info; // nobody chose it, so it is not saved
+        else selectEffect(info);
 
         // No render task exists yet, so the render side is set up directly: the
         // lamp comes back exactly as it was left and fades in without waiting
         // for WiFi.
-        activate(wantEffect_);
+        activate(wantEffect_, plain);
         litOn_ = wantOn_;
         startTransition(Transition::FadingIn);
         routine_.begin(core::QuietHours::of(uint32_t(night)),
-                       core::Alarm::of(uint32_t(hal::storage().getInt(app::keys::kAlarm, int32_t(core::Alarm{}.pack())))));
+                       core::Alarm::of(uint32_t(hal::storage().getInt(app::keys::kAlarm, int32_t(core::Alarm{}.pack())))), plain);
         changed_ = true;
     }
 
@@ -538,7 +541,7 @@ namespace app
         return dim8_video(progress);
     }
 
-    void Lamp::activate(const core::EffectInfo* info)
+    void Lamp::activate(const core::EffectInfo* info, bool plain)
     {
         if (info == nullptr) return;
 
@@ -560,7 +563,8 @@ namespace app
             if (!p->persisted()) continue;
             const uint32_t key = hal::paramKey(id, p->key());
             hal::storage().initInt(key, p->def());
-            p->set(int16_t(hal::storage().getInt(key, p->def())));
+            // A value may be what the effect crashes on.
+            if (!plain) p->set(int16_t(hal::storage().getInt(key, p->def())));
         }
 
         core::Frame f = frameOf();
@@ -731,7 +735,7 @@ namespace app
         if (busy) ownerBusy_.store(false, std::memory_order_relaxed);
 
         const core::EffectInfo* e = selectedEffect();
-        const bool run = !busy && isOn() && !overriding_ && e != nullptr && !occupied() &&
+        const bool run = !busy && !plain_ && isOn() && !overriding_ && e != nullptr && !occupied() &&
             // A change goes through black: not for somebody falling asleep or waking up.
             !routine_.fading() && !routine_.dawn();
         if (!carousel_.due(nowMs, carouselMinutes_, run)) return;

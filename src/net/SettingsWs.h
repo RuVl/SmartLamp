@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "Setup.h"
+#include "UpdateGuard.h"
 #include "WebGuard.h"
 
 namespace net
@@ -86,6 +87,17 @@ namespace net
             ws_.closeAll();
             server.end();
         }
+
+        // Why the last uploaded firmware was not taken, once.
+        const __FlashStringHelper* takeRefused()
+        {
+            const __FlashStringHelper* why = refused_;
+            refused_ = nullptr;
+            return why;
+        }
+
+        // Is a page there to hear what is sent to it?
+        bool listening() { return focused() && ws_.count() != 0; }
 
     private:
         // Takes the requests that are not to be answered, before any other
@@ -174,6 +186,7 @@ namespace net
 
         const AsyncWebServerRequest* ota_ = nullptr; // the upload that owns Update
         bool otaDone_ = false;
+        const __FlashStringHelper* refused_ = nullptr;
 
         // Settings' own handler has two faults:
         //  - it asks Update for all the free flash instead of the image's size,
@@ -191,9 +204,16 @@ namespace net
                 [this](AsyncWebServerRequest* r)
                 {
                     if (!allowed(r)) return r->send(401);
-                    const bool ok = ota_ == r && otaDone_;
-                    r->send(ok ? 200 : 500);
-                    if (ok) restart();
+                    if (ota_ == r && otaDone_)
+                    {
+                        r->send(200);
+                        restart();
+                        return;
+                    }
+                    const __FlashStringHelper* why = ota_ == r ? update_guard::refused() : nullptr;
+                    if (why == nullptr) return r->send(500);
+                    refused_ = why;
+                    r->send(400, F("text/plain; charset=utf-8"), why);
                 },
                 [this](AsyncWebServerRequest* r, const String&, size_t index, uint8_t* data, size_t len, bool final)
                 {

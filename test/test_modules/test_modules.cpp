@@ -144,6 +144,22 @@ void test_switching_off_and_on_only_clears_bits()
     TEST_ASSERT_EQUAL_HEX32(0, w); // used up: a fresh install starts over
 }
 
+void test_of_two_copies_the_sound_and_newer_one_stays()
+{
+    Header first = good(), second = good();
+    first.version = 2;
+    second.version = 3;
+    TEST_ASSERT_TRUE(betterCopy(second, true, first, true));
+    TEST_ASSERT_FALSE(betterCopy(first, true, second, true));
+    TEST_ASSERT_TRUE(betterCopy(first, true, second, false)); // the newer one is damaged
+
+    // Reinstalled because the crash guard had switched it off.
+    second.version = 2;
+    first.toggles = toggled(kErased);
+    TEST_ASSERT_TRUE(betterCopy(second, true, first, true));
+    TEST_ASSERT_FALSE(betterCopy(first, true, second, true));
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -154,5 +170,6 @@ int main()
     RUN_TEST(test_chunks_cover_the_image);
     RUN_TEST(test_crc_is_zlibs);
     RUN_TEST(test_switching_off_and_on_only_clears_bits);
+    RUN_TEST(test_of_two_copies_the_sound_and_newer_one_stays);
     return UNITY_END();
 }
