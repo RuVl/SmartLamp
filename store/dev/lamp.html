@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Лампа понарошку</title>
+<style>
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 14px system-ui, sans-serif; background: #1c1c1c; color: #eee; }
+    #bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 12px; }
+    iframe { flex: 1; width: 100%; border: 0; background: #000; }
+    #ask { position: fixed; inset: 0; display: none; place-items: center; background: #000a; }
+    #ask div { max-width: 320px; padding: 20px; border-radius: 12px; background: #2b2b2b; }
+    #ask button { padding: 10px 18px; margin: 14px 8px 0 0; }
+    .bare #bar { display: none; }
+</style>
+</head>
+<body>
+<!-- Plays the lamp's «Магазин» page: the same messages, a made-up lamp behind them.
+     ?scene= one of SCENES, ?shop= how the catalogue feels (serve.py), ?bare=1
+     without this bar, ?yes=1 to agree to everything at once. -->
+<div id="bar">
+    <b>Лампа понарошку</b>
+    <label>Состояние <select id="scene"></select></label>
+    <label>Каталог <select id="shop"><option>shop<option>slow<option>offline<option>broken<option>newer<option>empty<option>nopreview</select></label>
+    <label>Дальше <select id="fate"><option value="">всё получается<option value="fail">обрыв посередине<option value="refuse">лампа не принимает<option value="dies">лампа пропадает</select></label>
+</div>
+<iframe id="frame" title="Витрина" allow="clipboard-write"></iframe>
+<div id="ask"><div><p id="what"></p><button id="yes">Да</button><button id="no">Отмена</button></div></div>
+<script type="module">
+    import {FORMER, fnv1a} from './catalog.js';
+
+    const K = 1024;
+    const catalog = await (await fetch('catalog.json')).json();
+    const store = catalog.effects.filter((e) => !e.builtin);
+    const module = (e, extra = {}) => ({id: e.id, size: e.builds[0].size, flash: e.builds[0].flash, version: e.version, name: e.name, state: 'ok', ...extra});
+    const named = (...names) => store.filter((e) => names.includes(e.name)).map((e) => module(e));
+    const SCENES = {
+        fresh: ['новая, пусто', () => []],
+        some: ['стоят четыре', () => named('Угли', 'Северное сияние', 'Кот на окне', 'Плющ')],
+        all: ['стоят все двенадцать', () => store.filter((e) => FORMER.includes(e.name)).map((e) => module(e))],
+        updates: ['есть обновления', () => named('Угли', 'Северное сияние', 'Кот на окне', 'Плющ')
+            .map((m, i) => i < 2 ? {...m, version: m.version - 1} : m)],
+        full: ['нет места', () => [...named('Угли', 'Плющ'), {id: 7, size: 300 * K, flash: 300 * K, version: 1, name: 'Очень большой эффект', state: 'ok'}]],
+        crashed: ['один выключен после сбоя', () => named('Угли', 'Ночной поезд', 'Свеча').map((m) => m.name === 'Ночной поезд' ? {...m, state: 'off'} : m)],
+        damaged: ['один повреждён, один для другой прошивки', () => named('Угли', 'Свеча', 'Плющ')
+            .map((m) => ({...m, state: {'Угли': 'broken', 'Свеча': 'abi'}[m.name] ?? 'ok'}))],
+        dev: ['режим разработчика, свой эффект', () => [...named('Угли'), {id: 42, size: 5000, flash: 8 * K, version: 1, name: 'Мой волшебный шар', state: 'ok'}]],
+        old: ['старая прошивка', () => []],
+        other: ['лампа другого вида', () => []],
+        skipped: ['эффекты отложены до следующего запуска', () => named('Угли')],
+        error: ['прошлая установка не удалась', () => named('Угли')],
+        silent: ['не отвечает', () => []],
+    };
+    const q = new URLSearchParams(location.search);
+    const scene = SCENES[q.get('scene')] ? q.get('scene') : 'some';
+    const shop = q.get('shop') ?? 'shop';
+    const shopOrigin = `${location.protocol}//${location.hostname}:${+location.port + (+q.get('gap') || 1)}`;
+    const el = (id) => document.getElementById(id);
+    document.body.classList.toggle('bare', q.has('bare'));
+    for (const [k, [title]] of Object.entries(SCENES)) el('scene').add(new Option(title, k));
+    for (const id of ['scene', 'shop', 'fate']) {
+        el(id).value = {scene, shop, fate: q.get('fate') ?? ''}[id];
+        el(id).onchange = () => {
+            q.set(id, el(id).value);
+            location.search = q;
+        };
+    }
+
+    const TOTAL = 1020 * K, FIRMWARE = 604 * K;
+    const lamp = {target: 1, format: 2, abi: 1, exports: 77, arena: 1536, matrix: [16, 16, 1], fw: '2.1.0', dev: scene === 'dev',
+        firmware: FIRMWARE, modules: 0, free: 0, next: 0, done: false, error: scene === 'error' ? 'загрузка прервалась' : '',
+        note: scene === 'skipped' ? 'Лампа дважды перезапустилась из-за сбоя. Эффекты из магазина не загружены до следующего запуска.' : '',
+        builtin: catalog.effects.filter((e) => e.builtin).map((e) => e.id), list: SCENES[scene][1]()};
+    if (scene === 'old') Object.assign(lamp, {abi: 0, fw: '1.9.0'});
+    if (scene === 'other') lamp.target = 2;
+    const count = () => {
+        lamp.modules = lamp.list.reduce((n, m) => n + m.flash, 0);
+        lamp.free = TOTAL - FIRMWARE - lamp.modules;
+        if (scene === 'full') lamp.free %= 8 * K;
+    };
+    count();
+
+    const heard = window.heard = []; // for the tests: every message the storefront sent
+    window.lamp = lamp;
+    const frame = el('frame');
+    const tell = window.tell = (m) => frame.contentWindow.postMessage({v: 1, ...m}, shopOrigin);
+    const state = () => tell({type: 'state', state: structuredClone(lamp)});
+    const wait = (ms) => new Promise((r) => setTimeout(r, q.has('yes') ? ms / 4 : ms));
+    const ask = (text) => q.has('yes') ? wait(400).then(() => true) : new Promise((done) => {
+        el('what').textContent = text;
+        el('ask').style.display = 'grid';
+        const end = (v) => () => {
+            el('ask').style.display = 'none';
+            done(v);
+        };
+        el('yes').onclick = end(true);
+        el('no').onclick = end(false);
+    });
+
+    async function put(ids) {
+        const list = ids.map((id) => store.find((e) => e.id === id)).filter(Boolean);
+        for (const {id, builds: [{size: total}]} of list) for (let done = 0; done < total;) {
+            tell({type: 'progress', id, done, total});
+            await wait(180);
+            done = Math.min(total, done + K);
+            if (q.get('fate') === 'fail' && done > total / 2) throw 'загрузка прервалась';
+            if (q.get('fate') === 'refuse') throw 'подпись не подходит';
+            if (q.get('fate') === 'dies') await new Promise(() => {});
+            if (done === total) tell({type: 'progress', id, done, total});
+        }
+        await wait(2500);
+        lamp.list = [...lamp.list.filter((m) => !ids.includes(m.id)), ...list.map((e) => module(e))];
+    }
+
+    const orders = {
+        install: (m) => [`Поставить на лампу эффекты: ${m.ids.length}?`, () => put(m.ids)],
+        update: () => ['Обновить все эффекты?', () => put(lamp.list.filter((o) => store.some((e) => e.id === o.id && e.version > o.version)).map((o) => o.id))],
+        restore: () => ['Вернуть прежние эффекты?', () => put(FORMER.map(fnv1a).filter((id) => !lamp.list.some((o) => o.id === id)))],
+        remove: (m) => ['Удалить эффект и его настройки?', async () => {
+            await wait(1500);
+            lamp.list = lamp.list.filter((o) => o.id !== m.id);
+        }],
+        enable: (m) => ['Включить эффект снова?', async () => {
+            await wait(2500);
+            lamp.list.find((o) => o.id === m.id).state = 'ok';
+        }],
+    };
+    addEventListener('message', async (e) => {
+        if (e.source !== frame.contentWindow || e.origin !== shopOrigin || e.data?.v !== 1) return;
+        heard.push(e.data);
+        if (scene === 'silent') return;
+        if (e.data.type === 'hello') return state();
+        const [text, work] = orders[e.data.type](e.data);
+        if (!await ask(text)) return tell({type: 'result', ok: false, error: ''});
+        try {
+            await work();
+            count();
+            state();
+            tell({type: 'result', ok: true, error: ''});
+        } catch (error) {
+            state();
+            tell({type: 'result', ok: false, error: String(error)});
+        }
+    });
+    frame.src = `${shopOrigin}/${shop}/?lamp=1${location.hash}`;
+</script>
+</body>
+</html>

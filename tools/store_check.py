@@ -754,6 +754,11 @@ class Suite:
                 s = self.lamp.state()
                 if entry(s, A)["state"] == "off":
                     break
+                # The lamp remembers a choice ten seconds later, so one that
+                # crashes at once is not there after the restart: choose again.
+                if self.panel.effect() != A:
+                    self.panel.select(A)
+                    time.sleep(1)
             except (OSError, http.client.HTTPException):
                 pass
             time.sleep(0.5)

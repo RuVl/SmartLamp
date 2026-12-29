@@ -567,8 +567,11 @@ def cmd_fit(a) -> None:
     model = cf.page_model(g, best[1])
     (OUT / "model.json").write_text(json.dumps(model))
     if not a.dry_run:
-        cf.splice(Path(__file__).resolve().parent.parent / "src/sim/index.html", model)
-        print("src/sim/index.html updated; rebuild the simulator")
+        # The storefront draws the same lamp (tools/wasm_check.py model compares).
+        for page in ("src/sim/index.html", "store/site/lamp3d.js"):
+            cf.splice(Path(__file__).resolve().parent.parent / page, model)
+            print(f"{page} updated")
+        print("rebuild the simulator")
 
 
 def main() -> None:

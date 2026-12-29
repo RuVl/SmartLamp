@@ -66,7 +66,7 @@ namespace
     {
         // 16 palette entries over 6 stops: entry * 5 / 15.
         const uint8_t k = entry / 3;
-        const CRGB a(uint32_t(kColours[mood % kMoods][k]));
+        const CRGB a{uint32_t(kColours[mood % kMoods][k])};
         if (k + 1 >= kStops) return a;
         return blend(a, CRGB(uint32_t(kColours[mood % kMoods][k + 1])), uint8_t((entry % 3) * 85));
     }
@@ -228,4 +228,5 @@ namespace
     };
 }
 
+// store: Медленные цветные облака плывут вокруг лампы, и каждые несколько минут настроение меняется: камин, закат, море, мох, полночь.
 REGISTER_EFFECT(Noise, "Шум 3D", Blends)
