@@ -45,7 +45,8 @@ AJ_POOL_PAGE = 1024      # ArduinoJson 7 on 32-bit: pools of 128 slots x 8 B, on
 AJ_POOL_SLOTS = 128
 PAGE_FIXED = 1_470       # header + WiFi/MQTT/System menus without the log (calibrated: page 4790 B
                          # with 3 x 1024 log and the Тест effect on 2026-09-19)
-PAGE_OWNER = 225         # matrix check and "erase everything" in "Система" (three widgets, from their strings)
+PAGE_OWNER = 130         # "Система": matrix check, "erase everything" and its question; without a value
+                         # a widget is 13 B, and 4 B + the UTF-8 text for a label (sets::Builder)
 PAGE_STORE = 330         # the "Эффекты" group and the developer switch (counted from their strings)
 PAGE_SELECT = 48         # one Select widget without its label and options (same as a Param widget)
 # On top of a Param widget's 48 B + label (source: sets::Builder in Settings 1.4.3):
