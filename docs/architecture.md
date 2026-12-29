@@ -13,7 +13,7 @@ src/
   core/        Matrix, Frame, Param, Effect, Registry, PostFX, Flash, Curve, Env, Favourites, Beacon, Routine
   effects/     по файлу на эффект
   modules/     загрузчик эффектов, установленных отдельно от прошивки (docs/effect-store.md)
-  rollback/    возврат прежней прошивки, по умолчанию выключен (docs/rollback.md)
+  rollback/    возврат прежней прошивки (docs/rollback.md)
   net/         WiFi, Mqtt, WebUi, Ota, RawFrame (кадры для калибровки симулятора)
   sim/         симулятор: та же Lamp на хосте, кадр в браузер по SSE, 2D и 3D-вид
     hal/       реализации HAL для симулятора
