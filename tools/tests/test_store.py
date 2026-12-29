@@ -294,6 +294,31 @@ class Versions(Case):
             self.refuses("не версия", store.version_key, bad)
 
 
+class StorePage(unittest.TestCase):
+    """src/net/StorePage.py inside a build: the page must ask the address the rest of the firmware does."""
+
+    def built_with(self, *flags):
+        class Env(dict):
+            subst = staticmethod(lambda text: text)
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            net = Path("src/net")
+            net.mkdir(parents=True)
+            for name in ("StorePage.html", "StoreUrl.h"):
+                shutil.copy(store.ROOT / net / name, net)
+            code = (store.ROOT / net / "StorePage.py").read_text("utf-8")
+            # What PlatformIO has at that moment: the flags as they are written, no CPPDEFINES yet.
+            with contextlib.redirect_stdout(io.StringIO()):
+                exec(code, {"env": Env(BUILD_FLAGS=list(flags)), "Import": lambda name: None})
+            return re.search(r"// Storefront: (\S+)", (net / "StorePageData.h").read_text("utf-8")).group(1)
+
+    def test_address_from_the_build(self):
+        self.assertEqual(self.built_with("-DX=1", r'-DSTORE_URL=\"http://192.168.1.2:8270/\" -DY'), "http://192.168.1.2:8270/")
+
+    def test_address_by_default(self):
+        self.assertIn(f'STORE_URL "{self.built_with("-DX=1")}"', (store.ROOT / "src/net/StoreUrl.h").read_text("utf-8"))
+
+
 class Web(Case):
     def serve(self, server):
         threading.Thread(target=server.serve_forever, daemon=True).start()
