@@ -190,11 +190,14 @@ namespace modules
 
         void saveGuard() { ESP.rtcUserMemoryWrite(kGuardSlot, reinterpret_cast<uint32_t*>(&g_guard), sizeof(g_guard)); }
 
+        // The image's CRC, which elf2bin.py writes into every firmware.
+        uint32_t build() { return word(kFlashBase + 0x1014); }
+
         // True if modules may be loaded on this boot.
         bool guard()
         {
             ESP.rtcUserMemoryRead(kGuardSlot, reinterpret_cast<uint32_t*>(&g_guard), sizeof(g_guard));
-            const GuardAction a = guardBoot(g_guard, crashed(), [](uint32_t id) { return find(id) != 0; });
+            const GuardAction a = guardBoot(g_guard, build(), crashed(), [](uint32_t id) { return find(id) != 0; });
             saveGuard();
             g_guardArmed = (g_guard.tag & 0xFF) != 0;
             if (a.kind == GuardAction::SwitchOff)
@@ -544,6 +547,12 @@ namespace modules
     void effectStarting(uint32_t effectId)
     {
         guardActive(g_guard, effectId);
+        saveGuard();
+    }
+
+    void restarting()
+    {
+        guardClosed(g_guard);
         saveGuard();
     }
 

@@ -10,6 +10,7 @@
 #include "Setup.h"
 #include "app/Lamp.h"
 #include "hal/Storage.h"
+#include "modules/Store.h"
 #include "rollback/Rollback.h"
 
 namespace net::ota
@@ -50,6 +51,9 @@ namespace net::ota
             if (!rollback::beforeRestart()) logWarn(F("OTA: прежняя прошивка не сохранена"));
             logInfo(F("OTA: готово, перезагрузка"));
             mqtt::leave(); // ArduinoOTA restarts the lamp itself
+#ifdef LAMP_MODULES
+            modules::restarting();
+#endif
         });
         ArduinoOTA.onError([](ota_error_t e)
         {

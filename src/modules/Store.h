@@ -29,6 +29,9 @@ namespace modules
     // Which effect is about to be built: the one to blame if the lamp crashes.
     void effectStarting(uint32_t effectId);
 
+    // Right before a restart that is meant: no crash so far counts after it.
+    void restarting();
+
     // --- requests, from the web server's callbacks ---
 
     // One piece of a module file: a chunk with its map, or the signature that

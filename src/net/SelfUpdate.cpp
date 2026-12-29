@@ -538,6 +538,7 @@ namespace net::update
             });
             if (good)
             {
+                modules::restarting();
                 ESP.restart();
                 for (;;) delay(100); // it takes a moment, and drop() must not run in it
             }

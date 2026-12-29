@@ -121,6 +121,9 @@ namespace net
         // on. Without a copy the upload still counts: whoever sends a file by
         // hand has it to send again.
         rollback::beforeRestart([] { app::lamp().render(millis()); });
+#ifdef LAMP_MODULES
+        modules::restarting();
+#endif
         ESP.restart();
         for (;;) delay(100); // it takes a moment, and loop() must not dial again in it
     }

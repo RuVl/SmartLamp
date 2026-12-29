@@ -249,7 +249,7 @@ namespace sim
             guard_ = {doc["tag"] | 0u, doc["active"] | 0u, doc["suspect"] | 0u};
         static const ModuleStore* self;
         self = this;
-        const GuardAction a = guardBoot(guard_, boot == Boot::Crash, [](uint32_t id) { return self->find(id, 0) != 0; });
+        const GuardAction a = guardBoot(guard_, 0, boot == Boot::Crash, [](uint32_t id) { return self->find(id, 0) != 0; });
         saveGuard();
         guardArmed_ = (guard_.tag & 0xFF) != 0;
         if (a.kind != GuardAction::SwitchOff) return a.kind == GuardAction::LoadAll;

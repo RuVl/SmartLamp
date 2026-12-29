@@ -23,7 +23,9 @@ namespace
     {
         GuardRecord memory{0x12345678, 0x9ABCDEF0, 0x55555555}; // RTC memory after power-on: noise
 
-        GuardAction boot(bool afterCrash) { return guardBoot(memory, afterCrash, isModule); }
+        uint32_t build = 0xC4C1;
+
+        GuardAction boot(bool afterCrash) { return guardBoot(memory, build, afterCrash, isModule); }
         void draws(uint32_t effect) { guardActive(memory, effect); }
     };
 }
@@ -114,6 +116,36 @@ void test_a_long_quiet_run_clears_the_count()
     TEST_ASSERT_TRUE(lamp.boot(true).kind == GuardAction::SwitchOff);
 }
 
+// An update that fails, and the old firmware brought back by a reset that looks
+// like a crash (docs/rollback.md).
+void test_the_crashes_of_a_failed_update_are_not_the_old_firmwares()
+{
+    for (int crashesInLoop = 0; crashesInLoop <= 5; ++crashesInLoop)
+    {
+        Lamp lamp;
+        lamp.boot(false);
+        lamp.draws(kAurora);
+        lamp.boot(true); // one of its own, not five minutes ago
+        lamp.draws(kAurora);
+        guardClosed(lamp.memory);
+
+        // None: the new one hangs before it looks at the record.
+        lamp.build = 0xBAD;
+        for (int i = 0; i < crashesInLoop; ++i)
+        {
+            lamp.boot(i != 0);
+            lamp.draws(kAurora);
+        }
+
+        lamp.build = 0xC4C1;
+        TEST_ASSERT_TRUE(lamp.boot(true) == GuardAction{});
+        lamp.draws(kAurora);
+        TEST_ASSERT_TRUE(lamp.boot(true) == GuardAction{}); // the first of its own
+        lamp.draws(kAurora);
+        TEST_ASSERT_TRUE(lamp.boot(true).kind == GuardAction::SwitchOff);
+    }
+}
+
 // What the chip reports, and what custom_crash_callback() leaves behind.
 void test_what_counts_as_a_crash()
 {
@@ -138,6 +170,7 @@ int main()
     RUN_TEST(test_a_crash_before_any_effect_blames_nobody);
     RUN_TEST(test_a_restart_in_between_clears_the_count);
     RUN_TEST(test_a_long_quiet_run_clears_the_count);
+    RUN_TEST(test_the_crashes_of_a_failed_update_are_not_the_old_firmwares);
     RUN_TEST(test_what_counts_as_a_crash);
     return UNITY_END();
 }

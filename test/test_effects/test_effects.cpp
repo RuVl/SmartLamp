@@ -214,13 +214,13 @@ void test_after_repeated_crashes_the_culprit_is_not_drawn()
     {
         if (culprit->id() == app::kPlainEffect) continue;
         GuardRecord memory{};
-        guardBoot(memory, false, noModules);
+        guardBoot(memory, 0, false, noModules);
         for (uint8_t crashes = 0; crashes < kMaxCrashes; ++crashes)
         {
             const EffectInfo* drawn = app::startingEffect(culprit->id(), false);
             TEST_ASSERT_TRUE(drawn == culprit);
             guardActive(memory, drawn->id());
-            const bool plain = guardBoot(memory, true, noModules).kind == GuardAction::SkipAll;
+            const bool plain = guardBoot(memory, 0, true, noModules).kind == GuardAction::SkipAll;
             TEST_ASSERT_EQUAL(crashes + 1 == kMaxCrashes, plain);
         }
         TEST_ASSERT_EQUAL_UINT32(app::kPlainEffect, app::startingEffect(culprit->id(), true)->id());
