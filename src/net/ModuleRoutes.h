@@ -218,7 +218,7 @@ namespace net::web
                 else if (path(r, F("/module/restart"))) taken = modules::requestRestart();
                 else if (path(r, F("/module/dev")))
                 {
-                    modules::setDeveloper(number(r, F("on")) != 0); // RAM; the database saves itself later
+                    modules::setDeveloper(number(r, F("on")) != 0);
                     taken = true;
                 }
                 else return r->send(404);
