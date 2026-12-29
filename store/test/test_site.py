@@ -3,10 +3,11 @@
   uv run --with pytest --with playwright pytest store/test
 
 The catalogue is the sample of store/dev; the pictures are real and need
-`python3 tools/wasm.py build` first. `playwright install chromium` once if there is no browser; BROWSER_KIND=firefox
-or webkit for the others.
+`python3 tools/wasm.py build` first. `playwright install chromium` once if there
+is no browser; BROWSER_KIND=firefox or webkit for the others.
 """
 import glob
+import json
 import os
 import re
 import sys
@@ -18,6 +19,8 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dev'))
 import serve  # noqa: E402
 
+SAMPLE = Path(__file__).resolve().parents[1] / 'dev/catalog.sample.json'
+EVERY = len(json.loads(SAMPLE.read_text())['effects'])
 PHONE = {'width': 360, 'height': 740}
 
 
@@ -28,7 +31,7 @@ def ports():
 
 @pytest.fixture(scope='session')
 def browser():
-    kind = os.environ.get('BROWSER_KIND', 'chromium') # or firefox, webkit
+    kind = os.environ.get('BROWSER_KIND', 'chromium')  # or firefox, webkit
     # Any chromium already here will do, whatever this playwright would rather have.
     shells = sorted(glob.glob(os.path.expanduser('~/.cache/ms-playwright/chromium_headless_shell-*/*/*headless*shell*')))
     with sync_playwright() as p:
@@ -93,7 +96,7 @@ def site(browser, ports):
 
 def test_plain_link_only_shows(site):
     site.look()
-    expect(site.shop.locator('.lamp')).to_have_count(39)
+    expect(site.shop.locator('.lamp')).to_have_count(EVERY)
     expect(site.card('Угли').locator('.tag')).to_have_text(re.compile(r'^\d+\sКБ$'))
     expect(site.card('Огонь').locator('.tag')).to_have_text('встроен')
     expect(site.shop.locator('.pick:visible')).to_have_count(0)
@@ -113,7 +116,7 @@ def test_lamp_mark_without_a_lamp_around(site):
 def test_works_under_any_path(site):
     site.look('/slow/?utm=1')
     expect(site.shop.locator('#wait, .wait')).to_be_visible()
-    expect(site.shop.locator('.lamp')).to_have_count(39, timeout=8000)
+    expect(site.shop.locator('.lamp')).to_have_count(EVERY, timeout=8000)
 
 
 def test_search_and_filter(site):
@@ -123,7 +126,7 @@ def test_search_and_filter(site):
     site.shop.locator('#search').fill('подводная лодка')
     expect(site.shop.locator('#blank')).to_contain_text('По запросу «подводная лодка» ничего нет')
     site.shop.get_by_role('button', name='Показать все эффекты').click()
-    expect(site.shop.locator('.lamp')).to_have_count(39)
+    expect(site.shop.locator('.lamp')).to_have_count(EVERY)
     site.shop.get_by_role('button', name='Вода', exact=True).click()
     expect(site.shop.locator('.shelf h2')).to_have_text(['Вода'])
 
@@ -144,7 +147,7 @@ def test_deep_link_back_and_escape(site):
 
 def test_unknown_deep_link_is_just_the_shop(site):
     site.look('/shop/#/net-takogo')
-    expect(site.shop.locator('.lamp')).to_have_count(39)
+    expect(site.shop.locator('.lamp')).to_have_count(EVERY)
     expect(site.shop.locator('#sheet')).to_be_hidden()
 
 
@@ -195,7 +198,7 @@ def test_catalogue_troubles(site, mood, title):
 
 def test_without_the_picture_the_shop_still_works(site):
     site.look('/nopreview/')
-    expect(site.shop.locator('.lamp')).to_have_count(39)
+    expect(site.shop.locator('.lamp')).to_have_count(EVERY)
     site.card('Угли').locator('a').click()
     expect(site.shop.locator('.sheet-text')).to_contain_text('не запустилась')
     site.errors = [e for e in site.errors if '404' not in e]
@@ -310,7 +313,7 @@ def test_effects_that_do_not_fit(site, scene, tag):
 def test_silent_lamp(site):
     site.lamp('silent')
     expect(site.shop.locator('#mine')).to_contain_text('Лампа не отвечает', timeout=16000)
-    expect(site.shop.locator('.lamp')).to_have_count(39)
+    expect(site.shop.locator('.lamp')).to_have_count(EVERY)
     site.shop.get_by_role('button', name='Проверить снова').click()
     expect(site.shop.locator('#mine')).to_contain_text('Спрашиваю лампу')
 
@@ -339,7 +342,7 @@ def test_nothing_sticks_out(site, width):
     site.page.set_viewport_size({'width': width, 'height': 800})
     for path in ('/shop/', '/shop/#/severnoe-siyanie'):
         site.look(path)
-        expect(site.shop.locator('.lamp')).to_have_count(39)
+        expect(site.shop.locator('.lamp')).to_have_count(EVERY)
         assert site.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         # A finger needs 44 pixels.
         small = site.page.evaluate('''() => [...document.querySelectorAll('button, .look, select, .knob input')]
