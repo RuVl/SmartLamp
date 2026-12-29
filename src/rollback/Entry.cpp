@@ -11,6 +11,7 @@
 #include <c_types.h>
 #include <coredecls.h>
 #include <mmu_iram.h>
+#include <spi_flash.h>
 #include <umm_malloc/umm_malloc.h>
 
 #include "Flow.h"
@@ -70,7 +71,12 @@ extern "C" void IRAM_ATTR app_entry_redefinable(void)
             rollback::returnCommand(words);
             for (uint32_t i = 0; i < rollback::kCommandWords; ++i)
                 reinterpret_cast<volatile uint32_t*>(kRtcUser)[i] = words[i];
-            *reinterpret_cast<volatile uint32_t*>(0x60000700) |= 0x80000000; // reset, as the bootloader does it
+            // Not the chip's reset bit, 0x60000700: after that one the ROM
+            // finds no image in the flash and stops for good ("ets_main.c 181"),
+            // which no emulator shows. This is how the SDK restarts: into the
+            // ROM's reset vector, once the flash has taken the last mark.
+            Wait_SPI_Idle(flashchip);
+            reinterpret_cast<void (*)()>(0x40000080)();
             while (true) {}
         }
         if (flash.watchdogOff) ets_wdt_restore(flash.watchdog);

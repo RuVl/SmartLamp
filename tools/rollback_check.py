@@ -25,7 +25,9 @@ FLASH_BASE = 0x40200000
 BOOTLOADER = "0ce1b495ac9a113bfdedadd7abce10fc1de2e551e517cc972dd0c451e0760e75"
 
 ROM = {"SPIRead", "SPIWrite", "SPIEraseSector", "ets_printf", "ets_wdt_disable", "ets_wdt_restore",
+       "Wait_SPI_Idle",
        "memcpy", "memset", "ets_memcpy", "ets_memset"}
+ROM_DATA = {"flashchip": 0x3FFFC714}  # the ROM's own variables, set up by it at every reset
 CORE = {"g_pcont", "mmu_wrap_irom_fn", "umm_init", "call_user_start"}
 IRAM = range(0x40100000, 0x4010C000)
 ROM_CODE = range(0x40000000, 0x40010000)
@@ -47,11 +49,14 @@ def check_guard(cc, obj, symbols):
         if m and int(m[2], 16) and re.match(r"\.(text|irom|literal|init|gnu\.linkonce\.t)", m[1]):
             yield f"{os.path.basename(obj)} has code outside RAM: {m[1]}, {int(m[2], 16)} B"
     needs = {line.split()[-1] for line in tool(cc, "nm", "-u", obj).splitlines() if line.strip()}
-    for name in sorted(needs - ROM - CORE):
+    for name in sorted(needs - ROM - ROM_DATA.keys() - CORE):
         yield f"the guard needs {name}, which may be in flash"
     for name in sorted(needs & ROM):
         if symbols.get(name, 0) not in ROM_CODE:
             yield f"{name} is not the chip's ROM function but {symbols.get(name, 0):#x}"
+    for name in sorted(needs & ROM_DATA.keys()):
+        if symbols.get(name, 0) != ROM_DATA[name]:
+            yield f"{name} is not the chip's ROM variable but {symbols.get(name, 0):#x}"
     for name in ("app_entry_redefinable", "mmu_wrap_irom_fn", "call_user_start"):
         if symbols.get(name, 0) not in IRAM:
             yield f"{name} is not in RAM: {symbols.get(name, 0):#x}"
