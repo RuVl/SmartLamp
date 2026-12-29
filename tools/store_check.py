@@ -689,6 +689,27 @@ class Suite:
         s = self.lamp.remove(B, C)
         expect(s["list"] == before["list"] and s["free"] == before["free"], "not everything is gone")
 
+    @case(slow=True)
+    def check_left_batch(self):
+        """The client is gone after the last piece, before it asked for the restart."""
+        self.lamp.send(self.make(A), more=True)
+        expect(self.lamp.state()["pending"] and not self.panel.has(A), "in the catalogue without a restart")
+        time.sleep(75)
+        expect(self.lamp.state()["pending"], "the lamp did not wait for the rest of the batch")
+        end = time.time() + 60
+        while time.time() < end:
+            try:
+                s = self.lamp.state()
+                if not s["pending"] and not s["done"]:
+                    break
+            except (OSError, http.client.HTTPException):
+                pass
+            time.sleep(0.5)
+        else:
+            raise Failed("the lamp never finished what was begun")
+        expect(entry(s, A)["state"] == "ok" and self.panel.has(A), "not in the catalogue after the restart")
+        self.lamp.remove(A)
+
     @case()
     def check_unknown_ids(self):
         for path in ("/module/remove", "/module/enable"):
