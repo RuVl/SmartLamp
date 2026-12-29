@@ -126,19 +126,27 @@ namespace core
     {
         if (noDawn_) return kFull;
         const uint32_t word = alarm_.load(std::memory_order_relaxed);
-        const bool edited = word != alarmSeen_;
-        alarmSeen_ = word;
+        const Alarm was = Alarm::of(alarmSeen_);
         const Alarm a = Alarm::of(word);
+        const bool edited = word != alarmSeen_, moved = a.at != was.at;
+        alarmSeen_ = word;
         uint8_t day = 0;
         const int32_t t = a.secondsIn(clock, day);
-        // A new time may ring today although the old one did - but one that
-        // has passed is meant for the next day.
-        if (edited && !dawn_) servedDay_ = t >= a.dawn * 60L ? day : 0;
+        // A new time may ring today although the old one did, or was just
+        // doing it - but one that has passed is meant for the next day. The
+        // other settings leave a dawn under way, and one called off, as it is.
+        if (edited && (moved || !dawn_))
+        {
+            if (t >= a.dawn * 60L) servedDay_ = day;
+            else if (moved || was.days == Alarm::Off) servedDay_ = 0;
+        }
         if (touched && t >= 0) servedDay_ = day;
 
         if (t < 0 || day == servedDay_)
         {
-            if (dawn_) servedDay_ = dawnDay_;
+            // By the clock alone: over, or the clock was set back. Before full
+            // light nobody has been woken yet, and it is to come again.
+            if (dawn_ && !edited && t < 0) servedDay_ = dawnMs_ >= a.dawn * 60000UL ? dawnDay_ : 0;
             dawn_ = false;
             return kFull;
         }
@@ -162,7 +170,7 @@ namespace core
         for (Param* p = params; p != nullptr; p = p->next())
         {
             const uint32_t key = fnv1a(p->key());
-            if (key == kDuration) p->set(alarm().dawn);
+            if (key == kDuration) p->set(Alarm::of(alarmSeen_).dawn);
             else if (key == kWake) p->set(1); // to 5:00, see dawnClock()
             else if (key == kBri) p->set(packRange(0, 100));
             else if (key == kCycle) p->set(0);
@@ -171,7 +179,7 @@ namespace core
 
     Clock Routine::dawnClock() const
     {
-        return civilTime(5 * 3600L - alarm().dawn * 60L + int32_t(dawnMs_ / 1000), 0, uint16_t(dawnMs_ % 1000));
+        return civilTime(5 * 3600L - Alarm::of(alarmSeen_).dawn * 60L + int32_t(dawnMs_ / 1000), 0, uint16_t(dawnMs_ % 1000));
     }
 
     void Routine::sleep(uint8_t minutes)
@@ -204,6 +212,7 @@ namespace core
             sleepStartMs_ = nowMs;
         }
 
+        const bool wasDawn = dawn_;
         uint16_t target = stepDawn(clock, touched);
         uint8_t minutesLeft = 0;
         bool expired = false;
@@ -228,9 +237,10 @@ namespace core
         sleepLeft_.store(minutesLeft, std::memory_order_relaxed);
 
         // Down as the fade says, up gently - and not at all while the lamp is
-        // going out: after a fade that ended in the dark it would flash.
+        // going out: after a fade that ended in the dark it would flash. The frame
+        // that ends the dawn is the first of that way.
         if (target <= gain_) gain_ = target;
-        else if (!goingOut)
+        else if (!goingOut && (dawn_ || !wasDawn))
         {
             const uint32_t up = gain_ + uint32_t(dtMs) * kFull / kReturnMs;
             gain_ = uint16_t(up < target ? up : target);
@@ -244,7 +254,7 @@ namespace core
         {
             // The effect brings the sky up from black by itself, but not its
             // stars: they come out over the first third.
-            const uint32_t rise = alarm().dawn * 20000UL;
+            const uint32_t rise = Alarm::of(alarmSeen_).dawn * 20000UL;
             const uint32_t light = uint32_t(alarmLight_.load(std::memory_order_relaxed)) * (eased(dawnMs_, rise) + 1u) >> 8;
             return uint16_t((light * (uint64_t(gain_) + 1)) >> 16);
         }

@@ -159,11 +159,11 @@ namespace core
         std::atomic<uint32_t> alarm_{0};
 
         uint32_t sleepStartMs_ = 0;
-        uint32_t alarmSeen_ = 0;
+        uint32_t alarmSeen_ = 0; // the alarm dawnMs_ is counted for
         uint32_t dawnMs_ = 0;   // since the dawn began; stands still once it is called off
         uint8_t dawnDay_ = 0;   // the weekday it wakes up on
-        // The weekday whose dawn is over, 0 for none: it does not come twice when
-        // the clock is set back, nor after a touch.
+        // The weekday whose dawn is over, 0 for none: once it has come to full
+        // light it does not come twice when the clock is set back, nor after a touch.
         uint8_t servedDay_ = 0;
         bool dawn_ = false;
         bool noDawn_ = false;
