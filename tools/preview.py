@@ -98,7 +98,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BINARY = os.path.join(ROOT, ".pio", "build", "preview", "program")
-SOURCES = [os.path.join(ROOT, d) for d in ("src/core", "src/effects", "src/preview")]
+SOURCES = [os.path.join(ROOT, d) for d in ("src/core", "src/effects", "src/preview", "store/community")]
 
 BG = (12, 12, 16)
 TEXT = (220, 220, 220)
@@ -819,13 +819,14 @@ SRC_DIV = re.compile(r"[^/*\s]\s*[/%]=?\s*(?![0-9]|k[A-Z]|[A-Z][A-Z0-9_]+\b)[A-Z
 def effect_sources():
     """Display name -> source file, from the REGISTER_EFFECT lines."""
     found = {}
-    for base, _, files in os.walk(os.path.join(ROOT, "src", "effects")):
-        for f in files:
-            if f.endswith(".cpp"):
-                path = os.path.join(base, f)
-                with open(path, encoding="utf-8") as src:
-                    for m in re.finditer(r'REGISTER_EFFECT\(\s*\w+\s*,\s*"([^"]+)"', src.read()):
-                        found[m.group(1)] = path
+    for folder in (os.path.join(ROOT, "src", "effects"), os.path.join(ROOT, "store", "community")):
+        for base, _, files in os.walk(folder):
+            for f in files:
+                if f.endswith(".cpp"):
+                    path = os.path.join(base, f)
+                    with open(path, encoding="utf-8") as src:
+                        for m in re.finditer(r'REGISTER_EFFECT\(\s*\w+\s*,\s*"([^"]+)"', src.read()):
+                            found[m.group(1)] = path
     return found
 
 

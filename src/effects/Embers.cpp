@@ -150,7 +150,9 @@ namespace
                 gustWait_ -= dtMs;
                 return;
             }
-            startGust(random8(), random8() < 128);
+            // Not both in the call: their order would be the compiler's choice.
+            const bool left = random8() < 128;
+            startGust(random8(), left);
             gustWait_ = every * 600u + uint32_t(random8()) * every * 3u;
         }
 
@@ -306,4 +308,6 @@ namespace
     };
 }
 
+// store: Печь в конце вечера: угли разгораются и гаснут каждый в своём ритме, а если на них подуть, жар обходит лампу по кругу.
+// store-version: 1
 REGISTER_EFFECT(Embers, "Угли", Flame)
