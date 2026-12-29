@@ -67,12 +67,16 @@ namespace
     class Chooser final : public core::Effect
     {
     public:
-        void render(core::Frame&, uint16_t) override
+        // Not in render(): a lamp that has never been set up shows its WiFi name
+        // instead of an effect.
+        void begin(core::Frame&) override
         {
             hal::storage().setInt(app::keys::kEffect, int32_t(core::fnv1a("Виновник")));
             hal::storage().flush();
             ESP.restart();
         }
+
+        void render(core::Frame&, uint16_t) override {}
     };
 }
 
