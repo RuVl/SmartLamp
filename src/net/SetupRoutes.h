@@ -30,7 +30,6 @@ namespace net::web
         bool canHandle(AsyncWebServerRequest* r) const override
         {
             if (!setup::pageOpen() || !onAccessPoint(r)) return false;
-            if (r->host() != WiFi.softAPIP().toString()) return r->method() == HTTP_GET; // the phone's question
             const String& url = r->url();
             if (url.equals(F("/setup")) || url.startsWith(F("/setup/"))) return true;
             return url.equals(F("/")) && r->method() == HTTP_GET && setup::pageFirst() && !r->hasParam(F("panel"));
@@ -43,8 +42,7 @@ namespace net::web
         void handleRequest(AsyncWebServerRequest* r) override
         {
             const String& url = r->url();
-            const bool own = r->host() == WiFi.softAPIP().toString() && url.startsWith(F("/setup"));
-            if (!own)
+            if (!url.startsWith(F("/setup")))
             {
                 AsyncWebServerResponse* res = r->beginResponse(302);
                 res->addHeader(F("Location"), String(F("http://")) + WiFi.softAPIP().toString() + F("/setup"));

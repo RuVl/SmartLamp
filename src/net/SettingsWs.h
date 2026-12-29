@@ -32,6 +32,7 @@
 #include <new>
 #include <vector>
 
+#include "Setup.h"
 #include "WebGuard.h"
 
 namespace net
@@ -99,11 +100,30 @@ namespace net
 
             void handleRequest(AsyncWebServerRequest* r) override
             {
+                if (guest(r))
+                {
+                    AsyncWebServerResponse* res = r->beginResponse(302);
+                    res->addHeader(F("Location"), String(F("http://")) + WiFi.softAPIP().toString() +
+                                                      (setup::pageOpen() ? F("/setup") : F("/")));
+                    res->addHeader(F("Cache-Control"), F("no-store"));
+                    r->send(res);
+                    return;
+                }
                 r->send(403, F("text/plain; charset=utf-8"),
                         F("Запрос пришёл не со страницы лампы. Откройте панель по IP-адресу лампы."));
             }
 
         private:
+            // A phone on the lamp's own access point, where every name leads to
+            // the lamp, asking whether there is internet. It is sent to the
+            // lamp's address, which is how the page pops up there. That is all
+            // a foreign name gets, on this side too.
+            static bool guest(AsyncWebServerRequest* r)
+            {
+                return r->method() == HTTP_GET && r->client()->localIP() == WiFi.softAPIP() &&
+                       !guard::homeHost(r->host().c_str());
+            }
+
             SettingsWs& panel_;
         };
 
@@ -111,9 +131,7 @@ namespace net
         {
             const AsyncWebHeader* host = r->getHeader("Host");
             const char* self = host != nullptr ? host->value().c_str() : "";
-            // On the lamp's own access point every name leads to it, that is how
-            // the panel pops up on a phone; and there is no internet behind it.
-            if (host != nullptr && r->client()->localIP() != WiFi.softAPIP() && !guard::homeHost(self)) return false;
+            if (host != nullptr && !guard::homeHost(self)) return false;
             if (const AsyncWebHeader* origin = r->getHeader("Origin"))
                 if (!guard::sameSite(origin->value().c_str(), self)) return false;
             // Its route takes whatever follows the name, too.

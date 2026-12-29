@@ -2,6 +2,7 @@
 #include <coredecls.h>
 
 #include "app/Lamp.h"
+#include "hal/PowerOns.h"
 #include "modules/Store.h"
 #include "net/Net.h"
 #include "net/SelfUpdate.h"
@@ -39,6 +40,7 @@ void setup()
     // The data line's electrical setup, so a log alone tells which build is on the board.
     Serial.printf("led: pin %d inverted=%d 4step=%d lead=%d\n", LED_DATA_PIN,
                   kLedInverted, kLed4Step, kLedLeadPixels);
+    hal::wipeIfRequested();
 #ifdef LAMP_MODULES
     modules::begin(); // the saved effect may be one of them
     net::update::installStagedModules(); // and may be waiting to be put in

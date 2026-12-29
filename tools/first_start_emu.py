@@ -70,7 +70,7 @@ def key(text):
 class Lamp:
     """One time in the socket."""
 
-    def __init__(self, args, flash, phone=None, router=None, load=None, save=None):
+    def __init__(self, args, flash, phone=None, router=None, load=None, save=None, packets=None, cut=None):
         self.args = args
         path = lambda name: os.path.join(args.work, name)
         self.saved, self.log = path("after.bin"), path("uart.txt")
@@ -91,13 +91,17 @@ class Lamp:
             cmd += ["--wifi-peer", "sta", "--wifi-pass", "not-the-password"]
         if router is not None:
             cmd += ["--wifi-ap", ":".join(router)]
+        if packets:
+            cmd += ["--pcap-ip", packets]
         if save:
             cmd += ["--snapshot-save", save[0], "--snapshot-at", save[1]]
         if load:
             cmd += ["--snapshot-load", load]
+        env = {**os.environ, "EMU_ANY_IMAGE": "1", "EMU_FLASH_LOG": self.ops}
+        if cut:  # the plug is pulled at the n-th change of the flash, before it or halfway through it
+            env.update(EMU_CUT_OP=str(cut[0]), EMU_CUT_SAVE=self.saved, **({"EMU_CUT_TORN": "1"} if cut[1] else {}))
         self.out = open(self.log, "wb")
-        self.proc = subprocess.Popen(cmd, stdout=self.out, stderr=subprocess.STDOUT,
-                                     env={**os.environ, "EMU_ANY_IMAGE": "1", "EMU_FLASH_LOG": self.ops})
+        self.proc = subprocess.Popen(cmd, stdout=self.out, stderr=subprocess.STDOUT, env=env)
 
     def uart(self):
         with open(self.log, "rb") as f:
@@ -114,6 +118,17 @@ class Lamp:
                 self.off()
                 raise SystemExit(f"FAIL: no {text!r} on the UART in {seconds} s")
             time.sleep(0.05)
+
+    def save(self, panel):
+        """The panel's restart button: saves at once, where waiting takes ten seconds of the lamp's time."""
+        before = len(self.uart())
+        self.press("ui_restart", panel)
+        self.until(ALIVE, seconds=900, after=before)
+
+    def press(self, name, panel):
+        """A button of the panel. Once: the lamp may be off before it has answered."""
+        query = urllib.parse.urlencode({"action": "click", "id": key(name), "value": "", "auth": key(panel)})
+        self.http("/settings?" + query, answer=False)
 
     def marks(self, count, seconds=900):
         """Waits for the n-th write into the log of power-ons (src/hal/PowerLog.h)."""
@@ -140,13 +155,14 @@ class Lamp:
         with open(self.saved, "rb") as f:
             return f.read()
 
-    def http(self, path, form=None, host="192.168.4.1", seconds=300):
+    def http(self, path, form=None, host="192.168.4.1", seconds=300, answer=True):
         """One request of the phone's; waits for the access point to take it."""
         end = time.time() + seconds
         while True:
             c = http.client.HTTPConnection("127.0.0.1", self.args.port, timeout=180)
             try:
-                headers = {"Host": host, "Connection": "close"}
+                # As the lamp's own page sends them, or it takes no changes.
+                headers = {"Host": host, "Connection": "close", "Referer": f"http://{host}/"}
                 body = None
                 if form is not None:
                     body = urllib.parse.urlencode(form)
@@ -154,7 +170,10 @@ class Lamp:
                 c.request("POST" if form is not None else "GET", path, body, headers)
                 r = c.getresponse()
                 return r.status, r.headers, r.read()
-            except (OSError, http.client.HTTPException):
+            except (OSError, http.client.HTTPException) as e:
+                # Refused: the phone is not on the network yet, nothing was sent.
+                if not answer and not isinstance(e, ConnectionRefusedError):
+                    return None
                 if time.time() > end or self.proc.poll() is not None:
                     print(self.uart()[-1800:])
                     self.off()
@@ -182,7 +201,7 @@ def expect(ok, what):
 
 def made_passwords(flash):
     """What looks like a made-up password in the settings."""
-    pattern = rb"(?<![%s])[%s]{8}(?![%s])" % ((LETTERS.encode(),) * 3)
+    pattern = rb"(?<![%s])[%s]{12}(?![%s])" % ((LETTERS.encode(),) * 3)
     return set(m.decode() for m in re.findall(pattern, flash[FS:FS_END]) if len(set(m)) > 2)
 
 
@@ -260,11 +279,7 @@ def used_lamp(args, image, ap):
     lamp.until(ALIVE)
     for name, value in {"wifi_ssid": HOME[0], "wifi_pass": HOME[1], "panel_pass": args.panel}.items():
         expect(lamp.set(name, value)[0] == 200, f"the old firmware takes {name}")
-    # Saves at once, where waiting would take ten seconds of the lamp's time.
-    before = len(lamp.uart())
-    lamp.http("/settings?" + urllib.parse.urlencode({"action": "click", "id": key("ui_restart"), "value": "",
-                                                     "auth": key(ap)}))  # the new password counts from then
-    lamp.until(ALIVE, seconds=300, after=before)
+    lamp.save(ap)  # the new panel password counts from the restart
     flash = lamp.off()
     expect(HOME[1].encode() in flash[FS:FS_END] and args.panel.encode() in flash[FS:FS_END], "and has saved them")
     return flash
@@ -293,6 +308,7 @@ def update(args):
         granted = lamp.http(f"/settings?action=load&auth={key(args.panel)}")[2]
         denied = lamp.http(f"/settings?action=load&auth={key('something-else')}")[2]
         expect(len(granted) > 4 * len(denied), f"the panel password is the owner's ({len(granted)} B against {len(denied)})")
+        lamp.save(args.panel)
         after = lamp.off()
         expect(ap.encode() in after[FS:FS_END] and args.panel.encode() in after[FS:FS_END] and
                HOME[1].encode() in after[FS:FS_END], "all three passwords are in the settings")
@@ -365,7 +381,112 @@ def router(args):
     expect(HOME[1].encode() in flash[FS:FS_END], "it connects by itself, without a restart")
 
 
-SCENARIOS = {f.__name__: f for f in (first_start, update, gesture, router)}
+def group_messages(path):
+    """IGMP messages about the mDNS group in a capture: 0x16 joins it, 0x17 leaves."""
+    with open(path, "rb") as f:
+        data = f.read()
+    found, at = [], 24
+    while at + 16 <= len(data):
+        size = struct.unpack_from("<I", data, at + 8)[0]
+        packet = data[at + 16:at + 16 + size]
+        at += 16 + size
+        if packet[12:14] == b"\x08\x00" and packet[23] == 2:
+            igmp = packet[14 + (packet[14] & 15) * 4:]
+            if igmp[4:8] == bytes([224, 0, 0, 251]):
+                found.append(igmp[0])
+    return found
+
+
+def name(args):
+    """The lamp joins the mDNS group, and the station can be switched off after that."""
+    # Four quick power-ons on record: this one opens the access point beside the station.
+    flash = bytearray(lamp_after_update(args))
+    flash[0x3FB000:0x3FC000] = struct.pack("<5I", 0x50574C31, *[0x4F4E4F4E] * 4).ljust(4096, b"\xff")
+    capture = os.path.join(args.work, "ip.pcap")
+    lamp = Lamp(args, bytes(flash), phone="ownerpass", router=HOME, packets=capture)
+    lamp.until(CONNECTED, seconds=900)
+    for _ in range(10):
+        lamp.state()
+    expect(lamp.set("wifi_ssid", "")[0] == 200, "connected; the home network is erased in the panel")
+    before = len(lamp.uart())
+    lamp.press("ui_wifi_reconnect", args.panel)
+    lamp.until("сеть не задана", seconds=300, after=before)
+    # Group reports are due within half a second, the lamp's time.
+    for _ in range(40):
+        lamp.http("/setup/state")
+    out = lamp.uart()
+    lamp.off()
+    expect("reset:" not in out[before:] and "Exception" not in out, "the lamp runs on without the station")
+    seen = group_messages(capture)
+    expect(0x16 in seen and 0x17 in seen, f"it had joined the group and left it: {[hex(m) for m in seen]}")
+
+
+WIPE = 0x3FBFFC  # hal/PowerLog.h, Wipe
+
+
+def wipe(args):
+    """"Erase everything" in the panel, with the plug pulled at every stage of it."""
+    used = bytearray(lamp_after_update(args))
+    # Installed effects: any data in the second megabyte will do.
+    modules = bytes(i * 7 & 0xFF for i in range(0x8000))
+    used[0x200000:0x208000] = modules
+    ap = "ownerpass"
+    secrets = [HOME[1].encode(), args.panel.encode(), ap.encode()]
+    expect(all(s in used[FS:] for s in secrets), "the owner's passwords are in the flash")
+
+    lamp = Lamp(args, bytes(used), phone=ap)
+    lamp.http("/")
+    lamp.press("ui_erase", args.panel)
+    time.sleep(5)
+    expect(struct.unpack_from("<I", lamp.off(), WIPE)[0] == 0xFFFFFFFF, "the button alone does nothing: it asks")
+    lamp = Lamp(args, bytes(used), phone=ap)
+    lamp.http("/")
+    lamp.set("ui_erase_sure", "0")
+    time.sleep(5)
+    expect(struct.unpack_from("<I", lamp.off(), WIPE)[0] == 0xFFFFFFFF, "nor does the answer \"no\"")
+
+    lamp = Lamp(args, bytes(used), phone=ap)
+    lamp.http("/")
+    before = len(lamp.uart())
+    query = urllib.parse.urlencode({"action": "set", "id": key("ui_erase_sure"), "value": "1", "auth": key(args.panel)})
+    lamp.http("/settings?" + query, answer=False)
+    lamp.until("reset:", seconds=600, after=before)
+    asked = lamp.off()
+    expect(asked[WIPE:WIPE + 4] == b"WIPE" and asked[FS:FS_END] != b"\xff" * (FS_END - FS), "asked for, not erased yet")
+
+    # To its end, to learn how many changes of the flash it takes.
+    lamp = Lamp(args, asked)
+    lamp.until("wipe: done", seconds=900)
+    with open(lamp.ops) as f:
+        steps = [int(l.split()[2], 16) for l in f if len(l.split()) == 4]
+    lamp.off()
+    last = steps.index(0x3FB000) + 1
+    expect(steps[last - 1:].count(0x3FB000) >= 1 and all(at >= FS for at in steps[:last]),
+           f"{last} sectors erased, the request the last of them, none below the filesystem")
+
+    for step, torn in ((1, True), (2, False), (4, True), (last // 2, True), (last, False), (last, True)):
+        lamp = Lamp(args, asked, cut=(step, torn))
+        lamp.proc.wait(900)
+        flash = lamp.off()
+        gone = flash[WIPE:WIPE + 4] != b"WIPE" or flash[0x3FB000:0x3FB004] != b"1LWP"
+        expect(gone == (step == last and torn), f"power cut {'during' if torn else 'before'} step {step}: "
+               + ("a new lamp already" if gone else "the request stands"))
+        lamp = Lamp(args, flash)
+        lamp.until(ALIVE, seconds=900)
+        time.sleep(1)
+        flash = lamp.off()
+        expect(("wipe: done" in lamp.uart()) != gone and len(made_passwords(flash)) == 1 and
+               not any(s in flash for s in secrets + [HOME[0].encode()]), "  and the next start ends it: nothing is left")
+    made = made_passwords(flash)
+    expect(len(made) == 1, f"a new lamp with a password of its own: {made}")
+    expect(flash[0x200000:0x208000] == modules, "the installed effects are untouched")
+    lamp = Lamp(args, flash, phone=made.pop())
+    status, headers, _ = lamp.http("/")
+    expect(status == 302 and headers["Location"].endswith("/setup"), "and the page of the first start")
+    lamp.off()
+
+
+SCENARIOS = {f.__name__: f for f in (first_start, update, gesture, router, name, wipe)}
 
 
 def main():
@@ -385,9 +506,9 @@ def main():
     os.makedirs(args.work, exist_ok=True)
     args.new_image = open(args.new, "rb").read()
     args.old_image = open(args.old, "rb").read() if args.old else None
-    for name in args.scenario or list(SCENARIOS):
-        print(f"== {name}: {SCENARIOS[name].__doc__.splitlines()[0]}", flush=True)
-        SCENARIOS[name](args)
+    for chosen in args.scenario or list(SCENARIOS):
+        print(f"== {chosen}: {SCENARIOS[chosen].__doc__.splitlines()[0]}", flush=True)
+        SCENARIOS[chosen](args)
     print("all passed")
 
 

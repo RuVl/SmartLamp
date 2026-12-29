@@ -89,6 +89,8 @@ namespace net
     constexpr size_t kIdUpdate = "ui_update"_h;
     constexpr size_t kIdUpdateState = "ui_update_state"_h;
     constexpr size_t kIdRestart = "ui_restart"_h;
+    constexpr size_t kIdErase = "ui_erase"_h;
+    constexpr size_t kIdEraseSure = "ui_erase_sure"_h;
     constexpr size_t kIdStoreMem = "ui_store_mem"_h;
     constexpr size_t kIdStoreNote = "ui_store_note"_h;
     constexpr size_t kIdDeveloper = "ui_developer"_h;

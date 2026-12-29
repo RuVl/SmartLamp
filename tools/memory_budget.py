@@ -45,6 +45,7 @@ AJ_POOL_PAGE = 1024      # ArduinoJson 7 on 32-bit: pools of 128 slots x 8 B, on
 AJ_POOL_SLOTS = 128
 PAGE_FIXED = 1_470       # header + WiFi/MQTT/System menus without the log (calibrated: page 4790 B
                          # with 3 x 1024 log and the Тест effect on 2026-09-19)
+PAGE_OWNER = 225         # "erase everything" in "Система" (two widgets) and the matrix check (now on the master's page)
 PAGE_STORE = 330         # the "Эффекты" group (counted from its strings, with a developer switch that has moved)
 PAGE_SELECT = 48         # one Select widget without its label and options (same as a Param widget)
 PAGE_HEAD = 120          # the packet's header and the closing brackets
@@ -331,7 +332,8 @@ def page_model(root):
     per_effect = {}
     for name, cat, params in fx:
         widgets = sum(48 + B(label) + B(opts) + extra.get(kind, 0) for label, opts, kind in params)
-        per_effect[name] = (PAGE_FIXED + PAGE_STORE + system + favourites + routine + cat_options + fx_options[cat] + PAGE_HEAD + widgets)
+        per_effect[name] = (PAGE_FIXED + PAGE_OWNER + PAGE_STORE + system + favourites + routine + cat_options + fx_options[cat]
+                            + PAGE_HEAD + widgets)
     worst = max(per_effect.items(), key=lambda kv: kv[1])
     # The packet buffer grows past PACKET_SIZE by up to one widget: the longest
     # here is a text or a list of options.

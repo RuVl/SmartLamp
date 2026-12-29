@@ -33,6 +33,7 @@ dl{margin:0 0 16px;padding:14px;border:1px solid var(--line);border-radius:14px;
 dt{color:var(--dim);font-size:15px}
 dd{margin:0 0 12px;font-size:20px;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
 dd:last-child{margin:0}
+dd span+span{margin-left:.45em}
 .wait{width:44px;height:44px;margin:32px auto;border:4px solid var(--line);border-top-color:var(--warm);border-radius:50%;animation:turn 1.2s linear infinite}
 @keyframes turn{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:reduce){.wait{animation-duration:6s}}
@@ -150,7 +151,13 @@ function draw() {
   $("panel").hidden = !state.help;
   $("skip").hidden = !!state.help;
   for (const k of document.querySelectorAll(".key")) k.hidden = state.panel === null;
-  $("key").textContent = $("key2").textContent = state.panel || "";
+  // In fours, as on the lamp; the gaps are not there when it is copied.
+  const own = state.panel || "", parts4 = own.length === 12 ? own.match(/.{4}/g) : [own];
+  for (const k of [$("key"), $("key2")]) k.replaceChildren(...parts4.map(t => {
+    const s = document.createElement("span");
+    s.textContent = t;
+    return s;
+  }));
   $("name").textContent = "http://" + state.lamp + ".local";
   $("ip").textContent = "http://" + state.ip;
 }

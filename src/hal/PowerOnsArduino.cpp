@@ -1,6 +1,7 @@
 #include "PowerOns.h"
 
 #include <Arduino.h>
+#include <flash_hal.h>
 #include <user_interface.h>
 
 #include "PowerLog.h"
@@ -44,6 +45,24 @@ namespace hal
         };
 
         uint16_t g_next = 0;
+
+        void eraseUsed(uint32_t from, uint32_t size)
+        {
+            for (uint32_t at = from; at < from + size; at += 4096)
+            {
+                // Most of the filesystem has never been written; looking is
+                // thirty times faster than erasing.
+                uint32_t line[16];
+                bool blank = true;
+                for (uint32_t i = 0; i < 4096 && blank; i += sizeof(line))
+                {
+                    blank = ESP.flashRead(at + i, line, sizeof(line));
+                    for (const uint32_t w : line) blank = blank && w == 0xFFFFFFFF;
+                }
+                if (!blank) ESP.flashEraseSector(at / 4096);
+                yield();
+            }
+        }
     }
 
     uint8_t countPowerOns()
@@ -63,5 +82,28 @@ namespace hal
         EepromSector sector;
         PowerLog<EepromSector>(sector, g_next).stayedOn();
         g_next = 0;
+    }
+
+    bool requestWipe()
+    {
+        EepromSector sector;
+        g_next = 0; // the log's place may just have been erased
+        return Wipe<EepromSector>::request(sector);
+    }
+
+    void wipeIfRequested()
+    {
+        EepromSector sector;
+        if (!Wipe<EepromSector>::wanted(sector)) return;
+        Serial.println(F("wipe: erasing the settings"));
+        // The SDK keeps the networks in the last three sectors; the one before
+        // them is the radio's calibration, nobody's secret.
+        const uint32_t end = ESP.getFlashChipSize();
+        eraseUsed(end - 3 * 4096, 3 * 4096);
+        eraseUsed(FS_PHYS_ADDR, FS_PHYS_SIZE);
+        sector.erase();
+        Serial.println(F("wipe: done"));
+        // The SDK has read its settings before setup(), and must not go on.
+        ESP.restart();
     }
 }
