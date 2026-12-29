@@ -19,7 +19,7 @@ namespace net
 {
     // Every firmware for this lamp has these words in it, this check's own copy
     // if nothing else. Lamps already in use look for them: never change them.
-    static const char kProductMark[] CORE_PROGMEM = "SmartLamp v2";
+    constexpr char kProductMark[] CORE_PROGMEM = "SmartLamp v2";
 
     class ImageCheck
     {
@@ -43,6 +43,11 @@ namespace net
         static constexpr uint8_t kImageMagic = 0xE9;
         static constexpr uint32_t kStamp = 0x1010; // the length, then the CRC
         static constexpr uint32_t kPolynomial = 0x04C11DB7;
+        // Four bits at a time: the lamp stands still while its 640 KB are read,
+        // and twice as long is enough to lose the panel's answer.
+        static constexpr uint32_t kNibbles[16] CORE_PROGMEM = {
+            0x00000000, 0x04C11DB7, 0x09823B6E, 0x0D4326D9, 0x130476DC, 0x17C56B6B, 0x1A864DB2, 0x1E475005,
+            0x2608EDB8, 0x22C9F00F, 0x2F8AD6D6, 0x2B4BCB61, 0x350C9B64, 0x31CD86D3, 0x3C8EA00A, 0x384FBDBD};
         static constexpr uint8_t kMarkLength = sizeof(kProductMark) - 1;
 
         static uint32_t doubled(uint32_t v) { return (v << 1) ^ ((v >> 31) != 0 ? kPolynomial : 0); }
@@ -58,18 +63,18 @@ namespace net
                 b = 0;
             }
             crc_ ^= uint32_t(b) << 24;
-            for (uint8_t i = 0; i < 8; ++i) crc_ = doubled(crc_);
+            crc_ = (crc_ << 4) ^ core::flashRead(kNibbles[crc_ >> 28]);
+            crc_ = (crc_ << 4) ^ core::flashRead(kNibbles[crc_ >> 28]);
             // The first letter comes only once in the mark, so a mismatch can
             // only start over there.
-            if (matched_ < kMarkLength)
+            if (matched_ == 0) matched_ = b == uint8_t(kProductMark[0]);
+            else if (matched_ < kMarkLength)
             {
-                if (b == markAt(matched_)) ++matched_;
-                else matched_ = b == markAt(0) ? 1 : 0;
+                if (b == CORE_READ_BYTE(&kProductMark[matched_])) ++matched_;
+                else matched_ = b == uint8_t(kProductMark[0]);
             }
             ++at_;
         }
-
-        static uint8_t markAt(uint8_t i) { return CORE_READ_BYTE(&kProductMark[i]); }
 
         // Update writes this lamp's own flash mode, 0 to 3, into the third byte
         // of what it stages, as esptool does; the CRC is that of the file. A CRC
