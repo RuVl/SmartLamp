@@ -140,6 +140,9 @@ namespace app
         // begin(): the module loader notes whom to blame for a crash.
         void onActivate(void (*callback)(uint32_t effectId)) { activating_ = callback; }
 
+        // When somebody last had a finger on the lamp; 0 if nobody yet.
+        [[nodiscard]] uint32_t handledMs() const { return handledMs_; }
+
         // True once after any state change; the network publishes on it.
         bool consumeChanged();
 
@@ -240,6 +243,7 @@ namespace app
         uint8_t brightnessPercent_ = 0;
         uint16_t currentLimitMa_ = LED_CURRENT_LIMIT_MA;
         bool changed_ = false;
+        uint32_t handledMs_ = 0;
         int8_t holdDirection_ = 1;
         uint32_t lastHoldStepMs_ = 0;
 

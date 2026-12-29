@@ -10,6 +10,9 @@ namespace net::mqtt
 
     void reconnect();
 
+    // Hangs up; the next tick() dials again.
+    void suspend();
+
     bool connected();
 
     bool configured();

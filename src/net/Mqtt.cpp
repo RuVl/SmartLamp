@@ -452,6 +452,11 @@ namespace net::mqtt
     // without a button. length() on the entry is a view, no allocation.
     bool configured() { return hal::database().get(kMqttHost).length() != 0; }
 
+    void suspend()
+    {
+        if (client.connected()) client.disconnect();
+    }
+
     void reconnect()
     {
         GyverDBFile& db = hal::database();

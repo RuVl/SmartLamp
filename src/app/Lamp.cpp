@@ -488,6 +488,7 @@ namespace app
 
     void Lamp::handle(hal::Gesture g, uint32_t nowMs)
     {
+        if (g != hal::Gesture::None) handledMs_ = nowMs | 1;
         switch (g)
         {
         // The most frequent action gets the simplest gesture; the previous

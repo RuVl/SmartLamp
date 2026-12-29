@@ -76,6 +76,12 @@ namespace net
             ws_.cleanupClients();
         }
 
+        void suspend()
+        {
+            ws_.closeAll();
+            server.end();
+        }
+
     private:
         // Takes the requests that are not to be answered, before any other
         // handler, the WebSocket's included: whoever is refused here gets
