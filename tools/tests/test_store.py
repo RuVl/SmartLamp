@@ -7,6 +7,7 @@ rest - facts, catalogue, signatures, versions, the server - is the real thing.
 import contextlib
 import io
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -167,7 +168,11 @@ class Catalogue(Case):
     def test_update_file_is_what_docs_describe(self):
         data = (self.build() / "update-1.slu").read_bytes()
         text, signature = store.body_and_signature(data)
-        self.assertTrue(store.signed(text, signature, store.public_keys()))
+        self.assertTrue(store.signed(store.UPDATE_SIGNED_AS + text, signature, store.public_keys()))
+        self.assertFalse(store.signed(text, signature, store.public_keys()))  # the way a module is signed
+        plan = (store.ROOT / "src/net/SelfUpdatePlan.h").read_text(encoding="utf-8")
+        said = re.search(r'signedAs\(\) \{ return FSTR\("(.*)"\)', plan)[1].encode().decode("unicode_escape")
+        self.assertEqual(said.encode(), store.UPDATE_SIGNED_AS)  # and the lamp hashes the same
         lines = text.decode().split("\n")
         self.assertEqual([x.split()[0] for x in lines[:12]],
                          ["smartlamp-update", "target", "matrix", "issued", "version", "released", "abi", "size", "sha256",

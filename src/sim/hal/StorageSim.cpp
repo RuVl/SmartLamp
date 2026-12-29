@@ -24,7 +24,10 @@ namespace hal
             {
             }
 
-            void tick() override
+            bool nothingSaved() override { return nothingSaved_; }
+
+            void saveSoon() override {}
+            void tick(bool) override
             {
                 if (dirty_ && Clock::now() - changedAt_ >= kWriteDelay) flush();
             }
@@ -50,6 +53,7 @@ namespace hal
                 std::ifstream in(path);
                 JsonDocument doc;
                 if (!in || deserializeJson(doc, in)) return;
+                nothingSaved_ = false;
                 for (JsonPair p : doc["ints"].as<JsonObject>())
                     ints_[key(p.key().c_str())] = p.value().as<int32_t>();
                 for (JsonPair p : doc["strings"].as<JsonObject>())
@@ -103,6 +107,7 @@ namespace hal
 
             std::string path_;
             bool dirty_ = false;
+            bool nothingSaved_ = true;
             Clock::time_point changedAt_;
             std::unordered_map<uint32_t, int32_t> ints_;
             std::unordered_map<uint32_t, std::string> strings_;

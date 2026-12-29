@@ -100,6 +100,16 @@ namespace modules
     inline bool switchedOff(uint32_t toggles) { return (__builtin_popcount(~toggles) & 1) != 0; }
     constexpr uint32_t toggled(uint32_t toggles) { return toggles & (toggles - 1); }
 
+    // Two copies of one effect are left when the power goes between the new
+    // one's magic and the old one's removal. Is `a` the one to keep? `whole`:
+    // its checksum is right.
+    inline bool betterCopy(const Header& a, bool aWhole, const Header& b, bool bWhole)
+    {
+        if (aWhole != bWhole) return aWhole;
+        if (a.version != b.version) return a.version > b.version;
+        return !switchedOff(a.toggles); // the same again, put in to replace it
+    }
+
     // How many chunks an image of `size` bytes is cut into, where the signature
     // starts and the length of the whole file.
     constexpr uint32_t chunkCount(uint32_t size) { return (size + kChunkData - 1) / kChunkData; }

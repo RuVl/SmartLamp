@@ -14,10 +14,11 @@ namespace hal
         None,
         Click, // power on/off
         DoubleClick, // next effect
-        TripleClick, // ping the paired lamp (reserved, see docs/mqtt.md)
+        TripleClick, // greet the paired lamp (core/Beacon.h)
         HoldStart, // begin brightness adjustment
         HoldTick, // continue adjusting while held
         HoldEnd,
+        Help, // five taps in a row: show the lamp's network and password
     };
 
     class Button
@@ -47,6 +48,8 @@ namespace hal
         case Gesture::HoldTick: return "hold";
 
         case Gesture::HoldEnd: return "hold-end";
+
+        case Gesture::Help: return "help";
 
         default: return "none";
         }

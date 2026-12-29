@@ -11,7 +11,9 @@
 
 #include "core/Frame.h"
 #include "core/Matrix.h"
+#include "app/Start.h"
 #include "core/Registry.h"
+#include "modules/Guard.h"
 
 using namespace core;
 
@@ -84,13 +86,13 @@ namespace {
     void test_every_effect_stays_in_bounds() {
         uint16_t n = 0;
         for (const EffectInfo* e = Registry::head(); e != nullptr; e = e->next(), ++n) runEffect(e);
+        runEffect(Registry::service(fnv1a("Тест")));
         TEST_ASSERT_GREATER_THAN_UINT16(1, n);
     }
 
     void test_registry_has_expected_effects() {
         TEST_ASSERT_NOT_NULL(Registry::find("Огонь"));
         TEST_ASSERT_NOT_NULL(Registry::find("Шум 3D"));
-        TEST_ASSERT_NOT_NULL(Registry::find("Тест"));
         TEST_ASSERT_NULL(Registry::find("Нет такого"));
     }
 
@@ -143,7 +145,6 @@ namespace {
 
         Category none{};
         TEST_ASSERT_FALSE(Registry::categoryByName("Нет такой", none));
-        TEST_ASSERT_EQUAL(int(Category::System), int(Registry::find("Тест")->category()));
         TEST_ASSERT_EQUAL(int(Category::Flame), int(Registry::find("Огонь")->category()));
     }
 
@@ -154,6 +155,29 @@ namespace {
         TEST_ASSERT_EQUAL_PTR(tail, Registry::prev(head));
         TEST_ASSERT_EQUAL_PTR(head->next(), Registry::next(head));
         TEST_ASSERT_EQUAL_PTR(head, Registry::prev(head->next()));
+    }
+
+    // The matrix check belongs to the lamp, not to the catalogue: whatever
+    // the panel, MQTT or the pad ask the registry for, it must not come up.
+    void test_the_matrix_check_is_not_offered() {
+        const uint32_t id = fnv1a("Тест");
+        const EffectInfo* test = Registry::service(id);
+        TEST_ASSERT_NOT_NULL(test);
+        TEST_ASSERT_EQUAL(int(Category::System), int(test->category()));
+
+        TEST_ASSERT_NULL(Registry::find("Тест"));
+        TEST_ASSERT_NULL(Registry::byId(id));
+        TEST_ASSERT_EQUAL_UINT16(0, Registry::count(Category::System));
+        TEST_ASSERT_NULL(Registry::first(Category::System));
+        for (const EffectInfo* e = Registry::head(); e != nullptr; e = e->next()) TEST_ASSERT_TRUE(e != test);
+        const EffectInfo* e = Registry::head();
+        for (uint16_t i = 0; i < Registry::count(); ++i) {
+            TEST_ASSERT_TRUE(e != test);
+            e = Registry::next(e);
+        }
+        TEST_ASSERT_EQUAL_PTR(Registry::head(), e); // once round, past the end
+        // And an ordinary effect is not a service one.
+        TEST_ASSERT_NULL(Registry::service(Registry::head()->id()));
     }
 
     void test_fallback_is_not_a_diagnostic() {
@@ -180,6 +204,34 @@ void test_an_effect_can_leave_and_return()
     TEST_ASSERT_EQUAL_UINT32(id, Registry::head()->id());
 }
 
+// A built-in effect that kills the lamp at once, saved as the owner's choice.
+void test_after_repeated_crashes_the_culprit_is_not_drawn()
+{
+    using namespace modules;
+    TEST_ASSERT_NOT_NULL(Registry::byId(app::kPlainEffect));
+    const auto noModules = [](uint32_t) { return false; };
+    for (const EffectInfo* culprit = Registry::head(); culprit != nullptr; culprit = culprit->next())
+    {
+        if (culprit->id() == app::kPlainEffect) continue;
+        GuardRecord memory{};
+        guardBoot(memory, false, noModules);
+        for (uint8_t crashes = 0; crashes < kMaxCrashes; ++crashes)
+        {
+            const EffectInfo* drawn = app::startingEffect(culprit->id(), false);
+            TEST_ASSERT_TRUE(drawn == culprit);
+            guardActive(memory, drawn->id());
+            const bool plain = guardBoot(memory, true, noModules).kind == GuardAction::SkipAll;
+            TEST_ASSERT_EQUAL(crashes + 1 == kMaxCrashes, plain);
+        }
+        TEST_ASSERT_EQUAL_UINT32(app::kPlainEffect, app::startingEffect(culprit->id(), true)->id());
+    }
+}
+
+void test_an_unknown_choice_starts_the_fallback()
+{
+    TEST_ASSERT_TRUE(app::startingEffect(0, false) == Registry::fallback());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_registry_has_expected_effects);
@@ -187,8 +239,11 @@ int main() {
     RUN_TEST(test_catalogue_is_sorted_by_category_then_name);
     RUN_TEST(test_category_navigation);
     RUN_TEST(test_next_and_prev_wrap);
+    RUN_TEST(test_the_matrix_check_is_not_offered);
     RUN_TEST(test_fallback_is_not_a_diagnostic);
     RUN_TEST(test_an_effect_can_leave_and_return);
+    RUN_TEST(test_after_repeated_crashes_the_culprit_is_not_drawn);
+    RUN_TEST(test_an_unknown_choice_starts_the_fallback);
     RUN_TEST(test_every_effect_stays_in_bounds);
     return UNITY_END();
 }

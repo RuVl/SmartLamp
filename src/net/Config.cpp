@@ -2,6 +2,8 @@
 
 #include <ESP8266WiFi.h>
 
+#include "core/Env.h"
+#include "core/Slug.h"
 #include "hal/Database.h"
 
 namespace net
@@ -9,7 +11,8 @@ namespace net
     namespace
     {
         String g_lampName;
-        String g_pairName;
+        String g_lampAddress;
+        String g_pairAddress;
 
         String defaultName()
         {
@@ -26,9 +29,14 @@ namespace net
         GyverDBFile& db = hal::database();
         db.init(kLampName, "");
         db.init(kPairName, "");
-        String name = hal::dbString(kLampName);
-        g_lampName = name.length() ? name : defaultName();
-        g_pairName = hal::dbString(kPairName);
+        char buf[kNameMax + 1];
+        core::copyUtf8(buf, sizeof(buf), hal::dbString(kLampName).c_str());
+        g_lampName = buf[0] != 0 ? String(buf) : defaultName();
+        static_assert(sizeof(buf) > core::kAddressMax);
+        core::slug(buf, sizeof(buf), g_lampName.c_str());
+        g_lampAddress = buf[0] != 0 ? String(buf) : defaultName();
+        core::slug(buf, sizeof(buf), hal::dbString(kPairName).c_str());
+        g_pairAddress = buf;
     }
 
     const String& lampName()
@@ -37,18 +45,24 @@ namespace net
         return g_lampName;
     }
 
-    const String& pairName()
+    const String& lampAddress()
     {
         if (g_lampName.isEmpty()) refreshNames();
-        return g_pairName;
+        return g_lampAddress;
     }
 
-    String topicOf(const String& name, const char* suffix)
+    const String& pairAddress()
+    {
+        if (g_lampName.isEmpty()) refreshNames();
+        return g_pairAddress;
+    }
+
+    String topicOf(const String& address, const char* suffix)
     {
         String t;
-        t.reserve(6 + name.length() + strlen(suffix));
+        t.reserve(6 + address.length() + strlen(suffix));
         t += F("lamp/");
-        t += name;
+        t += address;
         t += '/';
         t += suffix;
         return t;

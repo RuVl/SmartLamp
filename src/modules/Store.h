@@ -68,7 +68,7 @@ namespace modules
     const char* error();
 
     // The lamp crashed twice and nobody could be blamed: this one time no
-    // module is loaded.
+    // module is loaded, and the lamp is to start with a plain effect.
     bool skipped();
 
     enum class State : uint8_t

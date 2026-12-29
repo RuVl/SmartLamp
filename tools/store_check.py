@@ -54,6 +54,7 @@ DAMAGED = "файл повреждён"
 UNSIGNED = "эффект без подписи магазина"
 BAD_SIGNATURE = "подпись не от магазина, или файл изменён"
 NO_SPACE = "не хватает места"
+OLDER = "на лампе уже более новая версия эффекта"
 BUILT_IN = "этот эффект уже есть в прошивке"
 NO_SUCH = "такого эффекта нет"
 BROKEN_OFF = "загрузка прервалась"
@@ -631,6 +632,9 @@ class Suite:
         s = self.lamp.install(self.make(A, version=7))
         expect(entry(s, A)["version"] == 7, "the newer version is not the one listed")
         expect(before["free"] - s["free"] == flash, "the older version still takes space")
+
+        if not s["dev"]:
+            self.refused(self.make(A, version=6), OLDER)
 
         s = self.lamp.remove(A)
         expect(s["list"] == before["list"] and s["free"] == before["free"], "not everything is gone")

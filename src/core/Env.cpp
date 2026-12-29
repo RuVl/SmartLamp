@@ -47,6 +47,18 @@ namespace core
         return c;
     }
 
+    bool euSummerTime(int64_t unixSeconds)
+    {
+        const Clock c = civilTime(unixSeconds, 0);
+        if (c.month != 3 && c.month != 10) return c.month > 3 && c.month < 10;
+        // Both months have 31 days. The last Sunday is as many days before the
+        // 31st as that day's number in the week; none if it is a Sunday.
+        const uint8_t weekday31 = uint8_t((c.weekday + 31 - c.day - 1) % 7 + 1);
+        const uint8_t lastSunday = uint8_t(31 - weekday31 % 7);
+        const bool past = c.day > lastSunday || (c.day == lastSunday && c.hour >= 1);
+        return past == (c.month == 3);
+    }
+
     size_t copyUtf8(char* dst, size_t cap, const char* src)
     {
         if (cap == 0) return 0;

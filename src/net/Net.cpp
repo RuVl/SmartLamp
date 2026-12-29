@@ -8,6 +8,9 @@
 #include "Mqtt.h"
 #include "Ota.h"
 #include "RawFrame.h"
+#include "SelfUpdate.h"
+#include "Setup.h"
+#include "UpdateGuard.h"
 #include "WebUi.h"
 #include "Wifi.h"
 #include "app/Lamp.h"
@@ -17,11 +20,10 @@ namespace net
 {
     namespace
     {
-        constexpr size_t kLogBytes = 1024;
-        constexpr size_t kTopicLogBytes = 288; // four lines
+        // In the master's page and twice in every push, so a byte here is five of
+        // the heap at its worst (tools/memory_budget.py): 768 holds a dozen lines.
+        constexpr size_t kLogBytes = 768;
         sets::Logger g_log(kLogBytes);
-        sets::Logger g_wifiLog(kTopicLogBytes);
-        sets::Logger g_mqttLog(kTopicLogBytes);
         bool g_logDirty = false;
 
         // A frame is 16 ms; anything that holds loop() much longer freezes the
@@ -38,6 +40,9 @@ namespace net
             const bool first = g_lastLoopMs == 0;
             g_lastLoopMs = nowMs;
             if (first || gap < kStallMs) return;
+#ifdef LAMP_MODULES
+            if (update::working()) return; // it renders while it holds loop()
+#endif
             if (g_lastStallLogMs != 0 && nowMs - g_lastStallLogMs < kStallLogGapMs) return;
             g_lastStallLogMs = nowMs;
             logWarn(String(F("цикл стоял ")) + gap + F(" мс"));
@@ -53,6 +58,7 @@ namespace net
         void watchRenderCost()
         {
             app::Lamp& lamp = app::lamp();
+            if (lamp.dawn() || lamp.occupied()) return; // the frame is not the effect's
             const app::RenderCost cost = lamp.renderCost();
             if (!cost.settled()) return;
             if (cost.avgUs < kSlowRenderUs / 2) g_slowEffect = nullptr;
@@ -66,15 +72,6 @@ namespace net
         {
             g_log.print(prefix);
             g_log.println(s);
-            // Routed by the prefix every line already carries.
-            sets::Logger* topic = nullptr;
-            if (s.startsWith(F("WiFi:")) || s.startsWith(F("OTA:"))) topic = &g_wifiLog;
-            else if (s.startsWith(F("MQTT:"))) topic = &g_mqttLog;
-            if (topic != nullptr)
-            {
-                topic->print(prefix);
-                topic->println(s);
-            }
             Serial.println(s);
             g_logDirty = true;
         }
@@ -84,6 +81,9 @@ namespace net
         {
             app::Lamp& lamp = app::lamp();
             if (ota::active()) return; // OTA sets its own status and owns it until reboot
+#ifdef LAMP_MODULES
+            if (update::light()) return; // MQTT is away on purpose
+#endif
 
             app::Status s = app::Status::Ok;
             if (!wifi::connected())
@@ -99,8 +99,6 @@ namespace net
     }
 
     sets::Logger& log() { return g_log; }
-    sets::Logger& wifiLog() { return g_wifiLog; }
-    sets::Logger& mqttLog() { return g_mqttLog; }
     void logInfo(const String& s) { append(sets::Logger::info(), s); }
     void logWarn(const String& s) { append(sets::Logger::warn(), s); }
     void logError(const String& s) { append(sets::Logger::error(), s); }
@@ -117,23 +115,35 @@ namespace net
     void begin()
     {
         refreshNames();
-        logInfo(String(F("Лампа ")) + lampName());
+        logInfo(String(F("Лампа ")) + lampName() + F(", адрес ") + lampAddress());
 
         // Order matters: WiFi sets the radio mode the panel's server needs,
         // and OTA registers its callbacks before WiFi can call start() on it.
+        update_guard::begin();
         ota::begin();
         wifi::begin();
         web::begin();
         mqtt::begin();
         rawframe::begin();
+        setup::begin();
+#ifdef LAMP_MODULES
+        update::begin();
+#endif
     }
 
     void tick(uint32_t nowMs)
     {
         watchStall(nowMs);
         wifi::tick();
-        web::tick();
-        mqtt::tick(nowMs);
+        setup::tick(nowMs);
+#ifdef LAMP_MODULES
+        update::tick(nowMs);
+        if (!update::light())
+#endif
+        {
+            web::tick();
+            mqtt::tick(nowMs);
+        }
         ota::tick();
         rawframe::tick(nowMs);
 

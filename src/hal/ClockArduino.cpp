@@ -1,14 +1,15 @@
 // Wall clock on the board: lwIP's SNTP client sets the system time (the core
-// routes it into settimeofday), and the local time is a fixed offset from it.
+// routes it into settimeofday), and the local time is an offset from it.
 //
 // Not configTime(tz, ...): that goes through setTZ() and newlib's tzset and
 // localtime_r, whose tables and zone names live in DRAM - a few hundred bytes
 // of heap for daylight-saving rules no Russian zone has had since 2014.
-// core::civilTime() does the fixed-offset breakdown instead.
+// core::civilTime() does the breakdown instead.
 
 #include "hal/Clock.h"
 
 #include <Arduino.h>
+#include <coredecls.h>
 #include <sntp.h>
 #include <sys/time.h>
 
@@ -23,6 +24,9 @@ namespace hal
         // The SNTP client keeps the pointer, and reads it with byte loads:
         // a RAM literal, not PSTR. The pool's DNS name rotates servers itself.
         const char kServer[] = "pool.ntp.org";
+        // Asked when the pool does not answer: a home router's DNS or a
+        // provider sometimes loses exactly that name.
+        const char kSpareServer[] = "time.google.com";
 
         class NtpClock final : public WallClock
         {
@@ -32,6 +36,8 @@ namespace hal
                 setUtcOffset(utcMinutes);
                 sntp_stop();
                 sntp_setservername(0, const_cast<char*>(kServer));
+                sntp_setservername(1, const_cast<char*>(kSpareServer));
+                settimeofday_cb([this](bool fromSntp) { if (fromSntp) synced_ = true; });
                 sntp_init();
             }
 
@@ -50,6 +56,19 @@ namespace hal
                 lastSec_ = 0; // the cached breakdown is in the old zone
             }
 
+            void setSummerTime(bool eu) override
+            {
+                euSummer_ = eu;
+                lastSec_ = 0;
+            }
+
+            void suggest(uint32_t unixSeconds) override
+            {
+                if (synced_ || time_t(unixSeconds) < kSyncedAfter) return;
+                const timeval tv{time_t(unixSeconds), 0};
+                settimeofday(&tv, nullptr);
+            }
+
             void now(core::Clock& out) override
             {
                 timeval tv{};
@@ -64,7 +83,8 @@ namespace hal
                 if (tv.tv_sec != lastSec_)
                 {
                     lastSec_ = tv.tv_sec;
-                    cached_ = core::civilTime(tv.tv_sec, offsetSec_);
+                    const bool summer = euSummer_ && core::euSummerTime(tv.tv_sec);
+                    cached_ = core::civilTime(tv.tv_sec, offsetSec_ + (summer ? 3600 : 0));
                 }
                 out = cached_;
                 out.ms = uint16_t(tv.tv_usec / 1000);
@@ -73,6 +93,8 @@ namespace hal
         private:
             int32_t offsetSec_ = 0;
             time_t lastSec_ = 0;
+            bool euSummer_ = false;
+            bool synced_ = false; // by a server, at least once since boot
             core::Clock cached_;
         };
     }

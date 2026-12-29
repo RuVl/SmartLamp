@@ -18,6 +18,7 @@
 #include "app/Lamp.h"
 #include "core/Env.h"
 #include "core/Registry.h"
+#include "sim/hal/SimTouch.h"
 #include "sim/ModuleStore.h"
 
 // Generated from src/sim/index.html by src/sim/page.py (pre-build script).
@@ -150,8 +151,13 @@ std::string HttpServer::stateJson() const
         doc["category"] = core::categoryName(fx->category()).ptr();
     }
     doc["on"] = lamp.isOn();
+    doc["dawn"] = lamp.dawn();
     doc["brightness"] = lamp.brightness();
+    doc["sleep"] = lamp.sleepLeft();
     doc["limit"] = lamp.currentLimit();
+    doc["favourite"] = lamp.effect() != nullptr && lamp.favourites().has(lamp.effect()->id());
+    doc["carousel"] = lamp.carousel();
+    doc["shuffle"] = lamp.shuffle();
     // The lamp's render() timing (app::Lamp::RenderCost), here in host
     // microseconds: an order of magnitude below the board's. For a device
     // estimate, tools/preview.py perf.
@@ -319,6 +325,42 @@ void HttpServer::handleRequest(int fd, const Request& r)
         lamp.setBrightness(uint8_t(v < 0 ? 0 : (v > 100 ? 100 : v)));
         noContent(fd);
     }
+    else if (post && path == "/api/sleep")
+    {
+        const int v = atoi(body.c_str());
+        lamp.sleep(uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v)));
+        noContent(fd);
+    }
+    else if (post && path == "/api/quiet")
+    {
+        // "10 23:00 7:00": the limit in percent and the hours.
+        core::QuietHours q;
+        int percent = 0;
+        char from[8] = "", to[8] = "";
+        if (sscanf(body.c_str(), "%d %7s %7s", &percent, from, to) == 3 &&
+            core::parseTime(from, q.from) && core::parseTime(to, q.to) && percent >= 0 && percent <= 100)
+        {
+            q.percent = uint8_t(percent);
+            lamp.setQuietHours(q);
+        }
+        noContent(fd);
+    }
+    else if (post && path == "/api/alarm")
+    {
+        // "2 7:00 20 100": core::Alarm::Days, the time, minutes of dawn, brightness.
+        core::Alarm a;
+        int days = 0, dawn = 0, percent = 0;
+        char at[8] = "";
+        if (sscanf(body.c_str(), "%d %7s %d %d", &days, at, &dawn, &percent) == 4 && core::parseTime(at, a.at) &&
+            days >= 0 && days <= 3 && dawn >= 1 && dawn <= 60 && percent >= 1 && percent <= 100)
+        {
+            a.days = core::Alarm::Days(days);
+            a.dawn = uint8_t(dawn);
+            a.percent = uint8_t(percent);
+            lamp.setAlarm(a);
+        }
+        noContent(fd);
+    }
     else if (post && path == "/api/limit")
     {
         // Milliamps; 0 switches the limiter off.
@@ -333,6 +375,46 @@ void HttpServer::handleRequest(int fd, const Request& r)
         const size_t eq = body.find('=');
         if (eq != std::string::npos)
             lamp.setParam(body.substr(0, eq).c_str(), body.c_str() + eq + 1);
+        noContent(fd);
+    }
+    else if (post && (path == "/api/favourite" || path == "/api/carousel" || path == "/api/shuffle"))
+    {
+        // As MQTT's cmd/favourite, cmd/carousel (minutes) and cmd/shuffle.
+        const int v = atoi(body.c_str());
+        if (path == "/api/favourite") lamp.setFavourite(v != 0);
+        else if (path == "/api/carousel") lamp.setCarousel(v);
+        else lamp.setShuffle(v != 0);
+        noContent(fd);
+    }
+    else if (post && path == "/api/touch")
+    {
+        // The number of taps: the pad's gestures without the pad.
+        const int taps = atoi(body.c_str());
+        if (taps >= 1 && taps <= 3)
+            hal::simTouch(taps == 1 ? hal::Gesture::Click : taps == 2 ? hal::Gesture::DoubleClick : hal::Gesture::TripleClick);
+        noContent(fd);
+    }
+    else if (post && path == "/api/check")
+    {
+        lamp.checkMatrix();
+        noContent(fd);
+    }
+    else if (post && path == "/api/guide")
+    {
+        // The pictures of the first start: "setup lamp-a4f2 k7mtax3w",
+        // "connected lamp-a4f2.local 192.168.1.50", "connecting", "password",
+        // "notfound", "noanswer", "off".
+        static const char* const scenes[] = {"setup", "connecting", "connected", "password", "notfound", "noanswer"};
+        const size_t s1 = body.find(' ');
+        const size_t s2 = s1 == std::string::npos ? s1 : body.find(' ', s1 + 1);
+        const std::string scene = body.substr(0, s1);
+        const std::string a = s1 == std::string::npos ? "" : body.substr(s1 + 1, s2 == std::string::npos ? s2 : s2 - s1 - 1);
+        const std::string b = s2 == std::string::npos ? "" : body.substr(s2 + 1);
+        if (scene == "off") lamp.endGuide();
+        for (uint8_t i = 0; i < 6; ++i)
+            if (scene == scenes[i])
+                lamp.guide(app::Scene(i), s1 == std::string::npos ? nullptr : a.c_str(),
+                           s2 == std::string::npos ? nullptr : b.c_str());
         noContent(fd);
     }
     else if (post && path == "/api/text")

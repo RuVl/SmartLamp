@@ -68,7 +68,7 @@ class Panel:
         page = await self.load()
         txt = page.decode("utf-8", "replace")
         m = MEM_RE.search(txt)
-        complete = "Применить имя" in txt  # last widget of the last menu
+        complete = "Применить и перезагрузить" in txt  # last widget of the last menu
         row = [time.strftime("%H:%M:%S"), case, step] + (list(m.groups()) if m else ["", "", "", ""]) + [len(page), int(complete)]
         csvf.write(",".join(str(x if x is not None else "") for x in row) + "\n")
         log(f"[{case}/{step}] free={m.group(1) if m else '?'} blk={m.group(3) if m else '?'} cont={m.group(4) if m else '?'} page={len(page)} complete={complete}")
@@ -110,7 +110,7 @@ async def twin_task(stop):
 
 async def c_twin(p):
     stop = asyncio.Event(); t = asyncio.create_task(twin_task(stop))
-    await asyncio.sleep(1); await c_load(p); await c_sliders(p, effects=["Огонь", "Шум 3D", "Тест"])
+    await asyncio.sleep(1); await c_load(p); await c_sliders(p, effects=["Огонь", "Шум 3D", "Витраж"])
     stop.set(); await t; await p.mem("twin", "after")
 
 async def c_mqttburst(p):
@@ -140,9 +140,9 @@ async def c_logspam(p):
     for i in range(5): await p.mem("logspam", f"load{i}")
 
 async def c_pair(p):
-    # Тест pattern spam -> switch to an effect -> load -> spam its first slider: the sequence that
-    # crashed twice (with «Конфетти», since removed).
-    a, b = os.environ.get("PAIR", f"{EFF.index('Тест')},{EFF.index('Витраж')}").split(",")
+    # One effect's first slider spammed -> switch to an effect -> load -> spam its first slider: the sequence that
+    # crashed twice (from «Тест» to «Конфетти», neither in the catalogue any more).
+    a, b = os.environ.get("PAIR", f"{EFF.index('Снегопад')},{EFF.index('Витраж')}").split(",")
     a, b = int(a), int(b)
     for r in range(int(os.environ.get("REPS", "4"))):
         await p.effect(a); await asyncio.sleep(0.6); await p.load()
@@ -155,10 +155,10 @@ async def c_pair(p):
         await p.mem("pair", f"{a}->{b} r{r}")
 
 async def c_notest(p):
-    await c_sliders(p, effects=[e for e in EFF if e != "Тест"])
+    await c_sliders(p, effects=EFF)
 
 async def c_testonly(p):
-    for r in range(6): await c_sliders(p, effects=["Тест"])
+    for r in range(6): await c_sliders(p, effects=["Снегопад"])
 
 async def c_spamlong(p):
     # One effect, no switches: 4 params x 250 steps = 1000 sets.

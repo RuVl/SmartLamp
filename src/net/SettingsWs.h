@@ -28,10 +28,13 @@
 #include <SettingsAsync.h>
 #pragma GCC diagnostic pop
 
+#include <eboot_command.h>
 #include <memory>
 #include <new>
 #include <vector>
 
+#include "Setup.h"
+#include "UpdateGuard.h"
 #include "WebGuard.h"
 
 namespace net
@@ -76,6 +79,27 @@ namespace net
             ws_.cleanupClients();
         }
 
+        // When somebody with the password last sent something, 0 if never. An
+        // open panel does so every few seconds.
+        [[nodiscard]] uint32_t usedMs() const { return usedMs_; }
+
+        void suspend()
+        {
+            ws_.closeAll();
+            server.end();
+        }
+
+        // Why the last uploaded firmware was not taken, once.
+        const __FlashStringHelper* takeRefused()
+        {
+            const __FlashStringHelper* why = refused_;
+            refused_ = nullptr;
+            return why;
+        }
+
+        // Is a page there to hear what is sent to it?
+        bool listening() { return focused() && ws_.count() != 0; }
+
     private:
         // Takes the requests that are not to be answered, before any other
         // handler, the WebSocket's included: whoever is refused here gets
@@ -89,11 +113,30 @@ namespace net
 
             void handleRequest(AsyncWebServerRequest* r) override
             {
+                if (guest(r))
+                {
+                    AsyncWebServerResponse* res = r->beginResponse(302);
+                    res->addHeader(F("Location"), String(F("http://")) + WiFi.softAPIP().toString() +
+                                                      (setup::pageOpen() ? F("/setup") : F("/")));
+                    res->addHeader(F("Cache-Control"), F("no-store"));
+                    r->send(res);
+                    return;
+                }
                 r->send(403, F("text/plain; charset=utf-8"),
                         F("Запрос пришёл не со страницы лампы. Откройте панель по IP-адресу лампы."));
             }
 
         private:
+            // A phone on the lamp's own access point, where every name leads to
+            // the lamp, asking whether there is internet. It is sent to the
+            // lamp's address, which is how the page pops up there. That is all
+            // a foreign name gets, on this side too.
+            static bool guest(AsyncWebServerRequest* r)
+            {
+                return r->method() == HTTP_GET && r->client()->localIP() == WiFi.softAPIP() &&
+                       !guard::homeHost(r->host().c_str());
+            }
+
             SettingsWs& panel_;
         };
 
@@ -101,9 +144,7 @@ namespace net
         {
             const AsyncWebHeader* host = r->getHeader("Host");
             const char* self = host != nullptr ? host->value().c_str() : "";
-            // On the lamp's own access point every name leads to it, that is how
-            // the panel pops up on a phone; and there is no internet behind it.
-            if (host != nullptr && r->client()->localIP() != WiFi.softAPIP() && !guard::homeHost(self)) return false;
+            if (host != nullptr && !guard::homeHost(self)) return false;
             if (const AsyncWebHeader* origin = r->getHeader("Origin"))
                 if (!guard::sameSite(origin->value().c_str(), self)) return false;
             // Its route takes whatever follows the name, too.
@@ -146,6 +187,8 @@ namespace net
 
         const AsyncWebServerRequest* ota_ = nullptr; // the upload that owns Update
         bool otaDone_ = false;
+        bool otaAccepted_ = false; // the answer is out and the restart is due
+        const __FlashStringHelper* refused_ = nullptr;
 
         // Settings' own handler has two faults:
         //  - it asks Update for all the free flash instead of the image's size,
@@ -163,9 +206,17 @@ namespace net
                 [this](AsyncWebServerRequest* r)
                 {
                     if (!allowed(r)) return r->send(401);
-                    const bool ok = ota_ == r && otaDone_;
-                    r->send(ok ? 200 : 500);
-                    if (ok) restart();
+                    if (ota_ == r && otaDone_)
+                    {
+                        r->send(200);
+                        otaAccepted_ = true;
+                        restart();
+                        return;
+                    }
+                    const __FlashStringHelper* why = ota_ == r ? update_guard::refused() : nullptr;
+                    if (why == nullptr) return r->send(500);
+                    refused_ = why;
+                    r->send(400, F("text/plain; charset=utf-8"), why);
                 },
                 [this](AsyncWebServerRequest* r, const String&, size_t index, uint8_t* data, size_t len, bool final)
                 {
@@ -173,13 +224,18 @@ namespace net
                     if (index == 0 && ota_ == nullptr && !Update.isRunning() && r->contentLength() <= kMaxUpload)
                     {
                         ota_ = r;
-                        otaDone_ = false;
+                        otaDone_ = otaAccepted_ = false;
                         r->onDisconnect([this, r]
                         {
                             if (ota_ != r) return;
                             if (Update.isRunning()) Update.end(); // unfinished: drops it
+                            // Cut between the last byte of the image and the end of the
+                            // request: nobody was told it worked, and no later restart
+                            // may take it up (LampBoard::arm in SelfUpdate.cpp).
+                            if (!otaAccepted_) eboot_command_clear();
                             ota_ = nullptr;
                         });
+                        eboot_command_clear(); // it would point at what is overwritten now
                         Update.runAsync(true);
                         Update.begin(r->contentLength(), U_FLASH);
                     }
@@ -195,6 +251,7 @@ namespace net
 
         AsyncWebSocket ws_{"/"};
         uint32_t replyTo_ = 0;
+        volatile uint32_t usedMs_ = 0;
 
         // One message in assembly, on the heap only while it is split. A
         // second client starting a split message of its own takes the slot;
@@ -243,6 +300,10 @@ namespace net
             if (!known && !forStrangers(header.action)) return;
             replyTo_ = client;
             parseWS(data, len);
+            WSHeader from;
+            if (len < sizeof(from)) return;
+            memcpy(&from, data, sizeof(from));
+            if (authenticate(from.auth)) usedMs_ = millis() | 1;
         }
 
         void dropPartial()

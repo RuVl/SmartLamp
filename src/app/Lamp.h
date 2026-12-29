@@ -7,8 +7,8 @@
 //
 // render() runs from loop() while the setters are called from loop(), from
 // the panel's WebSocket callback and from the MQTT client - the latter two in
-// the SDK's sys context, which preempts loop(). There is no lock between
-// them. The setters never touch the transition: they store what the owner
+// the SDK's sys context, which gets its turn whenever loop() yields. There is
+// no lock between them. The setters never touch the transition: they store what the owner
 // wants (wantOn_, wantEffect_, single atomic words), and render() compares
 // that with what is on the matrix at the start of every frame and drives the
 // fade itself.
@@ -16,11 +16,16 @@
 #include <stdint.h>
 
 #include <atomic>
+#include <memory>
 
+#include "Guide.h"
+#include "core/Beacon.h"
 #include "core/Env.h"
+#include "core/Favourites.h"
 #include "core/Frame.h"
 #include "core/Matrix.h"
 #include "core/Registry.h"
+#include "core/Routine.h"
 #include "hal/Button.h"
 
 namespace app
@@ -28,6 +33,9 @@ namespace app
     // What the corner pixel tells the owner. Anything but Ok is drawn over the
     // effect so the lamp can be diagnosed without opening the case.
     enum class Status : uint8_t { Ok, AccessPoint, NoWifi, NoBroker, Updating };
+
+    // What the beacon (core/Beacon.h) has for the paired lamp.
+    enum class BeaconOut : uint8_t { None, Greeting, Answer };
 
     // What the active effect's render() costs on this board, in microseconds:
     // an exponential average over the last quarter second or so, and the
@@ -49,7 +57,11 @@ namespace app
     class Lamp
     {
     public:
-        void begin();
+        // `plain`: a start after repeated crashes. The lamp draws the plainest
+        // effect with its own defaults, and what was chosen stays saved. Nor do
+        // the carousel or the alarm bring another one until the next start:
+        // theirs may be the one that crashes.
+        void begin(bool plain = false);
 
         // Drives everything that is not rendering: button, storage, state.
         void tick(uint32_t nowMs);
@@ -69,8 +81,10 @@ namespace app
         [[nodiscard]] uint8_t brightness() const { return brightnessPercent_; }
 
         // Persisted by the effect's id, not its catalogue position: the
-        // position moves whenever an effect is added.
-        void selectEffect(const core::EffectInfo* info);
+        // position moves whenever an effect is added. A choice of the lamp's
+        // own (`byOwner` false) is not persisted: the carousel would wear the
+        // flash, and a reboot should bring back what the owner picked.
+        void selectEffect(const core::EffectInfo* info, bool byOwner = true);
 
         // By display name, as MQTT and the simulator send it.
         bool selectEffect(const char* name);
@@ -81,30 +95,85 @@ namespace app
 
         bool selectCategory(const char* name);
 
-        // Neighbours in catalogue order (core/Registry.h), wrapping.
+        // The next favourite; without any, the next effect in catalogue order
+        // (core/Registry.h). Both wrap.
         void nextEffect();
 
         void prevEffect();
 
-        // What the owner chose last. The matrix catches up after the fade.
+        // --- favourites and the carousel (core/Favourites.h) ---
+        [[nodiscard]] core::Favourites favourites() const;
+
+        // Marks the effect chosen last. False if there is no room.
+        bool setFavourite(bool on);
+
+        // Minutes between effects, 0 is off; brought to one of Carousel::kSteps.
+        void setCarousel(int32_t minutes);
+        [[nodiscard]] uint8_t carousel() const { return carouselMinutes_; }
+
+        void setShuffle(bool on);
+        [[nodiscard]] bool shuffle() const;
+
+        // --- the night and the morning (core/Routine.h) ---
+        // Fades out over the last part of `minutes` and switches off, 0 calls
+        // it off. The saved brightness stays as it is.
+        void sleep(uint8_t minutes) { routine_.sleep(minutes); }
+
+        // Minutes until then, 0 when no timer runs.
+        [[nodiscard]] uint8_t sleepLeft() const { return routine_.sleepLeft(); }
+
+        // At night no brighter than this, whatever the slider says.
+        void setQuietHours(const core::QuietHours& q);
+        [[nodiscard]] core::QuietHours quietHours() const { return routine_.quietHours(); }
+        [[nodiscard]] bool quiet() const { return routine_.quiet(); }
+
+        // A dawn by the clock, also on a lamp that is off. It saves nothing and
+        // goes at the first touch or command.
+        void setAlarm(const core::Alarm& a);
+        [[nodiscard]] core::Alarm alarm() const { return routine_.alarm(); }
+        [[nodiscard]] bool dawn() const { return routine_.dawn(); }
+        void stopDawn() { routine_.touch(); }
+
+        // What was chosen last. The matrix catches up after the fade.
         [[nodiscard]] const core::EffectInfo* selectedEffect() const
         {
             return wantEffect_.load(std::memory_order_relaxed);
         }
 
         // What is on the matrix; its Params are what forEachParam() walks.
-        // nullptr only before begin().
-        [[nodiscard]] const core::EffectInfo* effect() const { return info_; }
+        // nullptr only before begin(). The dawn of the alarm and the matrix
+        // check are guests there and do not count: this is then what the lamp
+        // goes back to, without parameters.
+        [[nodiscard]] const core::EffectInfo* effect() const
+        {
+            return guest_ || (info_ != nullptr && info_->category() == core::Category::System) ? selectedEffect() : info_;
+        }
+
+        // Runs the test frames (effects/Test.cpp) once through and returns to
+        // the effect, on a lamp that is switched off too. Choosing an effect
+        // or touching the switch ends it early. Safe from the sys context.
+        void checkMatrix() { checking_.store(true, std::memory_order_relaxed); }
+
+        // --- pictures of the first start (Guide.h), instead of the effect ---
+        // From loop() only. They run at a brightness of their own and on a
+        // lamp that is switched off; a touch takes them away.
+        void guide(Scene scene, const char* a = nullptr, const char* b = nullptr);
+        void endGuide() { guideOver_ = true; }
+        [[nodiscard]] bool guiding() const { return guide_ != nullptr; }
+
+        // True once after the pad was tapped five times: the owner asks for
+        // the lamp's own network and password (net/Setup.cpp).
+        bool consumeHelp();
 
         // The active effect's parameters; f may call setParam(). Nothing
         // outside this class holds a Param pointer.
         template <typename F>
         void forEachParam(F&& f) const
         {
-            for (core::Param* p = effect_ ? effect_->params() : nullptr; p != nullptr; p = p->next()) f(*p);
+            for (core::Param* p = hasParams() ? effect_->params() : nullptr; p != nullptr; p = p->next()) f(*p);
         }
 
-        [[nodiscard]] bool hasParams() const { return effect_ != nullptr && effect_->params() != nullptr; }
+        [[nodiscard]] bool hasParams() const { return effect_ != nullptr && !guest_ && effect_->params() != nullptr; }
 
         // Sets a parameter of the active effect by key, from text as MQTT and
         // the simulator send it: a number, or the readable form of a
@@ -133,12 +202,43 @@ namespace app
 
         [[nodiscard]] int16_t utcOffset() const;
 
+        // The European Union's summer hour on top of it; as safe.
+        void setSummerTime(bool eu);
+
+        [[nodiscard]] bool summerTime() const;
+
+        // --- the beacon (core/Beacon.h): the paired lamp and this one ---
+        // Triple tap, the panel's button and cmd/beacon: greets the paired
+        // lamp or, if this one is being called, answers. From any context.
+        void pressBeacon() { beaconPressed_.store(true, std::memory_order_relaxed); }
+
+        // What to tell the paired lamp, once; for net/Mqtt.cpp, which reports
+        // back through beacon(). Both from loop() only.
+        BeaconOut takeBeacon();
+        [[nodiscard]] core::Beacon& beacon() { return beacon_; }
+
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
 
         // Called with an effect's id right before it is built, in render() or
         // begin(): the module loader notes whom to blame for a crash.
         void onActivate(void (*callback)(uint32_t effectId)) { activating_ = callback; }
+
+        // The quiet hours are the owner's word on how bright a night may be, for
+        // whatever is shown past the effect's own brightness too.
+        [[nodiscard]] uint8_t quietLimit(uint8_t percent) const;
+
+        // Something is going on that a restart would spoil: the self-update waits.
+        // After one the dawn would begin again for whoever has stopped it, a
+        // lamp on the sleep timer comes back switched off (Keys.h), a countdown
+        // and a call from the paired lamp are lost.
+        [[nodiscard]] bool engaged() const;
+
+        // The matrix is not free for another effect.
+        [[nodiscard]] bool occupied() const;
+
+        // When somebody last had a finger on the lamp; 0 if nobody yet.
+        [[nodiscard]] uint32_t handledMs() const { return handledMs_; }
 
         // True once after any state change; the network publishes on it.
         bool consumeChanged();
@@ -184,9 +284,10 @@ namespace app
 
         core::Frame frameOf();
 
-        void activate(const core::EffectInfo* info);
+        void activate(const core::EffectInfo* info, bool plain = false);
 
-        // Render side: picks up a changed wantOn_/wantEffect_ and starts the fade.
+        // Render side: picks up a changed wantOn_/wantEffect_, or a dawn that
+        // comes before both, and starts the fade.
         void syncRequests();
 
         void startTransition(Transition t)
@@ -197,9 +298,30 @@ namespace app
 
         void handle(hal::Gesture g, uint32_t nowMs);
 
-        void applyTransition(uint16_t dtMs, uint8_t& brightnessOut);
+        void turnCarousel(uint32_t nowMs);
+
+        void tickBeacon(uint32_t nowMs);
+
+        // How bright the beacon is on a lamp that is off or dimmer than it.
+        [[nodiscard]] uint8_t beaconPercent() const;
+
+        // The fade's share of the light in this frame, 255 when there is none;
+        // 0 is black, and what is to be built for the next frame has been.
+        uint8_t stepTransition(uint16_t dtMs);
+
+        // The sleep timer: its end, and what the database knows of it.
+        void stepRoutine(uint32_t nowMs, uint16_t dtMs);
+
+        // Writes kNight: the quiet hours and the mark of a running sleep timer.
+        void saveNight();
+
+        // Whether the corner pixel may light now.
+        bool showsStatus(uint16_t dtMs);
 
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
+
+        // Draws the guide; false when there is none and the effect is due.
+        bool renderGuide(core::Frame& f, uint16_t dtMs);
 
         void markChanged() { changed_ = true; }
 
@@ -217,6 +339,17 @@ namespace app
         static constexpr uint16_t kTransitionMs = 300;
         // What the status pixel is shown at when the lamp is dark.
         static constexpr uint8_t kStatusMinBrightness = 24;
+        // How long a switched-off lamp goes on showing a trouble: long enough to
+        // look at it and see, not all night in a bedroom.
+        static constexpr uint32_t kDarkStatusMs = 10 * 60000UL;
+        // One round of effects/Test.cpp.
+        static constexpr uint16_t kMatrixTestMs = 24000;
+        // The pictures of the first start have to be read, and not to blind:
+        // the lamp's own brightness within these percents.
+        static constexpr uint8_t kGuideMin = 15;
+        static constexpr uint8_t kGuideMax = 40;
+        // What holding the pad on a dark lamp switches on.
+        static constexpr uint8_t kNightPercent = 5;
         // Holding the pad sweeps 0→100 in about three seconds.
         static constexpr uint16_t kHoldStepMs = 30;
         // An override that stops arriving gives the lamp back on its own: a
@@ -237,11 +370,22 @@ namespace app
         std::atomic<const core::EffectInfo*> lastInCategory_[core::kCategoryCount] = {};
         std::atomic<uint8_t> brightnessScaled_{0}; // both set by begin(), together
         std::atomic<Status> status_{Status::Ok};
+        std::atomic<bool> checking_{false};
         uint8_t brightnessPercent_ = 0;
         uint16_t currentLimitMa_ = LED_CURRENT_LIMIT_MA;
         bool changed_ = false;
+        uint32_t handledMs_ = 0;
         int8_t holdDirection_ = 1;
+        bool holdIgnored_ = false; // it called the dawn off and does no more
         uint32_t lastHoldStepMs_ = 0;
+        std::atomic<bool> beaconPressed_{false};
+        core::Beacon beacon_; // loop() only, like the three after it
+        BeaconOut beaconOut_ = BeaconOut::None;
+        bool calling_ = false; // beacon_.calling() as the panel and MQTT know it
+        bool holdAnswered_ = false; // this hold was the answer, not a dimmer
+        core::Carousel carousel_; // tick() only
+        uint8_t carouselMinutes_ = 0;
+        std::atomic<bool> ownerBusy_{false}; // picked or tuned an effect: count anew
 
         // --- owned by render() ---
         // The active effect and its Param list live in the arena and are rebuilt
@@ -251,10 +395,16 @@ namespace app
         core::Effect* effect_ = nullptr;
         const core::EffectInfo* info_ = nullptr;
         const core::EffectInfo* pending_ = nullptr; // activated once the fade-out ends
+        bool guest_ = false; // the effect was built for the dawn of the alarm
         bool litOn_ = true; // what the matrix shows; follows wantOn_ through a fade
         Transition transition_ = Transition::None;
         uint16_t transitionMs_ = 0;
+        // The last frame was black and nobody waits for the next: the moment
+        // for a flash write, which stops the picture (hal::Storage::tick).
+        bool dark_ = false;
+        bool plain_ = false; // see begin()
         std::atomic<bool> activated_{false};
+        bool help_ = false; // written by tick()
         std::atomic<uint16_t> fps_{0};
 
         // The text effects read, through core::env(). Rewritten only by
@@ -263,8 +413,16 @@ namespace app
         char text_[core::kTextMax + 1] = {};
         std::atomic<bool> textDirty_{false};
 
+        core::Routine routine_;
+        uint8_t sleepShown_ = 0; // sleepLeft() as last published
+        uint32_t troubleMs_ = 0; // since the status was last Ok, up to kDarkStatusMs
+
+        // In this order the small ones fill the gaps: this object is static RAM.
         bool overriding_ = false;
+        bool guideOver_ = false;
+        std::unique_ptr<Guide> guide_;
         uint32_t overrideAtMs_ = 0;
+        uint16_t checkMs_ = 0;
         uint8_t overrideBrightness_ = 0; // 0: bytes as sent
 
         uint32_t lastRenderMs_ = 0;

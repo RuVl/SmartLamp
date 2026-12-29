@@ -1,6 +1,9 @@
 #include "Wifi.h"
 
-#include <WiFiConnector.h>
+#include <ESP8266WiFi.h>
+
+#include <memory>
+#include <new>
 
 extern "C" {
 #include <user_interface.h>
@@ -8,35 +11,46 @@ extern "C" {
 
 #include "Config.h"
 #include "Log.h"
+#include "Mdns.h"
 #include "Mqtt.h"
 #include "Ota.h"
+#include "Setup.h"
+#include "Station.h"
 #include "hal/Clock.h"
 #include "hal/Database.h"
 #include "hal/Mailbox.h"
+#include "hal/Storage.h"
 
 namespace net::wifi
 {
     namespace
     {
-        // Access point password. Nobody wants an open AP in the block of flats; the
-        // name is the lamp's own, so two lamps never collide.
-        constexpr const char* kApPass = LAMP_AP_PASS; // from secrets.ini
-        constexpr uint16_t kConnectTimeoutS = 20;
         // If STA is lost for this long the AP comes back, so the lamp stays
         // reachable when the router is down and not only when it never came up.
         constexpr uint32_t kReopenApAfterMs = 30000;
 
+        // When to try, when to rest, and what went wrong (Station.h).
+        Station g_station;
+        // A network typed in on the setup page, until it works or fails.
+        struct Trial
+        {
+            String ssid, pass;
+        };
+        std::unique_ptr<Trial> g_trial;
+
         uint32_t g_lostSince = 0;
         // The station's state on the previous tick, to catch it coming up
-        // however it does: through WiFiConnector's callback or, after the
-        // library has given up, by the SDK reconnecting on its own - which
-        // never reaches onConnected(). Whatever needs the station goes there.
+        // however it does: by our attempt or by the SDK repairing a lost
+        // connection on its own. Whatever needs the station goes there.
         bool g_stationWasUp = false;
+        // WiFi.begin() was called since the last time it came up: MQTT is to
+        // connect at once. After a repair by the SDK it recovers by itself.
+        bool g_began = false;
 
         hal::Mailbox<uint8_t> g_reason;
         uint8_t g_lastLoggedReason = 0;
+        bool g_failureLogged = false;
         String g_lastError; // what the panel shows next to the LED
-        bool g_connecting = false;
         bool g_apClosing = false;
 
         // WiFi.mode() waits for the SDK to finish the switch: esp_delay() in
@@ -77,19 +91,80 @@ namespace net::wifi
 
         void onConnected()
         {
-            g_connecting = false;
             g_lastError = "";
+            g_failureLogged = false;
+            if (g_trial != nullptr)
+            {
+                GyverDBFile& db = hal::database();
+                db.set(kWifiSsid, g_trial->ssid);
+                db.set(kWifiPass, g_trial->pass);
+                g_trial.reset();
+                hal::storage().flush();
+            }
             logInfo(String(F("WiFi: подключено, IP ")) + WiFi.localIP().toString() +
                     F(", RSSI ") + WiFi.RSSI() + F(" дБм"));
-            mqtt::reconnect();
+            hal::wallClock().resync();
+            ota::start(); // idempotent
+            mdns::stop(); // run() starts it for this connection
+            if (g_began) mqtt::reconnect();
+            g_began = false;
+            setup::onConnected();
         }
 
-        void onFailed()
+        void onFailed(JoinFailure why)
         {
-            g_connecting = false;
             if (g_lastError.isEmpty()) g_lastError = F("таймаут подключения");
-            logWarn(String(F("WiFi: не удалось подключиться (")) + g_lastError +
-                    F("), точка доступа открыта"));
+            // It goes on trying for as long as it takes; one line says so.
+            if (!g_failureLogged || g_trial != nullptr)
+            {
+                logWarn(String(F("WiFi: не удалось подключиться (")) + g_lastError +
+                        F("), точка доступа открыта"));
+            }
+            g_failureLogged = true;
+            const bool trial = g_trial != nullptr;
+            g_trial.reset();
+            // The next attempt goes to the saved network, if there is one.
+            if (!configured()) g_station.forget();
+            if (trial) setup::onFailed(why);
+        }
+
+        // The mode is AP+STA for as long as there is no connection: the panel
+        // stays reachable while the station tries.
+        void attempt(const String& ssid, const String& pass, bool watched)
+        {
+            const bool wasUp = WiFi.isConnected();
+            if (wasUp)
+            {
+                logInfo(F("WiFi: рву текущее соединение"));
+                // The SDK call and not WiFi.disconnect(), which erases the
+                // saved network and with it the derived key (see begin()).
+                wifi_station_disconnect();
+            }
+            g_lastError = "";
+            WiFi.mode(WIFI_AP_STA);
+            openAccessPoint();
+            logInfo(String(F("WiFi: подключаюсь к ")) + ssid);
+            WiFi.begin(ssid, pass);
+            g_began = true;
+            g_station.started(millis(), watched, wasUp);
+        }
+
+        void accessPointOnly()
+        {
+            logInfo(F("WiFi: сеть не задана, работаю точкой доступа"));
+            g_station.forget();
+            mdns::stop(); // before the station goes, see there
+            WiFi.disconnect(); // and forget what the SDK may still have saved
+            // The first-start page lists the networks around, which takes the
+            // station; nobody else needs it.
+            WiFi.mode(setup::pending() ? WIFI_AP_STA : WIFI_AP);
+            openAccessPoint();
+        }
+
+        void attemptSaved(bool watched)
+        {
+            GyverDBFile& db = hal::database();
+            attempt(db.get(kWifiSsid).toString(), db.get(kWifiPass).toString(), watched);
         }
     }
 
@@ -111,51 +186,50 @@ namespace net::wifi
         // boot log); with the I2S DMA feeding the strip that ends in a hard
         // hang and a hardware-watchdog reset seconds after the AP is closed.
         WiFi.setSleepMode(WIFI_NONE_SLEEP);
-        WiFi.hostname(lampName());
-
-        WiFiConnector.onConnect(onConnected);
-        WiFiConnector.onError(onFailed);
-        WiFiConnector.setName(lampName());
-        WiFiConnector.setPass(kApPass);
-        WiFiConnector.setTimeout(kConnectTimeoutS);
-        // The AP goes away once STA is up and comes back if STA is lost, so the
-        // panel is always reachable one way or the other. Closed from tick(),
-        // not by WiFiConnector: its closeAP() goes through WiFi.mode() and its
-        // wait, right when the lamp is showing an effect.
-        WiFiConnector.closeAP(false);
+        WiFi.hostname(networkName());
+        // With the radio on, which feeds the random generator, and before the
+        // access point opens with the password decided there.
+        setup::choosePassword();
         installReasonHook();
 
-        reconnect();
+        if (configured())
+        {
+            attemptSaved(false);
+            return;
+        }
+        accessPointOnly();
     }
 
     void reconnect()
     {
-        GyverDBFile& db = hal::database();
-        const String ssid = db.get(kWifiSsid).toString();
-        if (ssid.isEmpty())
+        g_trial.reset();
+        if (configured())
         {
-            logInfo(F("WiFi: сеть не задана, работаю точкой доступа"));
-            WiFiConnector.connect("");
+            attemptSaved(true);
             return;
         }
-        if (WiFi.status() == WL_CONNECTED)
-        {
-            // Otherwise WiFiConnector sees the old WL_CONNECTED on its first
-            // tick and reports the new attempt as done before it started.
-            logInfo(F("WiFi: рву текущее соединение"));
-            WiFi.disconnect();
-        }
-        g_lastError = "";
-        g_connecting = true;
-        logInfo(String(F("WiFi: подключаюсь к ")) + ssid);
-        WiFiConnector.connect(ssid, db.get(kWifiPass).toString());
+        accessPointOnly();
+    }
+
+    void tryNetwork(const String& ssid, const String& pass)
+    {
+        g_trial.reset(new (std::nothrow) Trial{ssid, pass});
+        if (g_trial != nullptr) attempt(ssid, pass, true);
+    }
+
+    void openAccessPoint()
+    {
+        if (!accessPointUp()) switchMode(WIFI_AP_STA);
+        g_apClosing = false;
+        WiFi.softAP(networkName(), setup::accessPointPassword());
     }
 
     void tick()
     {
         uint8_t code = 0;
-        if (g_reason.take(code))
+        if (g_reason.take(code) && code != 8) // 8: our own doing
         {
+            g_station.reason(code);
             g_lastError = String(reasonText(code)) + F(" [") + code + ']';
             // The SDK retries on its own and repeats the same reason every few
             // seconds; one line per distinct reason is what the log needs.
@@ -166,38 +240,63 @@ namespace net::wifi
             }
         }
 
-        WiFiConnector.tick();
-
-        const bool stationUp = WiFi.isConnected();
-        if (stationUp && !g_stationWasUp)
+        const uint32_t now = millis();
+        switch (g_station.tick(now, WiFi.isConnected(), hasGuests()))
         {
-            hal::wallClock().resync();
-            ota::start(); // idempotent
+        case Station::Act::Connect:
+            {
+                // The same call as at the start: with the config unchanged it
+                // only starts the search - no flash write, no mode switch.
+                GyverDBFile& db = hal::database();
+                WiFi.begin(db.get(kWifiSsid).toString(), db.get(kWifiPass).toString());
+                g_began = true;
+                break;
+            }
+        case Station::Act::Stop: wifi_station_disconnect();
+            break;
+        case Station::Act::None: break;
         }
-        g_stationWasUp = stationUp;
+        const JoinFailure failure = g_station.takeFailure();
+        if (failure != JoinFailure::None) onFailed(failure);
 
-        if (connected())
+        const bool up = connected();
+        if (up && !g_stationWasUp) onConnected();
+        g_stationWasUp = up;
+
+        if (up)
         {
+            mdns::run(now);
             g_lostSince = 0;
             g_lastLoggedReason = 0; // the next drop deserves a line again
-            if (accessPointUp() && !g_apClosing)
+            // The AP goes away once STA is up and comes back if STA is lost, so
+            // the panel is always reachable one way or the other. Not through
+            // WiFi.mode() and its wait: the lamp is showing an effect.
+            if (accessPointUp() && !g_apClosing && !setup::needsAccessPoint(now))
             {
                 g_apClosing = true;
                 switchMode(WIFI_STA);
             }
             return;
         }
-        g_apClosing = false;
-        if (g_lostSince == 0) g_lostSince = millis();
-        if (!accessPointUp() && millis() - g_lostSince >= kReopenApAfterMs)
+        if (g_lostSince == 0) g_lostSince = now;
+        if (!accessPointUp() && now - g_lostSince >= kReopenApAfterMs)
         {
-            switchMode(WIFI_AP_STA);
-            WiFi.softAP(lampName().c_str(), kApPass);
+            openAccessPoint();
             logWarn(F("WiFi: сеть потеряна, точка доступа открыта снова"));
         }
     }
 
-    bool connected() { return WiFiConnector.connected(); }
+    // While an attempt is being judged the SDK may still report the previous
+    // connection.
+    bool connected() { return WiFi.isConnected() && !g_station.trying(); }
+
+    bool connecting() { return g_station.trying(); }
+
+    bool hasGuests() { return accessPointUp() && wifi_softap_get_station_num() != 0; }
+
+    bool configured() { return !hal::database().get(kWifiSsid).toString().isEmpty(); }
+
+    const String& networkName() { return lampAddress(); }
 
     String status()
     {
@@ -206,9 +305,9 @@ namespace net::wifi
             return String(F("подключено, IP ")) + WiFi.localIP().toString() + F(", RSSI ") +
                    WiFi.RSSI() + F(" дБм");
         }
-        String s = g_connecting ? String(F("подключаюсь…")) : String(F("не подключено"));
+        String s = connecting() ? String(F("подключаюсь…")) : String(F("не подключено"));
         if (!g_lastError.isEmpty()) s += String(F(" · ")) + g_lastError;
-        if (accessPointUp()) s += String(F(" · точка доступа ")) + lampName();
+        if (accessPointUp()) s += String(F(" · точка доступа ")) + networkName();
         return s;
     }
 

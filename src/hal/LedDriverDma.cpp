@@ -49,7 +49,7 @@ namespace hal
                 bus.Show();
             }
 
-            void show(uint8_t brightness, Output output) override
+            void show(uint8_t brightness, Output output, uint8_t fraction) override
             {
                 if (pixels_ == nullptr) return;
 #ifdef LAMP_MEMLOG
@@ -75,7 +75,7 @@ namespace hal
                 {
                     const CRGB& c = pixels_[i];
                     const CRGB o = output == Output::Light
-                        ? strip(c, brightness)
+                        ? strip(c, brightness, fraction)
                         : CRGB(scale8(c.r, brightness), scale8(c.g, brightness), scale8(c.b, brightness));
                     bus.SetPixelColor(kLeadPixels + i, RgbColor(o.r, o.g, o.b));
                 }

@@ -9,8 +9,10 @@
 #include <atomic>
 #include <string.h>
 
+#include "CommandQueue.h"
 #include "Config.h"
 #include "Log.h"
+#include "RoutineText.h"
 #include "app/Lamp.h"
 #include "core/Registry.h"
 #include "hal/Database.h"
@@ -33,8 +35,8 @@ namespace net::mqtt
         String g_pass;
         String g_clientId;
         String g_willTopic;
-        String g_cmdPrefix;
-        uint16_t g_port = 1883;
+        String g_prefix; // "lamp/<address>/"
+        uint16_t g_port = kMqttDefaultPort;
 
         uint32_t g_lastAttempt = 0;
         // "Reconnect" on a live connection: disconnect first, connect again as
@@ -48,23 +50,7 @@ namespace net::mqtt
         hal::Mailbox<bool> g_connected; // an event, not a state: the value is always true
         String g_lastError;
 
-        // Inbound commands wait here for tick(). Fixed slots, not Strings: the
-        // callback must not allocate, and a command is a topic suffix plus a
-        // short value.
-        // Single producer (the callback), single consumer (tick()), so the two
-        // indices need no lock: each is written by one side only.
-        struct Command
-        {
-            char topic[32];
-            char value[64];
-        };
-        // One slot stays empty, so this holds 7: Home Assistant sends on +
-        // brightness + effect in one burst, and retained commands arrive in one
-        // segment on subscribe.
-        constexpr uint8_t kQueueSize = 8;
-        Command g_queue[kQueueSize];
-        std::atomic<uint8_t> g_queueHead{0};
-        std::atomic<uint8_t> g_queueTail{0};
+        CommandQueue g_commands;
         std::atomic<uint8_t> g_dropped{0}; // counted in the callback, reported from tick()
 
         const __FlashStringHelper* reasonText(AsyncMqttClientDisconnectReason r)
@@ -102,6 +88,12 @@ namespace net::mqtt
         constexpr uint8_t kDueLight = 1;     // HA light config: one category's effects
         constexpr uint8_t kDueCategory = 2;  // HA select config: the categories
         constexpr uint8_t kDueState = 4;
+        constexpr uint8_t kDueForget = 8;    // what is retained under the previous address
+        constexpr uint8_t kDueExtras = 16;   // HA: the small entities, extraConfig()
+        constexpr uint8_t kDuePing = 32;     // the beacon, for the paired lamp
+        constexpr uint8_t kDueAck = 64;      // and the answer to its beacon
+        // Two of these on one bit would send one message for the other.
+        static_assert((kDueLight ^ kDueCategory ^ kDueState ^ kDueForget ^ kDueExtras ^ kDuePing ^ kDueAck) == 127);
         constexpr uint32_t kDueRetryMs = 100;
         constexpr uint8_t kDueMaxTries = 30; // ~3 s; then the message is dropped, loudly
         constexpr uint8_t kNoCategory = 0xFF;
@@ -111,6 +103,13 @@ namespace net::mqtt
         uint32_t g_dueLastMs = 0;
         // The category whose effects the published light config lists.
         uint8_t g_lightCategory = kNoCategory;
+        String g_caller; // who to answer: the last lamp that called
+        // The greeting the broker has not confirmed yet; 0 for none. A wave of
+        // light says "it has left", so it waits for the PUBACK.
+        std::atomic<uint16_t> g_pingId{0};
+        std::atomic<bool> g_pingTaken{false};
+        uint8_t g_extra = 0; // the next of extraConfig()'s entities to publish
+        uint8_t g_forget = 0; // the next message of the old address to erase
 
         bool publish(const String& topic, const String& payload, bool retain)
         {
@@ -127,13 +126,13 @@ namespace net::mqtt
             return out;
         }
 
-        void addDevice(JsonDocument& doc, const String& name)
+        void addDevice(JsonDocument& doc)
         {
-            doc["~"] = String(F("lamp/")) + name;
+            doc["~"] = String(F("lamp/")) + lampAddress();
             doc["avty_t"] = F("~/avail");
             JsonObject dev = doc["dev"].to<JsonObject>();
-            dev["ids"].to<JsonArray>().add(name);
-            dev["name"] = String(F("SmartLamp ")) + name;
+            dev["ids"].to<JsonArray>().add(lampAddress());
+            dev["name"] = String(F("SmartLamp ")) + lampName();
             dev["mdl"] = F("SmartLamp v2");
             dev["mf"] = F("RuVl");
         }
@@ -204,17 +203,18 @@ namespace net::mqtt
         // The document publishLight() used to build with ArduinoJson, member
         // for member (docs/mqtt.md); tools/memory_budget.py mirrors it.
         template <typename Out>
-        void lightConfig(Out& o, const String& name, core::Category category)
+        void lightConfig(Out& o, core::Category category)
         {
-            const char* n = name.c_str();
+            const char* n = lampName().c_str();
+            const char* address = lampAddress().c_str();
             o.raw(F("{\"name\":"));
             quoted(o, n, false);
             o.raw(F(",\"uniq_id\":"));
-            quoted(o, n, false);
+            quoted(o, address, false);
             o.raw(F(",\"~\":\"lamp/"));
-            o.body(n, false);
+            o.body(address, false);
             o.raw(F("\",\"avty_t\":\"~/avail\",\"dev\":{\"ids\":["));
-            quoted(o, n, false);
+            quoted(o, address, false);
             o.raw(F("],\"name\":\"SmartLamp "));
             o.body(n, false);
             o.raw(F("\",\"mdl\":\"SmartLamp v2\",\"mf\":\"RuVl\"}"
@@ -237,23 +237,21 @@ namespace net::mqtt
 
         bool publishLight(core::Category category)
         {
-            const String& name = lampName();
             Counter count;
-            lightConfig(count, name, category);
+            lightConfig(count, category);
             String payload;
             if (!payload.reserve(count.n)) return false;
             Writer w{payload};
-            lightConfig(w, name, category);
-            return publish(String(F("homeassistant/light/")) + name + F("/config"), payload, true);
+            lightConfig(w, category);
+            return publish(String(F("homeassistant/light/")) + lampAddress() + F("/config"), payload, true);
         }
 
         bool publishCategorySelect()
         {
             JsonDocument doc;
-            const String& name = lampName();
             doc["name"] = F("Категория");
-            doc["uniq_id"] = name + F("-category");
-            addDevice(doc, name);
+            doc["uniq_id"] = lampAddress() + F("-category");
+            addDevice(doc);
             doc["cmd_t"] = F("~/cmd/category");
             doc["stat_t"] = F("~/state");
             doc["val_tpl"] = F("{{ value_json.category }}");
@@ -262,7 +260,111 @@ namespace net::mqtt
                 if (core::Registry::count(core::Category(i)) != 0)
                     list.add(fs(core::categoryName(core::Category(i))));
 
-            return publish(String(F("homeassistant/select/")) + name + F("/category/config"), serialize(doc), true);
+            return publish(String(F("homeassistant/select/")) + lampAddress() + F("/category/config"), serialize(doc), true);
+        }
+
+        // The small entities of the same Home Assistant device, a message each.
+        // Another one is a row here; the light config has named the device.
+        struct Extra
+        {
+            const __FlashStringHelper* component;
+            const __FlashStringHelper* id;
+            const __FlashStringHelper* members; // what is its own in the JSON
+        };
+
+        bool extraConfig(uint8_t i, Extra& e)
+        {
+            switch (i)
+            {
+            case 0:
+                e = {F("select"), F("carousel"),
+                     F("\"name\":\"Менять эффекты\",\"cmd_t\":\"~/cmd/carousel\",\"stat_t\":\"~/state\""
+                       ",\"ops\":[\"Выкл\",\"5 минут\",\"15 минут\",\"30 минут\",\"60 минут\"]"
+                       ",\"val_tpl\":\"{{ value_json.carousel ~ ' минут' if value_json.carousel else 'Выкл' }}\"")};
+                return true;
+            case 1:
+                e = {F("switch"), F("shuffle"),
+                     F("\"name\":\"Вперемешку\",\"cmd_t\":\"~/cmd/shuffle\",\"pl_on\":\"1\",\"pl_off\":\"0\""
+                       ",\"stat_t\":\"~/state\",\"val_tpl\":\"{{ '1' if value_json.shuffle else '0' }}\"")};
+                return true;
+            case 2:
+                e = {F("switch"), F("favourite"),
+                     F("\"name\":\"В избранном\",\"cmd_t\":\"~/cmd/favourite\",\"pl_on\":\"1\",\"pl_off\":\"0\""
+                       ",\"stat_t\":\"~/state\",\"val_tpl\":\"{{ '1' if value_json.favourite else '0' }}\"")};
+                return true;
+            case 3:
+                e = {F("button"), F("next"), F("\"name\":\"Следующий эффект\",\"cmd_t\":\"~/cmd/next\"")};
+                return true;
+            case 4:
+                e = {F("button"), F("greet"), F("\"name\":\"Послать привет\",\"cmd_t\":\"~/cmd/beacon\"")};
+                return true;
+            case 5:
+                e = {F("binary_sensor"), F("beacon"),
+                     F("\"name\":\"Привет от второй лампы\",\"pl_on\":\"1\",\"pl_off\":\"0\",\"stat_t\":\"~/state\""
+                       ",\"val_tpl\":\"{{ '1' if value_json.beacon else '0' }}\"")};
+                return true;
+            // What the lamp does by itself (core/Routine.h).
+            case 6:
+                e = {F("number"), F("sleep"),
+                     F("\"name\":\"Погаснуть через\",\"cmd_t\":\"~/cmd/sleep\",\"stat_t\":\"~/state\""
+                       ",\"val_tpl\":\"{{ value_json.sleep }}\",\"unit_of_meas\":\"min\",\"min\":0,\"max\":240")};
+                static_assert(core::Routine::kMaxSleepMinutes == 240);
+                return true;
+            case 7:
+                e = {F("number"), F("quiet"),
+                     F("\"name\":\"Тихие часы: не ярче\",\"cmd_t\":\"~/cmd/quiet/limit\",\"stat_t\":\"~/state\""
+                       ",\"val_tpl\":\"{{ value_json.quiet.limit }}\",\"unit_of_meas\":\"%\",\"min\":0,\"max\":100")};
+                return true;
+            case 8: // the words of alarmDays()
+                e = {F("select"), F("alarm"),
+                     F("\"name\":\"Будильник\",\"cmd_t\":\"~/cmd/alarm/days\",\"stat_t\":\"~/state\""
+                       ",\"val_tpl\":\"{{ value_json.alarm.days }}\""
+                       ",\"ops\":[\"Выкл\",\"По будням\",\"Каждый день\",\"По выходным\"]")};
+                return true;
+            case 9:
+                e = {F("text"), F("alarm-at"),
+                     F("\"name\":\"Разбудить в\",\"cmd_t\":\"~/cmd/alarm/at\",\"stat_t\":\"~/state\""
+                       ",\"val_tpl\":\"{{ value_json.alarm.at }}\",\"ptrn\":\"^([01]?[0-9]|2[0-3]):[0-5][0-9]$\"")};
+                return true;
+            default: return false;
+            }
+        }
+
+        String extraTopic(const Extra& e, const String& address)
+        {
+            return String(F("homeassistant/")) + e.component + '/' + address + '/' + e.id + F("/config");
+        }
+
+        bool publishExtra(const Extra& e)
+        {
+            const String& address = lampAddress();
+            const auto write = [&](auto&& o)
+            {
+                o.raw(F("{\"uniq_id\":\""));
+                o.body(address.c_str(), false);
+                o.raw('-');
+                o.raw(e.id);
+                o.raw(F("\",\"~\":\"lamp/"));
+                o.body(address.c_str(), false);
+                o.raw(F("\",\"avty_t\":\"~/avail\",\"dev\":{\"ids\":["));
+                quoted(o, address.c_str(), false);
+                o.raw(F("]},"));
+                o.raw(e.members);
+                o.raw('}');
+            };
+            Counter count;
+            write(count);
+            String payload;
+            if (!payload.reserve(count.n)) return false;
+            write(Writer{payload});
+            return publish(extraTopic(e, address), payload, true);
+        }
+
+        String timeText(uint16_t minutes)
+        {
+            char hhmm[6];
+            snprintf_P(hhmm, sizeof(hhmm), PSTR("%02u:%02u"), minutes / 60 % 24, minutes % 60);
+            return hhmm;
         }
 
         bool publishStateNow()
@@ -271,13 +373,31 @@ namespace net::mqtt
             const core::EffectInfo* fx = lamp.effect();
 
             JsonDocument doc;
-            doc["on"] = lamp.isOn();
+            // The dawn of the alarm lights a lamp that is off; "off" stops it.
+            doc["on"] = lamp.isOn() || lamp.dawn();
             doc["brightness"] = lamp.brightness();
             if (fx != nullptr)
             {
                 doc["effect"] = fs(fx->name());
                 doc["category"] = fs(core::categoryName(fx->category()));
             }
+            doc[F("favourite")] = fx != nullptr && lamp.favourites().has(fx->id());
+            doc[F("carousel")] = lamp.carousel();
+            doc[F("shuffle")] = lamp.shuffle();
+            doc[F("beacon")] = lamp.beacon().calling();
+            doc[F("sleep")] = lamp.sleepLeft();
+            const core::QuietHours q = lamp.quietHours();
+            JsonObject quiet = doc[F("quiet")].to<JsonObject>();
+            quiet[F("limit")] = q.percent;
+            quiet[F("from")] = timeText(q.from);
+            quiet[F("to")] = timeText(q.to);
+            const core::Alarm a = lamp.alarm();
+            JsonObject alarm = doc[F("alarm")].to<JsonObject>();
+            alarm[F("days")] = alarmDaysText(a.days);
+            alarm[F("at")] = timeText(a.at);
+            alarm[F("dawn")] = a.dawn;
+            alarm[F("brightness")] = a.percent;
+            alarm[F("now")] = lamp.dawn();
             JsonObject params = doc["params"].to<JsonObject>();
             // Momentary kinds (a button, a spring joystick) and the text marker
             // have no state to report; the packed kinds go out unsigned.
@@ -291,6 +411,91 @@ namespace net::mqtt
             return publish(topic("state"), serialize(doc), true);
         }
 
+        // A renamed lamp starts anew under another address, while the broker
+        // keeps the old messages for ever: Home Assistant would show a second
+        // lamp that never answers. An empty retained message erases one. Asked
+        // on connecting and not on renaming, when the broker may be away.
+        // One by one: together the topics do not fit the TCP send buffer.
+        bool forgetOldAddress()
+        {
+            const String old = hal::dbString(kMqttAddress);
+            for (;; ++g_forget)
+            {
+                String t;
+                Extra e{};
+                switch (g_forget)
+                {
+                case 0: t = String(F("homeassistant/light/")) + old + F("/config");
+                    break;
+                case 1: t = String(F("homeassistant/select/")) + old + F("/category/config");
+                    break;
+                case 2: t = topicOf(old, "state");
+                    break;
+                case 3: t = topicOf(old, "avail");
+                    break;
+                default:
+                    if (!extraConfig(uint8_t(g_forget - 4), e))
+                    {
+                        hal::database().set(kMqttAddress, lampAddress());
+                        return true;
+                    }
+                    t = extraTopic(e, old);
+                }
+                if (!publish(t, String(), true)) return false;
+                g_dueTries = 0;
+            }
+        }
+
+        void checkAddress()
+        {
+            const String old = hal::dbString(kMqttAddress);
+            if (old == lampAddress()) return;
+            if (old.isEmpty()) hal::database().set(kMqttAddress, lampAddress());
+            else g_due |= kDueForget;
+        }
+
+        // Never retained: a greeting is for now, not for the next time the
+        // other lamp is switched on. Its text is the sender's address, so the
+        // answer finds the way back.
+        bool publishPing()
+        {
+            const String& from = lampAddress();
+            const uint16_t id = client.publish(topicOf(pairAddress(), "event/ping").c_str(), 1, false, from.c_str(), from.length());
+            if (id != 0) g_pingId.store(id, std::memory_order_relaxed);
+            return id != 0;
+        }
+
+        void pingFailed(const __FlashStringHelper* why)
+        {
+            g_due &= uint8_t(~kDuePing);
+            g_pingId.store(0, std::memory_order_relaxed);
+            app::lamp().beacon().failed(millis());
+            logWarn(String(F("MQTT: привет не отправлен: ")) + why);
+        }
+
+        // What the lamp has for its pair, and how the last greeting went.
+        void tickBeacon()
+        {
+            if (g_pingTaken.load(std::memory_order_acquire))
+            {
+                g_pingTaken.store(false, std::memory_order_relaxed);
+                g_pingId.store(0, std::memory_order_relaxed);
+                app::lamp().beacon().sent(millis());
+            }
+            switch (app::lamp().takeBeacon())
+            {
+            case app::BeaconOut::None: break;
+            // Kept until there is a connection: late is better than never.
+            case app::BeaconOut::Answer: if (!g_caller.isEmpty()) g_due |= kDueAck;
+                break;
+            case app::BeaconOut::Greeting:
+                if (pairAddress().isEmpty()) pingFailed(F("в «Системе» не указана парная лампа"));
+                else if (!client.connected()) pingFailed(F("нет связи с сервером"));
+                else g_due |= kDuePing;
+                break;
+            }
+        }
+
         // Sends what is due, in order; stops at the first message that does not
         // fit yet. The light config goes before a state naming an effect from a
         // new category, so Home Assistant never sees an effect it cannot list.
@@ -302,7 +507,23 @@ namespace net::mqtt
             g_dueLastMs = nowMs;
 
             bool sent = true;
-            if (g_due & kDueLight)
+            // People are waiting for these two; the rest is housekeeping.
+            if (g_due & kDuePing)
+            {
+                sent = publishPing();
+                if (sent) g_due &= uint8_t(~kDuePing);
+            }
+            if (sent && (g_due & kDueAck))
+            {
+                sent = publish(topicOf(g_caller, "event/ack"), lampAddress(), false);
+                if (sent) g_due &= uint8_t(~kDueAck);
+            }
+            if (sent && (g_due & kDueForget))
+            {
+                sent = forgetOldAddress();
+                if (sent) g_due &= uint8_t(~kDueForget);
+            }
+            if (sent && (g_due & kDueLight))
             {
                 sent = fx != nullptr && publishLight(fx->category());
                 if (sent)
@@ -321,6 +542,12 @@ namespace net::mqtt
                 sent = publishStateNow();
                 if (sent) g_due &= uint8_t(~kDueState);
             }
+            if (sent && (g_due & kDueExtras))
+            {
+                Extra e{};
+                if (!extraConfig(g_extra, e)) g_due &= uint8_t(~kDueExtras);
+                else if ((sent = publishExtra(e))) ++g_extra;
+            }
             if (sent || ++g_dueTries < kDueMaxTries)
             {
                 if (sent) g_dueTries = 0;
@@ -333,18 +560,63 @@ namespace net::mqtt
             // but only it: the ones behind it were never tried, and the
             // category config is queued once per connection. The light config
             // is marked as sent so it is not retried until the category changes.
-            const uint8_t refused = g_due & kDueLight ? kDueLight : g_due & kDueCategory ? kDueCategory : kDueState;
+            // Which one: the first of what is due, in the order above.
+            if (g_due & kDuePing)
+            {
+                g_dueTries = 0;
+                return pingFailed(F("сервер не принимает сообщения"));
+            }
+            const uint8_t refused = g_due & kDueAck ? kDueAck
+                : g_due & kDueForget ? kDueForget
+                : g_due & kDueLight ? kDueLight
+                : g_due & kDueCategory ? kDueCategory
+                : g_due & kDueState ? kDueState : kDueExtras;
             logWarn(String(F("MQTT: сообщение не помещается в буфер TCP, пропущено (")) + refused + ')');
             if (refused == kDueLight && fx != nullptr) g_lightCategory = uint8_t(fx->category());
-            g_due &= uint8_t(~refused);
+            if (refused == kDueExtras) ++g_extra; // only this one of them
+            else g_due &= uint8_t(~refused);
             g_dueTries = 0;
         }
 
         // ----------------------------------------------------------------- inbound --
 
+        // cmd/quiet/limit 0..100, 0 for none; cmd/quiet/from, cmd/quiet/to "23:00".
+        bool quietCommand(const char* field, const String& value)
+        {
+            core::QuietHours q = app::lamp().quietHours();
+            if (strcmp_P(field, PSTR("limit")) == 0) q.percent = uint8_t(constrain(value.toInt(), 0, 100));
+            else if (strcmp_P(field, PSTR("from")) == 0 && core::parseTime(value.c_str(), q.from)) {}
+            else if (strcmp_P(field, PSTR("to")) == 0 && core::parseTime(value.c_str(), q.to)) {}
+            else return false;
+            app::lamp().setQuietHours(q);
+            return true;
+        }
+
+        // cmd/alarm/days by name, cmd/alarm/at "7:00", cmd/alarm/dawn in minutes,
+        // cmd/alarm/brightness in percent.
+        bool alarmCommand(const char* field, const String& value)
+        {
+            core::Alarm a = app::lamp().alarm();
+            if (strcmp_P(field, PSTR("days")) == 0)
+            {
+                uint8_t i = 0;
+                while (i < 4 && alarmDaysText(i) != value) ++i;
+                if (i == 4) return false;
+                a.days = core::Alarm::Days(i);
+            }
+            else if (strcmp_P(field, PSTR("at")) == 0 && core::parseTime(value.c_str(), a.at)) {}
+            else if (strcmp_P(field, PSTR("dawn")) == 0) a.dawn = uint8_t(constrain(value.toInt(), 1, 60));
+            else if (strcmp_P(field, PSTR("brightness")) == 0) a.percent = uint8_t(constrain(value.toInt(), 1, 100));
+            else return false;
+            app::lamp().setAlarm(a);
+            return true;
+        }
+
         void handleCommand(const char* cmd, const String& value)
         {
             app::Lamp& lamp = app::lamp();
+            // The name stays in flash; a plain literal would sit in RAM.
+            const auto is = [cmd](PGM_P name) { return strcmp_P(cmd, name) == 0; };
 
             if (strcmp(cmd, "on") == 0)
             {
@@ -353,6 +625,20 @@ namespace net::mqtt
             else if (strcmp(cmd, "brightness") == 0)
             {
                 lamp.setBrightness(uint8_t(constrain(value.toInt(), 0, 100)));
+            }
+            else if (strcmp_P(cmd, PSTR("sleep")) == 0)
+            {
+                lamp.sleep(uint8_t(constrain(value.toInt(), 0, core::Routine::kMaxSleepMinutes)));
+            }
+            else if (strncmp_P(cmd, PSTR("quiet/"), 6) == 0)
+            {
+                if (!quietCommand(cmd + 6, value))
+                    logWarn(String(F("MQTT: неверная команда ")) + cmd + '=' + value);
+            }
+            else if (strncmp_P(cmd, PSTR("alarm/"), 6) == 0)
+            {
+                if (!alarmCommand(cmd + 6, value))
+                    logWarn(String(F("MQTT: неверная команда ")) + cmd + '=' + value);
             }
             else if (strcmp(cmd, "effect") == 0)
             {
@@ -364,6 +650,23 @@ namespace net::mqtt
                 if (!lamp.selectCategory(value.c_str()))
                     logWarn(String(F("MQTT: неизвестная категория ")) + value);
             }
+            else if (is(PSTR("event/ping")))
+            {
+                // Other firmware may send no name; then it is our pair.
+                const bool named = !value.isEmpty() && value.indexOf('/') < 0 && value.indexOf('+') < 0 && value.indexOf('#') < 0;
+                g_caller = named ? value : pairAddress();
+                lamp.beacon().call(millis());
+            }
+            else if (is(PSTR("event/ack"))) lamp.beacon().seen(millis());
+            else if (is(PSTR("beacon"))) lamp.pressBeacon();
+            else if (is(PSTR("next"))) lamp.nextEffect();
+            else if (is(PSTR("favourite")))
+            {
+                if (!lamp.setFavourite(value.toInt() != 0)) logWarn(F("MQTT: в избранном нет места"));
+            }
+            // "15", or Home Assistant's "15 минут" and "Выкл".
+            else if (is(PSTR("carousel"))) lamp.setCarousel(value.toInt());
+            else if (is(PSTR("shuffle"))) lamp.setShuffle(value.toInt() != 0);
             else if (strncmp(cmd, "param/", 6) == 0)
             {
                 // A number, "#ff8000", "20..80", "30,-50"; any payload presses a
@@ -377,28 +680,26 @@ namespace net::mqtt
             }
         }
 
-        void onMessage(char* topic, char* payload, AsyncMqttClientMessageProperties,
+        void onMessage(char* topic, char* payload, AsyncMqttClientMessageProperties properties,
                        size_t len, size_t index, size_t total)
         {
             // Commands are short; anything fragmented or oversized is not one.
             if (index != 0 || total != len || len >= sizeof(Command::value)) return;
-            if (strncmp(topic, g_cmdPrefix.c_str(), g_cmdPrefix.length()) != 0) return;
-            const char* suffix = topic + g_cmdPrefix.length();
+            if (strncmp(topic, g_prefix.c_str(), g_prefix.length()) != 0) return;
+            // "cmd/on" is queued as "on", "event/ping" as it is.
+            const char* suffix = topic + g_prefix.length();
+            if (strncmp_P(suffix, PSTR("cmd/"), 4) == 0) suffix += 4;
+            else if (properties.retain) return; // an event of the past
+            // Neither is a press of a button a setting: the broker would repeat
+            // it at every connection, in the middle of the night too.
+            if (properties.retain && (strcmp_P(suffix, PSTR("next")) == 0 || strcmp_P(suffix, PSTR("beacon")) == 0 ||
+                                      strcmp_P(suffix, PSTR("sleep")) == 0))
+                return;
             if (strlen(suffix) >= sizeof(Command::topic)) return;
 
-            const uint8_t head = g_queueHead.load(std::memory_order_relaxed);
-            const uint8_t next = uint8_t((head + 1) % kQueueSize);
-            if (next == g_queueTail.load(std::memory_order_acquire))
-            {
-                g_dropped.store(uint8_t(g_dropped.load(std::memory_order_relaxed) + 1), std::memory_order_relaxed);
-                return; // full: loop() is behind
-            }
-
-            Command& c = g_queue[head];
-            strcpy(c.topic, suffix);
-            memcpy(c.value, payload, len);
-            c.value[len] = '\0';
-            g_queueHead.store(next, std::memory_order_release);
+            if (g_commands.push(suffix, payload, len)) return;
+            // full: loop() is behind
+            g_dropped.store(uint8_t(g_dropped.load(std::memory_order_relaxed) + 1), std::memory_order_relaxed);
         }
 
         void drainCommands()
@@ -409,16 +710,17 @@ namespace net::mqtt
                 g_dropped.store(0, std::memory_order_relaxed);
                 logWarn(String(F("MQTT: очередь команд переполнена, потеряно ")) + dropped);
             }
-            uint8_t tail = g_queueTail.load(std::memory_order_relaxed);
-            while (tail != g_queueHead.load(std::memory_order_acquire))
+            for (Command c; g_commands.pop(c);)
             {
-                Command& c = g_queue[tail];
                 String value(c.value);
                 value.trim();
                 handleCommand(c.topic, value);
-                tail = uint8_t((tail + 1) % kQueueSize);
-                g_queueTail.store(tail, std::memory_order_release);
             }
+        }
+
+        void onPublished(uint16_t id)
+        {
+            if (id != 0 && id == g_pingId.load(std::memory_order_relaxed)) g_pingTaken.store(true, std::memory_order_release);
         }
 
         void onConnect(bool) { g_connected.set(true); }
@@ -432,25 +734,39 @@ namespace net::mqtt
     {
         GyverDBFile& db = hal::database();
         db.init(kMqttHost, "");
-        db.init(kMqttPort, 1883);
+        db.init(kMqttPort, kMqttDefaultPort);
+        repairPort();
         db.init(kMqttUser, "");
         db.init(kMqttPass, "");
 
         // Built once: the callback reads it from the SDK's sys context, and a
         // reassignment from loop() under its feet would be a race. A renamed
         // lamp restarts.
-        g_cmdPrefix = topic("cmd/");
+        g_prefix = topic("");
 
         client.onConnect(onConnect);
         client.onDisconnect(onDisconnect);
         client.onMessage(onMessage);
+        client.onPublish(onPublished);
         client.setKeepAlive(kKeepAliveS);
+    }
+
+    void repairPort()
+    {
+        GyverDBFile& db = hal::database();
+        const int32_t stored = db.get(kMqttPort).toInt();
+        if (mqttPort(stored) != stored) db.set(kMqttPort, int(mqttPort(stored)));
     }
 
     // Straight from the database, so a host typed into the panel counts at
     // once: the retry in tick() dials it and the status pixel turns magenta
     // without a button. length() on the entry is a view, no allocation.
     bool configured() { return hal::database().get(kMqttHost).length() != 0; }
+
+    void suspend()
+    {
+        if (client.connected()) client.disconnect();
+    }
 
     void reconnect()
     {
@@ -470,10 +786,10 @@ namespace net::mqtt
             return;
         }
 
-        g_port = uint16_t(db.get(kMqttPort).toInt());
+        g_port = mqttPort(db.get(kMqttPort).toInt());
         g_user = db.get(kMqttUser).toString();
         g_pass = db.get(kMqttPass).toString();
-        g_clientId = lampName();
+        g_clientId = lampAddress();
         g_willTopic = topic("avail");
 
         if (client.connected())
@@ -488,7 +804,10 @@ namespace net::mqtt
 
         client.setServer(g_host.c_str(), g_port);
         client.setClientId(g_clientId.c_str());
-        if (!g_user.isEmpty()) client.setCredentials(g_user.c_str(), g_pass.c_str());
+        // Null rather than skipped: the client keeps what it was given before,
+        // and an erased login would go on being used until a restart.
+        const bool anonymous = g_user.isEmpty();
+        client.setCredentials(anonymous ? nullptr : g_user.c_str(), anonymous ? nullptr : g_pass.c_str());
         client.setWill(g_willTopic.c_str(), 1, true, "offline");
 
         logInfo(String(F("MQTT: подключаюсь к ")) + g_host + ':' + g_port);
@@ -504,6 +823,7 @@ namespace net::mqtt
         {
             g_lastError = String(reasonText(reason)) + F(" [") + int(reason) + ']';
             logWarn(String(F("MQTT: отключено: ")) + g_lastError);
+            if ((g_due & kDuePing) != 0 || g_pingId.load(std::memory_order_relaxed) != 0) pingFailed(F("связь оборвалась"));
             if (g_reconnectRequested)
             {
                 g_reconnectRequested = false;
@@ -515,14 +835,19 @@ namespace net::mqtt
         if (g_connected.take(connectedNow) && client.connected())
         {
             logInfo(F("MQTT: подключено"));
-            client.subscribe((g_cmdPrefix + '#').c_str(), 1);
+            client.subscribe((g_prefix + F("cmd/#")).c_str(), 1);
+            client.subscribe((g_prefix + F("event/#")).c_str(), 1);
             publish(topic("avail"), F("online"), true);
             g_lightCategory = kNoCategory;
-            g_due = kDueLight | kDueCategory | kDueState;
+            g_due = (g_due & kDueAck) | kDueLight | kDueCategory | kDueState | kDueExtras;
+            g_extra = 0;
+            g_forget = 0;
+            checkAddress();
             g_dueTries = 0;
         }
 
         drainCommands();
+        tickBeacon();
         sendDue(nowMs);
         if (!client.connected() && configured() && WiFi.status() == WL_CONNECTED &&
             nowMs - g_lastAttempt >= kRetryMs)
@@ -535,7 +860,7 @@ namespace net::mqtt
 
     String status()
     {
-        if (client.connected()) return String(F("подключено к ")) + g_host + ':' + g_port;
+        if (client.connected()) return String(F("подключено к ")) + g_host + ':' + g_port + F(", топики lamp/") + lampAddress() + '/';
         if (!configured()) return F("сервер не задан");
         String s = F("не подключено");
         if (!g_lastError.isEmpty()) s += String(F(" · ")) + g_lastError;
