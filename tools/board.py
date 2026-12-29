@@ -486,7 +486,7 @@ def cuts(b, builds):
 GONE = (OSError, termios.error)  # what a port says once its cable is out; pyserial's errors are OSErrors
 
 
-def plugged_in(b, seconds=900):
+def plugged_in(b, seconds=3600):
     """Waits for the cable, opens the port at once; the board has been running for a second by then."""
     with contextlib.suppress(*GONE):
         b.port.close()
@@ -505,36 +505,60 @@ def plugged_in(b, seconds=900):
         time.sleep(0.05)
 
 
-def pulled(b, seconds=900):
-    """Waits for the cable to be pulled."""
+def pulled(b, seconds):
+    """Waits for the cable to be pulled; None if nobody does."""
     end = time.monotonic() + seconds
     with contextlib.suppress(*GONE):
         while time.monotonic() < end:
             b.listen(0.5)
             if not os.path.exists(b.port.name):
                 return time.monotonic()
-        raise SystemExit("nobody pulled the cable")
+        return None
     return time.monotonic()
+
+
+def still_there(b):
+    """After an error of the port: the cable has to be out, anything else is a fault to look into."""
+    end = time.monotonic() + 2
+    while os.path.exists(b.port.name):
+        if time.monotonic() > end:
+            raise SystemExit("the port fails with the cable in: stopped")
+        time.sleep(0.02)
 
 
 def by_hand_trial(b, builds):
     """BY HAND: a new firmware on trial, the cable pulled six times, the last five after three seconds: it must stay."""
-    settled(b, builds)
-    install(b, builds.good)
-    b.need("on trial, start 1", ALIVE, seconds=30, after=b.at)
+    while True:
+        print("готовлю вторую часть, кабель пока не трогайте, около минуты", flush=True)
+        try:
+            settled(b, builds)
+            install(b, builds.good)
+            b.need("on trial, start 1", ALIVE, seconds=30, after=b.at)
+            break
+        except GONE + (FatalError,):
+            still_there(b)
+            plugged_in(b)
     print("ГОТОВО: выдёргивайте кабель, 6 раз. В розетке 3 секунды, снаружи 3 секунды", flush=True)
     for n in range(6):  # the first ends a start that has been on for long: that one is a failure
-        out = pulled(b)
+        out = pulled(b, 240)
+        if out is None and n == 0:  # in a minute it would have proved itself
+            return by_hand_trial(b, builds)
+        if out is None:
+            raise SystemExit("the cable was left in half way")
         on = out - b.t0
         plugged_in(b)
         say("cable", n=n + 1, was_on_s=round(on, 1) if n else None, off_s=round(b.t0 - out, 1))
     print("ХВАТИТ, кабель оставьте в порту", flush=True)
     b.listen(12)
     r = b.record()
+    w = struct.unpack("<176I", b.read(JOURNAL, 176 * 4))
+    had = lambda first, slot: w[first + slot] != 0xFFFFFFFF
+    starts = [(had(80, i), had(112, i), had(144, i)) for i in range(r.started - 1)]  # reached loop(), past 8 s, excused
     marks = {0x4F4E4F4E: "on", 0x53544159: "stayed", 0x50574C31: "log:"}  # src/hal/PowerLog.h
     log = [marks.get(w, hex(w)) for w in struct.unpack("<32I", b.read(POWER_LOG, 128)) if w != 0xFFFFFFFF]
     expect(b.md5(0, len(builds.good)) == hashlib.md5(builds.good).hexdigest(), f"the new firmware stays: {r}")
-    expect(r.ordered == 0 and r.excused == 5, f"the plug is told from a crash: excused {r.excused}")
+    expect(r.ordered == 0 and all(excused == (reached and not late) for reached, late, excused in starts),
+           f"the plug is told from a crash: {starts}")
     expect(" ".join(log).count("on on on on on stayed") == 1, f"the fifth short one asks for the password: {log}")
 
 
@@ -547,7 +571,7 @@ def by_hand_cuts(b, builds):
     for name, boot, wanted in boots:
         pair = [(COPY, with_boot(boot, other)), (STAGE, with_boot(boot, z))]
         md5 = [hashlib.md5(i).hexdigest() for _, i in pair]
-        prepared, hits = False, 0
+        prepared, hits, touched = False, 0, time.monotonic()
         while hits < wanted:
             try:
                 if not prepared:
@@ -555,7 +579,7 @@ def by_hand_cuts(b, builds):
                     for at, image in pair:
                         b.write(at, image)
                     b.write(0, pair[0][1])
-                    running, prepared = 0, True
+                    running, prepared, touched = 0, True, time.monotonic()
                     print(f"ГОТОВО ({name}, осталось {wanted - hits}): выдерните кабель, через 3 секунды верните и ждите", flush=True)
                 began = None
                 new = 1 - running
@@ -566,14 +590,14 @@ def by_hand_cuts(b, builds):
                 began = time.monotonic()
                 b.need("0\r\nld", seconds=60, after=b.at)
                 began, running = None, new
-                b.listen(0.3)
+                # Nobody at the cable: spare the flash. The first pull will miss
+                # the copy then, and brings the pace back.
+                b.listen(0.3 if time.monotonic() - touched < 300 else 30)
             except GONE + (FatalError,):
                 out = time.monotonic()
-                while os.path.exists(b.port.name) and time.monotonic() < out + 2:
-                    time.sleep(0.02)
-                if os.path.exists(b.port.name):
-                    raise SystemExit("the port fails with the cable in: stopped")
+                still_there(b)
                 plugged_in(b)
+                touched = time.monotonic()
                 off = b.t0 - out
                 if not prepared or began is None:
                     say("cable", bootloader=name, hit="not during the copy", off_s=round(off, 1))
@@ -761,6 +785,9 @@ def main():
     p.add_argument("--work", default="out/board", help="a directory for the logs")
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)
+    end = time.monotonic() + (3600 if set(args.scenario) & BY_HAND.keys() else 0)
+    while not os.path.exists(args.port) and time.monotonic() < end:
+        time.sleep(0.5)
     builds, b = Builds(args), Board(args.port, args.mac)
     b.args, b.work = args, args.work
     for name in args.scenario or list(SCENARIOS):
