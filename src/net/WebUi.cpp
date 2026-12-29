@@ -29,6 +29,7 @@
 #include "Log.h"
 #include "MemLog.h"
 #include "Mqtt.h"
+#include "Net.h"
 #include "SelfUpdate.h"
 #include "Wifi.h"
 #include "app/Keys.h"
@@ -693,7 +694,7 @@ namespace net::web
         }
         if (pending == Pending::Erase)
         {
-            if (hal::requestWipe()) ESP.restart(); // the next start erases
+            if (hal::requestWipe()) net::restart(); // the next start erases
             logError(F("Стереть настройки не удалось: ошибка флеша"));
             return;
         }
@@ -703,7 +704,7 @@ namespace net::web
         {
             case Pending::WifiReconnect: wifi::reconnect(); break;
             case Pending::MqttReconnect: mqtt::reconnect(); break;
-            case Pending::Restart: ESP.restart(); break;
+            case Pending::Restart: net::restart();
             default: break;
         }
     }

@@ -12,4 +12,8 @@ namespace net
     void begin();
 
     void tick(uint32_t nowMs);
+
+    // For every restart that is meant: the MQTT broker hears that the lamp is
+    // leaving. From loop() only.
+    [[noreturn]] void restart();
 }

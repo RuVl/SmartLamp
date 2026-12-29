@@ -6,6 +6,7 @@
 #include "Config.h"
 #include "FirstRun.h"
 #include "Log.h"
+#include "Mqtt.h"
 #include "Setup.h"
 #include "app/Lamp.h"
 #include "hal/Storage.h"
@@ -44,6 +45,7 @@ namespace net::ota
         {
             g_active = false;
             logInfo(F("OTA: готово, перезагрузка"));
+            mqtt::leave(); // ArduinoOTA restarts the lamp itself
         });
         ArduinoOTA.onError([](ota_error_t e)
         {

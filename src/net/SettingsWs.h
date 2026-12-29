@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "Door.h"
+#include "Net.h"
 #include "PanelReply.h"
 #include "Setup.h"
 #include "UpdateGuard.h"
@@ -82,6 +83,11 @@ namespace net
 
         void tick()
         {
+            if (otaAccepted_)
+            {
+                delay(2000); // the answer reaches the browser
+                net::restart();
+            }
             SettingsAsync::tick();
             ws_.cleanupClients();
             door_.sweep();
@@ -325,8 +331,7 @@ namespace net
                     if (ota_ == r && otaDone_)
                     {
                         r->send(200);
-                        otaAccepted_ = true;
-                        restart();
+                        otaAccepted_ = true; // tick() restarts
                         return;
                     }
                     const __FlashStringHelper* why = ota_ == r ? update_guard::refused() : nullptr;

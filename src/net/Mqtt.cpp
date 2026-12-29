@@ -110,6 +110,12 @@ namespace net::mqtt
         std::atomic<bool> g_pingTaken{false};
         uint8_t g_extra = 0; // the next of extraConfig()'s entities to publish
         uint8_t g_forget = 0; // the next message of the old address to erase
+        // A renamed lamp whose plug was pulled has not left the broker: it
+        // publishes the last will of the old address when that connection times
+        // out, by when the new one may have erased everything. So once more.
+        constexpr uint32_t kWillMs = 2 * kKeepAliveS * 1000; // the broker waits one and a half
+        String g_oldAvail;
+        uint32_t g_oldAvailMs = 0;
 
         bool publish(const String& topic, const String& payload, bool retain)
         {
@@ -437,6 +443,8 @@ namespace net::mqtt
                     if (!extraConfig(uint8_t(g_forget - 4), e))
                     {
                         hal::database().set(kMqttAddress, lampAddress());
+                        g_oldAvail = topicOf(old, "avail");
+                        g_oldAvailMs = millis();
                         return true;
                     }
                     t = extraTopic(e, old);
@@ -444,6 +452,12 @@ namespace net::mqtt
                 if (!publish(t, String(), true)) return false;
                 g_dueTries = 0;
             }
+        }
+
+        void forgetLateWill(uint32_t nowMs)
+        {
+            if (g_oldAvail.isEmpty() || int32_t(nowMs - g_oldAvailMs) < int32_t(kWillMs)) return;
+            if (publish(g_oldAvail, String(), true)) g_oldAvail = String();
         }
 
         void checkAddress()
@@ -763,9 +777,12 @@ namespace net::mqtt
     // without a button. length() on the entry is a view, no allocation.
     bool configured() { return hal::database().get(kMqttHost).length() != 0; }
 
-    void suspend()
+    // Without MQTT's goodbye: then the broker publishes the last will at once,
+    // "offline", and has nothing left to publish half a minute later under an
+    // address the lamp may no longer have.
+    void leave()
     {
-        if (client.connected()) client.disconnect();
+        if (client.connected()) client.disconnect(true);
     }
 
     void reconnect()
@@ -849,6 +866,7 @@ namespace net::mqtt
         drainCommands();
         tickBeacon();
         sendDue(nowMs);
+        forgetLateWill(nowMs);
         if (!client.connected() && configured() && WiFi.status() == WL_CONNECTED &&
             nowMs - g_lastAttempt >= kRetryMs)
         {
