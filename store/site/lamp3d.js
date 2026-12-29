@@ -6,7 +6,8 @@
 //     lamp.dispose();
 //
 // The picture is the simulator's (src/sim/index.html): the same measured light
-// (docs/sim-calibration.md), camera, table and exposure. What differs is how it is
+// (docs/sim-calibration.md), camera, table and exposure; off the table it also
+// gets a little light of the page's room (ROOM_LIGHT). What differs is how it is
 // drawn, because a page shows dozens of lamps and a browser gives it about
 // sixteen WebGL contexts. All lamps share one hidden context: the lamps drawn in
 // one turn are laid side by side on its canvas and copied to their own, which
@@ -138,6 +139,19 @@ function lidWeight(phi, r, x, y) {
     const t = Math.min(Math.max((r - LAMP.shadeRadius) / LID_RIM + 1, 0), 1), edge = t * t * (3 - 2 * t);
     const inner = LID_ROWS[y] * Math.exp(LID_SPREAD * r / LAMP.shadeRadius * Math.cos(phi - columnAngle(x)));
     return inner * (1 - edge) + haloWeight(phi, LAMP.shadeHeight, x, y) * edge;
+}
+
+// A page draws the wall behind a lamp lit by it, and above the matrix there is
+// nothing in the shade to hide that wall: its light comes through the plastic.
+// In nearly all the photographs the shade's end is no darker than what is behind
+// it; without this it was the darkest thing on the page. An estimate by eye, as LID_LEVEL is.
+// The lamp on the simulator's table stands in the dark and has none.
+const ROOM_LIGHT = 0.04; // of the frame's mean light, at the upper end and on the lid
+const ROOM_FROM = rowHeight(12); // from below the matrix's end, or a dark belt is left between
+
+function roomShare(z) {
+    const t = Math.min(Math.max((z - ROOM_FROM) / (LAMP.shadeHeight - ROOM_FROM), 0), 1);
+    return t * t * (3 - 2 * t);
 }
 
 // Linear light -> a display byte: the exposure stands in for an eye used to a
@@ -285,6 +299,7 @@ uniform float uExposure;
 uniform vec3 uGlow;        // the lamp as a point light, candela
 uniform bool uTable;
 uniform vec3 uLid[16];     // lidColumns()
+uniform vec3 uRoom;        // the lit room seen through the end of the shade
 in vec2 vUv;
 out vec4 outColor;
 
@@ -344,12 +359,13 @@ vec3 tableLight(vec3 p, vec3 d) {
 
 vec4 shade(int what, vec3 p, vec3 d) {
     float phi = atan(p.x, p.z);
+    vec3 room = uRoom * smoothstep(${num(ROOM_FROM)}, SHADE_H, p.y);
     if (what == TUBE) {
         float u = wrapAngle(phi - atan(uEye.x, uEye.z)) / PI + 0.5;
         vec3 core = texture(uCoreMap, vec2(u, p.y / SHADE_H)).rgb;
-        return vec4(display((halo(phi, p.y) + core) * ${num(NORM * 1000)} * 0.001), 1.0);
+        return vec4(display((halo(phi, p.y) + core) * ${num(NORM * 1000)} * 0.001 + room), 1.0);
     }
-    if (what == LID) return vec4(display(lid(phi, length(p.xz)) * ${num(NORM * 1000)} * 0.001), 1.0);
+    if (what == LID) return vec4(display(lid(phi, length(p.xz)) * ${num(NORM * 1000)} * 0.001 + room), 1.0);
     if (what == TABLE) return vec4(encode(tableLight(p, d)), 1.0);
     return uTable ? vec4(${BACKGROUND.map(num).join(', ')}, 1.0) : vec4(0.0);
 }
@@ -531,6 +547,7 @@ class Gpu {
             gl.uniform1f(at.uExposure, lamp.exposure);
             const light = spill(lamp.leds);
             gl.uniform3fv(at.uGlow, light.map((v) => v * LAMP_CANDELA));
+            gl.uniform3fv(at.uRoom, light.map((v) => lamp.table ? 0 : v * ROOM_LIGHT));
             gl.uniform1i(at.uTable, lamp.table ? 1 : 0);
             gl.uniform3fv(at['uLid[0]'], lidColumns(lamp.leds, this.lid));
         });
@@ -574,6 +591,7 @@ function softView(camera, spin, grid) {
 
     const [gw, gh] = grid;
     const cells = Array.from({length: 256}, () => ({at: [], weight: []}));
+    const room = new Float32Array(gw * gh);
     for (let j = 0; j < gh; j++)
         for (let i = 0; i < gw; i++) {
             const u = box[0] + (box[2] - box[0]) * (i + 0.5) / gw, v = box[1] + (box[3] - box[1]) * (j + 0.5) / gh;
@@ -587,6 +605,7 @@ function softView(camera, spin, grid) {
             const t = (-b - Math.sqrt(Math.max(disc, 0))) / a;
             const p = EYE.map((e, k) => e + d[k] * t);
             const phi = Math.atan2(p[0], p[2]), z = Math.min(Math.max(p[1], 0), H);
+            room[j * gw + i] = roomShare(z);
             for (let y = 0; y < 16; y++)
                 for (let x = 0; x < 16; x++) {
                     const w = haloWeight(phi - spin, z, x, y) + coreWeight(p, d, spin, x, y);
@@ -600,7 +619,7 @@ function softView(camera, spin, grid) {
         const i = Math.floor(k / LID_STOPS), at = (k % LID_STOPS) / (LID_STOPS - 1) * 2 - 1;
         return lidWeight(Math.sign(at) * TAU / 4 - spin, Math.abs(at) * R, i & 15, i >> 4) * NORM;
     });
-    const view = {front, lid, box, leds, top, foot: project(0, 0, 0)};
+    const view = {front, lid, box, leds, top, room, foot: project(0, 0, 0)};
     // A lamp being turned makes a view per step; keep the last few.
     if (softViews.size >= 6) softViews.delete(softViews.keys().next().value);
     softViews.set(key, view);
@@ -660,6 +679,12 @@ function drawSoft(lamp) {
             lid[k * 3 + 1] += g * f;
             lid[k * 3 + 2] += b * f;
         }
+    }
+    if (!lamp.table) {
+        const light = spill(leds).map((v) => v * ROOM_LIGHT);
+        for (let i = 0; i < view.room.length; i++)
+            if (view.room[i] > 0) for (let k = 0; k < 3; k++) softLight[i * 3 + k] += light[k] * view.room[i];
+        for (let k = 0; k < lid.length; k++) lid[k] += light[k % 3];
     }
     const shades = shadesFor(exposure), out = soft.image.data;
     for (let i = 0, o = 0; o < out.length; i += 3, o += 4)
