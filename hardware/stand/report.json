@@ -1,0 +1,326 @@
+{
+ "common": {
+  "parts": {
+   "pipe_support": {
+    "size": [
+     63.4,
+     63.4,
+     11.5
+    ],
+    "volume_cm3": 8.1,
+    "wall_p1_mm": 1.58,
+    "thin_share": 0.0,
+    "ceiling_cm2": 0.0,
+    "grams": 8.7,
+    "time": "32m 19s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   },
+   "gauge": {
+    "size": [
+     104.8,
+     104.9,
+     14.4
+    ],
+    "volume_cm3": 8.1,
+    "wall_p1_mm": 1.54,
+    "thin_share": 0.0004,
+    "ceiling_cm2": 0.1,
+    "grams": 10.1,
+    "time": "33m 23s",
+    "warnings": [],
+    "types": [
+     "Custom",
+     "External perimeter",
+     "Overhang perimeter",
+     "Perimeter",
+     "Skirt/Brim"
+    ]
+   },
+   "coupon": {
+    "size": [
+     62.0,
+     9.0,
+     24.0
+    ],
+    "volume_cm3": 8.7,
+    "wall_p1_mm": 1.2,
+    "thin_share": 0.0,
+    "ceiling_cm2": 0.7,
+    "grams": 8.9,
+    "time": "50m 50s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Overhang perimeter",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   }
+  }
+ },
+ "ring": {
+  "parts": {
+   "ring": {
+    "size": [
+     121.1,
+     121.0,
+     17.0
+    ],
+    "volume_cm3": 85.9,
+    "wall_p1_mm": 2.6,
+    "thin_share": 0.0004,
+    "ceiling_cm2": 8.5,
+    "grams": 48.6,
+    "time": "2h 57m 27s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Overhang perimeter",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   }
+  },
+  "overlap_mm3": 0.0,
+  "grams": 48.6,
+  "tip_deg": 25.2,
+  "push_N": 1.4
+ },
+ "float": {
+  "parts": {
+   "float_base": {
+    "size": [
+     120.0,
+     119.9,
+     25.5
+    ],
+    "volume_cm3": 109.4,
+    "wall_p1_mm": 2.4,
+    "thin_share": 0.0012,
+    "ceiling_cm2": 9.0,
+    "grams": 57.7,
+    "time": "4h 0m 30s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Overhang perimeter",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   },
+   "float_cup": {
+    "size": [
+     110.7,
+     110.8,
+     15.5
+    ],
+    "volume_cm3": 36.4,
+    "wall_p1_mm": 3.44,
+    "thin_share": 0.0,
+    "ceiling_cm2": 0.2,
+    "grams": 28.0,
+    "time": "1h 48m 4s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   }
+  },
+  "overlap_mm3": 0.0,
+  "grams": 85.7,
+  "tip_deg": 23.0,
+  "push_N": 1.4
+ },
+ "base": {
+  "parts": {
+   "base_tub": {
+    "size": [
+     122.0,
+     122.0,
+     25.0
+    ],
+    "volume_cm3": 53.3,
+    "wall_p1_mm": 1.3,
+    "thin_share": 0.0014,
+    "ceiling_cm2": 7.8,
+    "grams": 61.9,
+    "time": "6h 14m 6s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Overhang perimeter",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   },
+   "base_cup": {
+    "size": [
+     121.9,
+     122.0,
+     17.0
+    ],
+    "volume_cm3": 91.5,
+    "wall_p1_mm": 4.0,
+    "thin_share": 0.0,
+    "ceiling_cm2": 0.2,
+    "grams": 50.3,
+    "time": "3h 5m 53s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   }
+  },
+  "overlap_mm3": 0.0,
+  "inside_overlap_mm3": {
+   "board": 0.0,
+   "jack": 0,
+   "cap": 0,
+   "key": 0
+  },
+  "grams": 112.2,
+  "tip_deg": 23.1,
+  "push_N": 1.4
+ },
+ "arcade": {
+  "parts": {
+   "arcade": {
+    "size": [
+     125.8,
+     125.8,
+     49.0
+    ],
+    "volume_cm3": 212.1,
+    "wall_p1_mm": 1.68,
+    "thin_share": 0.0047,
+    "ceiling_cm2": 9.6,
+    "grams": 126.3,
+    "time": "9h 50m 51s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Overhang perimeter",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   }
+  },
+  "overlap_mm3": 0.0,
+  "grams": 126.3,
+  "tip_deg": 22.9,
+  "push_N": 1.5
+ },
+ "sconce": {
+  "parts": {
+   "sconce": {
+    "size": [
+     108.8,
+     114.8,
+     120.0
+    ],
+    "volume_cm3": 323.3,
+    "wall_p1_mm": 1.67,
+    "thin_share": 0.0034,
+    "ceiling_cm2": 3.5,
+    "grams": 164.0,
+    "time": "9h 50m 37s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Overhang perimeter",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   }
+  },
+  "overlap_mm3": 0.0,
+  "grams": 164.0
+ },
+ "bedside": {
+  "parts": {
+   "bedside": {
+    "size": [
+     206.0,
+     122.0,
+     18.0
+    ],
+    "volume_cm3": 179.7,
+    "wall_p1_mm": 3.0,
+    "thin_share": 0.0004,
+    "ceiling_cm2": 7.6,
+    "grams": 96.8,
+    "time": "5h 50m 46s",
+    "warnings": [],
+    "types": [
+     "Bridge infill",
+     "Custom",
+     "External perimeter",
+     "Internal infill",
+     "Overhang perimeter",
+     "Perimeter",
+     "Skirt/Brim",
+     "Solid infill",
+     "Top solid infill"
+    ]
+   }
+  },
+  "overlap_mm3": 0.0,
+  "grams": 96.8,
+  "tip_deg": 23.7,
+  "push_N": 1.3
+ }
+}

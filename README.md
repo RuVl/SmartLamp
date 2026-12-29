@@ -47,6 +47,7 @@ pio device monitor -b 74880
 | [Публикация магазина](docs/store-publishing.md) | `tools/store.py`, GitHub Pages, адрес, ключ подписи                 |
 | [Архитектура](docs/architecture.md)            | слои, конвейер кадра, что где выполняется                            |
 | [Железо](docs/hardware.md)                     | состав, питание, согласование уровня DIN, распиновка, sys-контекст   |
+| [Подставки](hardware/stand/README.md)         | шесть подставок для 3D-принтера, размеры, сборка                     |
 | [Память](docs/memory.md)                       | бюджет кучи, стенд, `tools/memory_budget.py`                         |
 | [MQTT](docs/mqtt.md)                           | протокол, маячок, Home Assistant, `scripts/mqtt-server.sh`           |
 | [Решения](docs/adr/)                           | почему Arduino, почему арена, почему аппаратный вывод                |
