@@ -53,7 +53,7 @@ PAGE_STORE = 330         # the "Эффекты" group (counted from its strings,
 PAGE_OFF = 2 * 90         # "Включить «...» после сбоя": two effects switched off at once, 13 + 4 B and the text each
 PAGE_SELECT = 48         # one Select widget without its label and options (same as a Param widget)
 PAGE_HEAD = 120          # the packet's header and the closing brackets
-STATUS_TEXT = 160        # wifi::status() or mqtt::status(): the state, the last reason and an address
+STATUS_TEXT = 180        # wifi::status() or mqtt::status(): the state, the last reason and an address
 # On top of a Param widget's 48 B + label (source: sets::Builder in Settings 1.4.3):
 # Slider2 adds id2 and a two-value array; a Joystick is a Label plus the stick
 # widget; a Text is an Input whose value is the whole text slot (added below).

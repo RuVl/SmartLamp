@@ -36,7 +36,7 @@ uv run --with pytest --with playwright pytest store/test   # в браузере
 **Всё вместе, как у покупателя** — настоящий каталог, модули, витрина, страница лампы и симулятор:
 
 ```bash
-uv run --with playwright tools/store_e2e.py                    # собрать и проверить, 22 сценария на трёх ширинах
+uv run --with playwright tools/store_e2e.py                    # собрать и проверить, 24 сценария на трёх ширинах
 uv run --with playwright tools/store_e2e.py --no-build --only full --width 360 --shots out/shots
 ```
 

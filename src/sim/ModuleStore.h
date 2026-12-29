@@ -139,6 +139,7 @@ namespace sim
         Request request_ = Request::None;
         uint32_t requestId_ = 0;
         bool requestMore_ = false;
+        bool changed_ = false; // until the restart, which is a new process
 
         uint32_t shownId_ = 0;
         uint32_t shownSinceMs_ = 0;
