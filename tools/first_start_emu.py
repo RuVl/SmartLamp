@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""The first start and WiFi of the real firmware on an emulated ESP8266.
+
+The firmware image, the SDK's WiFi stack and the chip's ROM code are the real
+ones; the silicon, a phone on the lamp's access point and a home router are
+simulated. What the host tests cannot see: the password as the flash keeps it,
+what an update does to a lamp in use, the pages as a phone gets them.
+
+    python3 tools/first_start_emu.py --emulator bekensim --rom bootrom.bin \\
+        --new firmware.bin --old firmware-before.bin [scenario ...]
+
+bekensim: https://github.com/openshwprojects/BekenEmulator; bootrom.bin: the
+ESP8266 mask ROM, jcmvbkbc/esp-elf-rom. Neither is part of this repository.
+`--old`: a build from before the first-start guide, for the update scenarios.
+Slower than the chip, and says nothing about heap or timing. No lamp, no network.
+"""
+import argparse
+import gzip
+import http.client
+import json
+import os
+import re
+import signal
+import struct
+import subprocess
+import time
+import urllib.parse
+
+FLASH = 0x400000
+FS, FS_END = 0x300000, 0x3FA000
+LETTERS = "adfhkmptwxy2347"  # src/net/FirstRun.h
+HOME = ("Home Net", "home-pass-1")
+ALIVE = "\nWiFi: "  # the network part of the start is under way
+CONNECTED = "WiFi: подключено, IP "
+HELP = "показываю сеть и пароль лампы"
+
+
+def crc32(data):
+    """The CRC elf2bin.py writes into an image."""
+    c = 0xFFFFFFFF
+    for b in data:
+        c ^= b << 24
+        for _ in range(8):
+            c = ((c << 1) ^ 0x04C11DB7 if c & 0x80000000 else c << 1) & 0xFFFFFFFF
+    return c
+
+
+def patched(image, old, new):
+    """The image with one string literal replaced by another of the same length."""
+    assert len(old) == len(new) and image.count(old) >= 1
+    image = bytearray(image.replace(old, new))
+    struct.pack_into("<2I", image, 0x1010, 0, 0)
+    struct.pack_into("<2I", image, 0x1010, len(image), crc32(image))
+    return bytes(image)
+
+
+def flashed(image, flash=b"\xff" * FLASH):
+    size = (len(image) + 4095) // 4096 * 4096
+    return image.ljust(size, b"\xff") + flash[size:]
+
+
+def key(text):
+    """StringUtils' hash: GyverDB's keys and Settings' ids."""
+    h = 0
+    for b in text.encode():
+        h = (h * 33 + b) & 0xFFFFFFFF
+    return f"{h:x}"
+
+
+class Lamp:
+    """One time in the socket."""
+
+    def __init__(self, args, flash, phone=None, router=None, load=None, save=None):
+        self.args = args
+        path = lambda name: os.path.join(args.work, name)
+        self.saved, self.log = path("after.bin"), path("uart.txt")
+        self.ops = path("flash.log")
+        with open(path("flash.bin"), "wb") as f:
+            f.write(flash)
+        for old in (self.saved, self.ops):
+            if os.path.exists(old):
+                os.remove(old)
+        cmd = [args.emulator, path("flash.bin"), "--chip", "ESP8266", "--with-boot", "--only-uart",
+               "--rom", args.rom, "--flash-save", self.saved]
+        if phone is not None:
+            cmd += ["--wifi-peer", "sta", "--wifi-pass", phone, "--net-forward", f"{args.port}:80"]
+        elif router is not None and load is None and save is None:
+            cmd += ["--wifi-peer", "ap", "--wifi-ssid", router[0], "--wifi-pass", router[1]]
+            router = None
+        elif phone is None:
+            cmd += ["--wifi-peer", "sta", "--wifi-pass", "not-the-password"]
+        if router is not None:
+            cmd += ["--wifi-ap", ":".join(router)]
+        if save:
+            cmd += ["--snapshot-save", save[0], "--snapshot-at", save[1]]
+        if load:
+            cmd += ["--snapshot-load", load]
+        self.out = open(self.log, "wb")
+        self.proc = subprocess.Popen(cmd, stdout=self.out, stderr=subprocess.STDOUT,
+                                     env={**os.environ, "EMU_ANY_IMAGE": "1", "EMU_FLASH_LOG": self.ops})
+
+    def uart(self):
+        with open(self.log, "rb") as f:
+            return f.read().decode(errors="replace")
+
+    def until(self, text, seconds=120, after=0):
+        end = time.time() + seconds
+        while True:
+            at = self.uart().find(text, after)
+            if at >= 0:
+                return at + len(text)
+            if self.proc.poll() is not None or time.time() > end:
+                print(self.uart()[-1800:])
+                self.off()
+                raise SystemExit(f"FAIL: no {text!r} on the UART in {seconds} s")
+            time.sleep(0.05)
+
+    def marks(self, count, seconds=900):
+        """Waits for the n-th write into the log of power-ons (src/hal/PowerLog.h)."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if os.path.exists(self.ops):
+                with open(self.ops) as f:
+                    if sum(0x3FB000 <= int(l.split()[2], 16) < 0x3FC000 for l in f if len(l.split()) == 4) >= count:
+                        return
+            time.sleep(0.2)
+        self.off()
+        raise SystemExit("FAIL: the power-on is not on record")
+
+    def off(self):
+        """Pulls the plug; the flash as it is then."""
+        if self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGINT)
+            try:
+                self.proc.wait(30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.out.close()
+        with open(self.saved, "rb") as f:
+            return f.read()
+
+    def http(self, path, form=None, host="192.168.4.1", seconds=300):
+        """One request of the phone's; waits for the access point to take it."""
+        end = time.time() + seconds
+        while True:
+            c = http.client.HTTPConnection("127.0.0.1", self.args.port, timeout=180)
+            try:
+                headers = {"Host": host, "Connection": "close"}
+                body = None
+                if form is not None:
+                    body = urllib.parse.urlencode(form)
+                    headers["Content-Type"] = "application/x-www-form-urlencoded"
+                c.request("POST" if form is not None else "GET", path, body, headers)
+                r = c.getresponse()
+                return r.status, r.headers, r.read()
+            except (OSError, http.client.HTTPException):
+                if time.time() > end or self.proc.poll() is not None:
+                    print(self.uart()[-1800:])
+                    self.off()
+                    raise SystemExit(f"FAIL: no answer to {path}")
+                time.sleep(1)
+            finally:
+                c.close()
+
+    def state(self):
+        status, _, body = self.http("/setup/state")
+        return json.loads(body) if status == 200 else status
+
+    def set(self, name, value):
+        """A field of the panel, as the page saves it."""
+        query = urllib.parse.urlencode({"action": "set", "id": key(name), "value": value,
+                                        "auth": key(self.args.panel)})
+        return self.http(f"/settings?{query}")
+
+
+def expect(ok, what):
+    print(f"  {'ok  ' if ok else 'FAIL'} {what}")
+    if not ok:
+        raise SystemExit(1)
+
+
+def made_passwords(flash):
+    """What looks like a made-up password in the settings."""
+    pattern = rb"(?<![%s])[%s]{8}(?![%s])" % ((LETTERS.encode(),) * 3)
+    return set(m.decode() for m in re.findall(pattern, flash[FS:FS_END]) if len(set(m)) > 2)
+
+
+def new_lamp(args):
+    """Empty flash, once in the socket: the flash and the password made."""
+    lamp = Lamp(args, flashed(args.new_image))
+    lamp.until(ALIVE)
+    time.sleep(1)
+    flash = lamp.off()
+    made = made_passwords(flash)
+    expect(len(made) == 1, f"one password in the settings: {made}")
+    return flash, made.pop()
+
+
+def first_start(args):
+    """Empty flash: the password, the page a phone gets, a wrong and a right WiFi password."""
+    flash, password = new_lamp(args)
+    again, other = new_lamp(args)
+    if args.random:
+        expect(password != other, "another lamp, another password")
+
+    lamp = Lamp(args, flash, phone=password, router=HOME)
+    status, headers, _ = lamp.http("/generate_204", host="connectivitycheck.gstatic.com")
+    expect((status, headers["Location"]) == (302, "http://192.168.4.1/setup"),
+           "after a restart the phone gets in with the same password; Android's question is redirected")
+    status, headers, _ = lamp.http("/hotspot-detect.html", host="captive.apple.com")
+    expect(status == 302, "so is the iPhone's")
+    status, headers, _ = lamp.http("/")
+    expect(status == 302, "the bare address leads to the page")
+    status, _, _ = lamp.http("/?panel")
+    expect(status == 200, "and the panel is still reachable")
+    status, headers, body = lamp.http("/setup")
+    expect(status == 200 and "Подключим лампу".encode() in gzip.decompress(body), f"the page, {len(body)} B")
+
+    end = time.time() + 240
+    state = lamp.state()
+    while not state["nets"] and time.time() < end:
+        time.sleep(2)
+        state = lamp.state()
+    print("  state:", json.dumps(state, ensure_ascii=False))
+    expect(HOME[0] in [n[0] for n in state["nets"]], "the home network is on the list")
+    expect(state["panel"] == password, "the panel has the same password")
+
+    expect(lamp.http("/setup/join", {"ssid": HOME[0], "pass": "short"})[0] == 400, "a short password is refused at once")
+    expect(lamp.http("/setup/join", {"ssid": HOME[0], "pass": "wrong-password"})[0] == 202, "a wrong one is tried")
+    state = wait_outcome(lamp)
+    expect(state["outcome"] in ("password", "noanswer"), f"and fails: {state['outcome']}")
+    lamp.http("/setup/join", {"ssid": HOME[0], "pass": HOME[1]})
+    state = wait_outcome(lamp)
+    expect(state["outcome"] == "joined" and state["ip"].startswith("192.168."), f"the right one works: {state['ip']}")
+    flash = lamp.off()
+    expect(HOME[1].encode() in flash[FS:FS_END] and b"wrong-password" not in flash[FS:FS_END],
+           "only the network that works is saved")
+    expect(made_passwords(flash) == {password}, "the lamp's password is unchanged")
+
+    lamp = Lamp(args, flash, router=HOME)
+    lamp.until(CONNECTED)
+    lamp.off()
+    expect(True, "after a power cut it connects by itself")
+
+
+def wait_outcome(lamp, seconds=2400):
+    end = time.time() + seconds
+    while time.time() < end:
+        state = lamp.state()
+        if state["outcome"] not in ("", "trying"):
+            return state
+        time.sleep(1)
+    raise SystemExit("FAIL: no verdict on the network")
+
+
+def used_lamp(args, image, ap):
+    """A lamp set up by the firmware before this one."""
+    lamp = Lamp(args, flashed(image), phone=ap)
+    lamp.until(ALIVE)
+    for name, value in {"wifi_ssid": HOME[0], "wifi_pass": HOME[1], "panel_pass": args.panel}.items():
+        expect(lamp.set(name, value)[0] == 200, f"the old firmware takes {name}")
+    # Saves at once, where waiting would take ten seconds of the lamp's time.
+    before = len(lamp.uart())
+    lamp.http("/settings?" + urllib.parse.urlencode({"action": "click", "id": key("ui_restart"), "value": "",
+                                                     "auth": key(ap)}))  # the new password counts from then
+    lamp.until(ALIVE, seconds=300, after=before)
+    flash = lamp.off()
+    expect(HOME[1].encode() in flash[FS:FS_END] and args.panel.encode() in flash[FS:FS_END], "and has saved them")
+    return flash
+
+
+def update(args):
+    """A lamp in use gets this firmware: nothing of the owner's may change."""
+    for ap in ("smartlamp", "ownerpass"):
+        print(f"access point password of the old firmware: {ap}")
+        old = args.old_image if ap == "smartlamp" else patched(args.old_image, b"smartlamp", ap.encode())
+        before = used_lamp(args, old, ap)
+
+        # The router is there: it connects, as before.
+        lamp = Lamp(args, flashed(args.new_image, before), router=HOME)
+        lamp.until(CONNECTED)
+        after = lamp.off()
+        expect(HELP not in lamp.uart(), "connects, shows nothing on the matrix")
+        expect(not made_passwords(after), "no password was made")
+
+        # And without the router the owner gets in with what they know.
+        lamp = Lamp(args, flashed(args.new_image, before), phone=ap)
+        status, _, body = lamp.http("/")
+        expect(status == 200, "without the router: the access point has the old password, / is the panel")
+        expect(lamp.http("/setup")[1].get("Content-Length") != lamp.http("/nothing")[1].get("Content-Length")
+               or lamp.http("/setup/state")[2][:1] != b"{", "no setup page")
+        granted = lamp.http(f"/settings?action=load&auth={key(args.panel)}")[2]
+        denied = lamp.http(f"/settings?action=load&auth={key('something-else')}")[2]
+        expect(len(granted) > 4 * len(denied), f"the panel password is the owner's ({len(granted)} B against {len(denied)})")
+        after = lamp.off()
+        expect(ap.encode() in after[FS:FS_END] and args.panel.encode() in after[FS:FS_END] and
+               HOME[1].encode() in after[FS:FS_END], "all three passwords are in the settings")
+
+        # A later firmware without the owner's secrets.ini: the password stays.
+        lamp = Lamp(args, after, phone=ap)
+        expect(lamp.http("/")[0] == 200, "and still the same after another restart")
+        with open(os.path.join(args.work, "used.flash"), "wb") as f:
+            f.write(lamp.off())
+
+
+def lamp_after_update(args):
+    path = os.path.join(args.work, "used.flash")
+    if not os.path.exists(path):
+        update(args)
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def gesture(args):
+    """Five quick power-ons on a lamp in use, whose owner forgot everything."""
+    used = lamp_after_update(args)
+    ap = "ownerpass"
+    flash = used
+    for n in range(1, 5):
+        lamp = Lamp(args, flash)
+        # An empty sector takes an erase and a header first.
+        lamp.marks(3 if n == 1 and flash[0x3FB000:0x3FB004] != b"1LWP" else 1)
+        flash = lamp.off()
+        expect(HELP not in lamp.uart(), f"power-on {n}: nothing")
+
+    lamp = Lamp(args, flash, phone=ap)
+    lamp.until(HELP)
+    state = lamp.state()
+    expect(state["help"] == 1 and state["panel"] is None, "the page is open and does not tell the panel's password")
+    expect(lamp.http("/setup/ask", {"what": "panel"})[0] == 202, "reset of the panel password asked for")
+    time.sleep(3)
+    expect(lamp.state()["panel"] == ap, "it is the access point's now")
+    granted = lamp.http(f"/settings?action=load&auth={key(ap)}")[2]
+    denied = lamp.http(f"/settings?action=load&auth={key(args.panel)}")[2]
+    expect(len(granted) > 4 * len(denied), "and works at once, without a restart")
+    flash = lamp.off()
+    expect(HOME[1].encode() in flash[FS:FS_END], "the home network is still saved")
+
+    # The run ended with the help. Three quick ones, one evening of light - the
+    # second mark says it has stayed on - and one more: not the fifth in a row.
+    for n in range(5):
+        lamp = Lamp(args, flash)
+        lamp.marks(2 if n == 3 else 1)
+        time.sleep(1)
+        flash = lamp.off()
+        expect(HELP not in lamp.uart(), "nothing" if n != 3 else "nothing, and it stays on")
+
+
+def router(args):
+    """Power comes back; the router needs longer than the lamp."""
+    used = lamp_after_update(args)
+    snap = os.path.join(args.work, "late.snap")
+    lamp = Lamp(args, used, save=(snap, "WiFi: не удалось подключиться"))
+    lamp.until("WiFi: не удалось подключиться", seconds=300)
+    end = time.time() + 60
+    while not os.path.exists(snap) and time.time() < end:
+        time.sleep(0.5)
+    time.sleep(2)
+    lamp.off()
+    expect(os.path.exists(snap), "the first attempt has failed; now the router is up")
+    lamp = Lamp(args, used, router=HOME, load=snap)
+    lamp.until(CONNECTED, seconds=400)
+    flash = lamp.off()
+    expect(HOME[1].encode() in flash[FS:FS_END], "it connects by itself, without a restart")
+
+
+SCENARIOS = {f.__name__: f for f in (first_start, update, gesture, router)}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
+    p.add_argument("--emulator", required=True)
+    p.add_argument("--rom", required=True)
+    p.add_argument("--new", required=True)
+    p.add_argument("--old")
+    p.add_argument("--work", default="out/first-start", help="a directory for flash images and logs")
+    p.add_argument("--port", type=int, default=18081)
+    p.add_argument("--panel", default="own-panel-1", help="the owner's panel password")
+    p.add_argument("--evening", type=float, default=60, help="seconds in which the emulator passes eight of the lamp's")
+    p.add_argument("--random", action="store_true", help="the emulator's random generator differs between runs")
+    args = p.parse_args()
+    args.work = os.path.abspath(args.work)
+    os.makedirs(args.work, exist_ok=True)
+    args.new_image = open(args.new, "rb").read()
+    args.old_image = open(args.old, "rb").read() if args.old else None
+    for name in args.scenario or list(SCENARIOS):
+        print(f"== {name}: {SCENARIOS[name].__doc__.splitlines()[0]}", flush=True)
+        SCENARIOS[name](args)
+    print("all passed")
+
+
+if __name__ == "__main__":
+    main()
