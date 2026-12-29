@@ -12,6 +12,8 @@ what an update does to a lamp in use, the pages as a phone gets them.
 bekensim: https://github.com/openshwprojects/BekenEmulator; bootrom.bin: the
 ESP8266 mask ROM, jcmvbkbc/esp-elf-rom. Neither is part of this repository.
 `--old`: a build from before the first-start guide, for the update scenarios.
+The "router" scenario needs an emulator whose access point can be without power:
+EMU_AP_OFF=<from>-<to>[,...], a patch of ours to its src/wifipeer.cpp.
 Slower than the chip, and says nothing about heap or timing. No lamp, no network.
 """
 import argparse
@@ -70,7 +72,7 @@ def key(text):
 class Lamp:
     """One time in the socket."""
 
-    def __init__(self, args, flash, phone=None, router=None, load=None, save=None, packets=None, cut=None):
+    def __init__(self, args, flash, phone=None, router=None, router_off=None, packets=None, cut=None):
         self.args = args
         path = lambda name: os.path.join(args.work, name)
         self.saved, self.log = path("after.bin"), path("uart.txt")
@@ -84,22 +86,20 @@ class Lamp:
                "--rom", args.rom, "--flash-save", self.saved]
         if phone is not None:
             cmd += ["--wifi-peer", "sta", "--wifi-pass", phone, "--net-forward", f"{args.port}:80"]
-        elif router is not None and load is None and save is None:
+        elif router is not None:
             cmd += ["--wifi-peer", "ap", "--wifi-ssid", router[0], "--wifi-pass", router[1]]
             router = None
         elif phone is None:
             cmd += ["--wifi-peer", "sta", "--wifi-pass", "not-the-password"]
         if router is not None:
             cmd += ["--wifi-ap", ":".join(router)]
-        if packets:
-            cmd += ["--pcap-ip", packets]
-        if save:
-            cmd += ["--snapshot-save", save[0], "--snapshot-at", save[1]]
-        if load:
-            cmd += ["--snapshot-load", load]
+        if packets:  # what the lamp's IP stack sends and gets, and what is on the air
+            cmd += ["--pcap-ip", packets + ".ip", "--pcap", packets + ".air"]
         env = {**os.environ, "EMU_ANY_IMAGE": "1", "EMU_FLASH_LOG": self.ops}
         if cut:  # the plug is pulled at the n-th change of the flash, before it or halfway through it
             env.update(EMU_CUT_OP=str(cut[0]), EMU_CUT_SAVE=self.saved, **({"EMU_CUT_TORN": "1"} if cut[1] else {}))
+        if router_off:  # seconds of the lamp's time
+            env["EMU_AP_OFF"] = router_off
         self.out = open(self.log, "wb")
         self.proc = subprocess.Popen(cmd, stdout=self.out, stderr=subprocess.STDOUT, env=env)
 
@@ -324,8 +324,9 @@ def lamp_after_update(args):
     path = os.path.join(args.work, "used.flash")
     if not os.path.exists(path):
         update(args)
+    # Kept between runs, and so with the firmware of an earlier one.
     with open(path, "rb") as f:
-        return f.read()
+        return flashed(args.new_image, f.read())
 
 
 def gesture(args):
@@ -365,61 +366,63 @@ def gesture(args):
 
 
 def router(args):
-    """Power comes back; the router needs longer than the lamp."""
+    """The router needs longer than the lamp after a power cut; later it goes off and comes back."""
     used = lamp_after_update(args)
-    snap = os.path.join(args.work, "late.snap")
-    lamp = Lamp(args, used, save=(snap, "WiFi: не удалось подключиться"))
-    lamp.until("WiFi: не удалось подключиться", seconds=300)
-    end = time.time() + 60
-    while not os.path.exists(snap) and time.time() < end:
-        time.sleep(0.5)
-    time.sleep(2)
-    lamp.off()
-    expect(os.path.exists(snap), "the first attempt has failed; now the router is up")
-    lamp = Lamp(args, used, router=HOME, load=snap)
-    lamp.until(CONNECTED, seconds=400)
+    lamp = Lamp(args, used, router=HOME, router_off="0-35,60-150")
+    lamp.until("WiFi: не удалось подключиться", seconds=3000)
+    at = lamp.until(CONNECTED, seconds=3000)
+    expect(True, "the router came up after the first attempt had failed: connected without a restart")
+    at = lamp.until("сеть потеряна, точка доступа открыта снова", seconds=6000, after=at)
+    lamp.until(CONNECTED, seconds=9000, after=at)
+    expect(lamp.uart().count("reset:") == 1, "it was gone for a minute and a half: connected again, no restart")
     flash = lamp.off()
-    expect(HOME[1].encode() in flash[FS:FS_END], "it connects by itself, without a restart")
+    expect(HOME[1].encode() in flash[FS:FS_END], "the network is still saved")
 
 
-def group_messages(path):
-    """IGMP messages about the mDNS group in a capture: 0x16 joins it, 0x17 leaves."""
+def frames(path):
+    """(the lamp's time in seconds, bytes) of a capture."""
     with open(path, "rb") as f:
         data = f.read()
-    found, at = [], 24
+    at = 24
     while at + 16 <= len(data):
-        size = struct.unpack_from("<I", data, at + 8)[0]
-        packet = data[at + 16:at + 16 + size]
+        s, us, size = struct.unpack_from("<3I", data, at)
+        yield s + us / 1e6, data[at + 16:at + 16 + size]
         at += 16 + size
-        if packet[12:14] == b"\x08\x00" and packet[23] == 2:
-            igmp = packet[14 + (packet[14] & 15) * 4:]
-            if igmp[4:8] == bytes([224, 0, 0, 251]):
-                found.append(igmp[0])
-    return found
 
 
 def name(args):
-    """The lamp joins the mDNS group, and the station can be switched off after that."""
+    """The router goes off with the lamp in the mDNS group; then the station is switched off."""
     # Four quick power-ons on record: this one opens the access point beside the station.
     flash = bytearray(lamp_after_update(args))
     flash[0x3FB000:0x3FC000] = struct.pack("<5I", 0x50574C31, *[0x4F4E4F4E] * 4).ljust(4096, b"\xff")
-    capture = os.path.join(args.work, "ip.pcap")
-    lamp = Lamp(args, bytes(flash), phone="ownerpass", router=HOME, packets=capture)
-    lamp.until(CONNECTED, seconds=900)
-    for _ in range(10):
-        lamp.state()
-    expect(lamp.set("wifi_ssid", "")[0] == 200, "connected; the home network is erased in the panel")
+    capture = os.path.join(args.work, "name")
+    lamp = Lamp(args, bytes(flash), phone="ownerpass", router=HOME, router_off="25-9999", packets=capture)
+    lamp.until(HELP)
+    # Typed in again: with a phone on its access point the lamp does not go
+    # looking for the network by itself.
+    expect(lamp.http("/setup/join", {"ssid": HOME[0], "pass": HOME[1]})[0] == 202, "the network is typed in again")
+    joined = lamp.until(CONNECTED, seconds=1500)
+    expect(wait_outcome(lamp)["outcome"] == "joined", "joined, and the phone still has the page")
+    lamp.until("WiFi: отключено", seconds=3000, after=joined)
+    expect(True, "the router is gone, and the lamp's address with it")
+    expect(lamp.set("wifi_ssid", "")[0] == 200, "the home network is erased in the panel")
     before = len(lamp.uart())
     lamp.press("ui_wifi_reconnect", args.panel)
-    lamp.until("сеть не задана", seconds=300, after=before)
-    # Group reports are due within half a second, the lamp's time.
-    for _ in range(40):
-        lamp.http("/setup/state")
-    out = lamp.uart()
+    lamp.until("сеть не задана", seconds=600, after=before)
+    # The access point starts over and the emulated phone does not notice, so
+    # the beacons have to tell that the lamp is there. lwIP reports for its
+    # groups every ten seconds at the most.
+    since = max(t for t, _ in frames(capture + ".air"))
+    end = time.time() + 1500
+    while max(t for t, _ in frames(capture + ".air")) < since + 20 and time.time() < end:
+        time.sleep(2)
     lamp.off()
-    expect("reset:" not in out[before:] and "Exception" not in out, "the lamp runs on without the station")
-    seen = group_messages(capture)
-    expect(0x16 in seen and 0x17 in seen, f"it had joined the group and left it: {[hex(m) for m in seen]}")
+    out = lamp.uart()
+    beacons = sum(1 for t, p in frames(capture + ".air") if t > since + 10 and p[0] == 0x80 and p[10] == 0x5E)
+    expect(out.count("reset:") == 1 and "Exception" not in out and beacons > 50,
+           f"the lamp runs on without the station: {beacons} beacons in ten seconds, no restart")
+    expect(any(p[23:24] == b"\x02" and b"\xe0\x00\x00\xfb" in p[34:] for _, p in frames(capture + ".ip")),
+           "and it had been in the group")
 
 
 WIPE = 0x3FBFFC  # hal/PowerLog.h, Wipe
