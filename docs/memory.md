@@ -346,7 +346,9 @@ mem: free=… blk=… frag=… cont=… minfree=… minblk=… mincont=… sys=�
   `PASS`, `NOMQTT=1`;
 - `mqtt_only.py [кругов]` — та же нагрузка через MQTT без панели;
 - `panel_heap.py firmware.bin` — без лампы, в эмуляторе ESP8266: несколько браузеров открывают панель разом,
-  в ответе доля запусков, кончившихся перезапуском.
+  в ответе доля запусков, кончившихся перезапуском;
+- `panel_restore.py firmware.bin` — там же, с настоящим Firefox или Zen: выгруженная вкладка панели возвращается
+  и не должна поменять настройки лампы (`src/net/PanelGuard.js`).
 
 Зависимости: `uv run --with websockets --with paho-mqtt`, pyserial системный.
 
