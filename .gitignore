@@ -12,6 +12,8 @@ compile_commands.json
 src/sim/page.h
 src/sim/lamp.h
 
+# Generated from src/net/PanelGuard.js by src/net/PanelPage.py (pre-build script).
+src/net/PanelPageData.h
 # Generated from src/net/StorePage.html by src/net/StorePage.py (pre-build script).
 src/net/StorePageData.h
 # Generated from src/net/SetupPage.html by src/net/SetupPage.py (pre-build script).
