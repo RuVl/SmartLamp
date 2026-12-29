@@ -176,7 +176,7 @@ namespace net::update
             {
                 // One write: in several, each would wait for the answer to the
                 // one before it, which made the download three times as long.
-                char request[400];
+                char request[400]; // kOut in SelfUpdateWire.cpp
                 int n = snprintf_P(request, sizeof(request),
                                    PSTR("GET %s%s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SmartLamp\r\nRange: bytes=%u-"),
                                    address_.base, path, address_.host, unsigned(from));
@@ -242,7 +242,16 @@ namespace net::update
                 imageAt_ = FS_PHYS_ADDR - sectorsUp(size);
                 first_ = true;
                 Update.runAsync(true); // no yield() of its own inside a write
+                // Update takes 4 KB for its buffer when it sees 8 KB free, and
+                // 256 bytes otherwise. The 4 KB are TLS's, so it is shown less.
+                void* hidden[4] = {};
+                for (void*& h : hidden)
+                {
+                    const uint32_t free = ESP.getFreeHeap(), block = ESP.getMaxFreeBlockSize();
+                    if (free > kUpdateSees) h = malloc(min(free - kUpdateSees, block));
+                }
                 ours_ = Update.begin(size, U_FLASH);
+                for (void* h : hidden) ::free(h);
                 return ours_;
             }
 
@@ -346,6 +355,7 @@ namespace net::update
 
         private:
             static constexpr uint32_t kMapped = 0x40200000;
+            static constexpr uint32_t kUpdateSees = 6000;
             static constexpr uint32_t kPanelMargin = 3000; // somebody may open it meanwhile
 
             void note(const Release& r, const ModuleFile& m)

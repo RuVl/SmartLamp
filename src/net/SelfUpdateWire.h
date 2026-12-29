@@ -67,6 +67,6 @@ namespace net::update
     // The most to ask for in one request over TLS. A record has to fit the
     // receive buffer whole, GitHub's servers ignore the extension that asks for
     // small ones (MFLN), and a short answer is the one thing that keeps them
-    // short: header and body together stay under kTlsRecord.
-    constexpr uint32_t kTlsPiece = 4096;
+    // short: its header (~800 bytes) and body together stay under kTlsRecord.
+    constexpr uint32_t kTlsPiece = 3072;
 }

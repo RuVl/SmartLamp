@@ -37,12 +37,13 @@ namespace net::update
         constexpr uint32_t kHandshakeMs = 15000;
 
         // The certificate chain of *.github.io comes as one record of 4135
-        // bytes; the kilobyte on top is for the chain growing.
-        constexpr size_t kTlsRecord = 5120;
+        // bytes, so there are 280 for it to grow. A kilobyte more would come out
+        // of the 3 KB that are left while a file is loading.
+        constexpr size_t kTlsRecord = 4096;
         constexpr size_t kIn = kTlsRecord + 325; // BearSSL's allowance for a record's own overhead
-        constexpr size_t kOut = 512 + 85;
+        constexpr size_t kOut = 400 + 85;        // the longest request is under 400
         constexpr size_t kThunkStack = 6200; // _stackSize in the core's StackThunk.cpp
-        constexpr size_t kHeapLeft = 4096;
+        constexpr size_t kHeapLeft = 3072;
 
         const uint16_t kSuites[] = {
             BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
@@ -203,6 +204,7 @@ namespace net::update
                 const int got = tcp_.read(to, len);
                 if (got <= 0) return false;
                 thunk_update_recvrec_ack(e, size_t(got));
+                yield(); // a step of the handshake is a quarter of a second: let a frame out
                 continue;
             }
             // Nothing to do just now; over, if nothing can come any more.

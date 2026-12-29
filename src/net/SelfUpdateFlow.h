@@ -13,7 +13,7 @@
 namespace net::update
 {
     constexpr size_t kSignature = 384;
-    constexpr size_t kBuffer = 1024;
+    constexpr size_t kBuffer = 512;
 
     enum class Error : uint8_t
     {
