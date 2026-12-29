@@ -234,6 +234,9 @@ namespace app
         // and a call from the paired lamp are lost.
         [[nodiscard]] bool engaged() const;
 
+        // The matrix is not free for another effect.
+        [[nodiscard]] bool occupied() const;
+
         // When somebody last had a finger on the lamp; 0 if nobody yet.
         [[nodiscard]] uint32_t handledMs() const { return handledMs_; }
 
@@ -295,8 +298,6 @@ namespace app
 
         void handle(hal::Gesture g, uint32_t nowMs);
 
-        // The matrix is not free for another effect.
-        [[nodiscard]] bool occupied() const;
         void turnCarousel(uint32_t nowMs);
 
         void tickBeacon(uint32_t nowMs);
