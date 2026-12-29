@@ -704,9 +704,10 @@ namespace net::update
     void begin()
     {
         GyverDBFile& db = hal::database();
-        // The way back from a firmware that does not start (docs/rollback.md)
-        // works on a real lamp; switching this on for everybody is the owner's word.
-        db.init(kUpdateAuto, false);
+        // On for new lamps: the way back from a firmware that does not start
+        // (docs/rollback.md) is tried on a real one. A lamp that already has the
+        // key keeps it: "off" there cannot be told from the owner's choice.
+        db.init(kUpdateAuto, true);
         db.init(kUpdateIssued, 0);
         db.init(kUpdateTried, 0);
         db.init(kUpdateFailed, 0);
