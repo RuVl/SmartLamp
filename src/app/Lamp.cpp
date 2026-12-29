@@ -67,7 +67,6 @@ namespace app
             hal::storage().setString(app::keys::kText, text_);
         }
         loadText();
-        carouselMinutes_ = core::Carousel::allowed(hal::storage().getInt(app::keys::kCarousel, 0));
         // Moscow was index 1 and is UTC+3: UTC hours = index + 2. Only on the
         // first boot of this firmware; afterwards the new key exists.
         const int32_t legacyZone = hal::storage().getInt(app::keys::kTimeZoneLegacy, -1);
@@ -81,7 +80,6 @@ namespace app
 
         const uint32_t saved = uint32_t(hal::storage().getInt(app::keys::kEffect, 0));
         const core::EffectInfo* info = startingEffect(saved, plain);
-        plain_ = plain;
         // Nobody chose a fallback, so it is not saved: the owner's effect may be
         // a module that is switched off, and is to come back with it.
         if (plain || info == nullptr || info->id() != saved) wantEffect_ = info;
@@ -107,7 +105,6 @@ namespace app
             textDirty_.store(false, std::memory_order_relaxed);
             loadText();
         }
-        turnCarousel(nowMs);
         // Not when it is just being switched on: the light must not wait.
         hal::storage().tick(dark_ && isOn() == litOn_);
     }
@@ -609,23 +606,18 @@ namespace app
         // reboot, and a state publish per joystick move would flood MQTT.
         if (!p.persisted()) return;
         hal::storage().setInt(hal::paramKey(info_->id(), p.key()), p.get());
-        ownerBusy_.store(true, std::memory_order_relaxed);
         markChanged();
     }
 
-    void Lamp::selectEffect(const core::EffectInfo* info, bool byOwner)
+    void Lamp::selectEffect(const core::EffectInfo* info)
     {
         if (info == nullptr) return;
 
-        if (byOwner)
-        {
-            routine_.touch(); // the carousel's turn says nothing about a person
-            // The id is a hash and may not fit a positive int32; the database
-            // keeps the bits, and the cast back in begin() restores them.
-            hal::storage().setInt(app::keys::kEffect, int32_t(info->id()));
-            hal::storage().saveSoon();
-            ownerBusy_.store(true, std::memory_order_relaxed);
-        }
+        routine_.touch();
+        // The id is a hash and may not fit a positive int32; the database
+        // keeps the bits, and the cast back in begin() restores them.
+        hal::storage().setInt(app::keys::kEffect, int32_t(info->id()));
+        hal::storage().saveSoon();
         lastInCategory_[uint8_t(info->category())].store(info, std::memory_order_relaxed);
         markChanged();
         wantEffect_.store(info, std::memory_order_relaxed);
@@ -654,57 +646,7 @@ namespace app
         return true;
     }
 
-    void Lamp::nextEffect()
-    {
-        const core::EffectInfo* e = selectedEffect();
-        const core::Favourites marked = favourites();
-        if (marked.present() != 0)
-        {
-            selectEffect(marked.next(e)); // none: the only favourite is on already
-            return;
-        }
-        selectEffect(core::Registry::next(e));
-    }
-
-    core::Favourites Lamp::favourites() const
-    {
-        core::Favourites f;
-        for (uint8_t i = 0; i < core::Favourites::kMax; ++i)
-            f.ids[i] = uint32_t(hal::storage().getInt(app::keys::kFavourites + i, 0));
-        return f;
-    }
-
-    bool Lamp::setFavourite(bool on)
-    {
-        const core::EffectInfo* info = selectedEffect();
-        const core::Favourites was = favourites();
-        core::Favourites f = was;
-        if (info == nullptr || !f.set(info->id(), on)) return false;
-        for (uint8_t i = 0; i < core::Favourites::kMax; ++i)
-        {
-            if (f.ids[i] == was.ids[i]) continue;
-            if (f.ids[i] != 0) hal::storage().setInt(app::keys::kFavourites + i, int32_t(f.ids[i]));
-            else hal::storage().remove(app::keys::kFavourites + i); // 8 bytes of heap back
-        }
-        markChanged();
-        return true;
-    }
-
-    void Lamp::setCarousel(int32_t minutes)
-    {
-        carouselMinutes_ = core::Carousel::allowed(minutes);
-        hal::storage().setInt(app::keys::kCarousel, carouselMinutes_);
-        ownerBusy_.store(true, std::memory_order_relaxed);
-        markChanged();
-    }
-
-    bool Lamp::shuffle() const { return hal::storage().getInt(app::keys::kShuffle, 0) != 0; }
-
-    void Lamp::setShuffle(bool on)
-    {
-        hal::storage().setInt(app::keys::kShuffle, on ? 1 : 0);
-        markChanged();
-    }
+    void Lamp::nextEffect() { selectEffect(core::Registry::next(selectedEffect())); }
 
     BeaconOut Lamp::takeBeacon()
     {
@@ -737,22 +679,6 @@ namespace app
     {
         const uint8_t limit = routine_.quiet() ? routine_.quietHours().percent : 100;
         return limit != 0 && limit < percent ? limit : percent;
-    }
-
-    void Lamp::turnCarousel(uint32_t nowMs)
-    {
-        const bool busy = ownerBusy_.load(std::memory_order_relaxed);
-        if (busy) ownerBusy_.store(false, std::memory_order_relaxed);
-
-        const core::EffectInfo* e = selectedEffect();
-        const bool run = !busy && !plain_ && isOn() && !overriding_ && e != nullptr && !occupied() &&
-            // A change goes through black: not for somebody falling asleep or waking up.
-            !routine_.fading() && !routine_.dawn();
-        if (!carousel_.due(nowMs, carouselMinutes_, run)) return;
-
-        const core::Favourites marked = favourites();
-        // Multiplied so that the jitter in the low bits reaches all of them.
-        selectEffect(shuffle() ? marked.shuffled(e, (hal::micros() * 2654435761u) >> 8) : marked.next(e), false);
     }
 
     bool Lamp::occupied() const

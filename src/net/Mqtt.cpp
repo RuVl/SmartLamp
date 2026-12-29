@@ -88,7 +88,7 @@ namespace net::mqtt
         constexpr uint8_t kDueLight = 1;     // HA light config: one category's effects
         constexpr uint8_t kDueCategory = 2;  // HA select config: the categories
         constexpr uint8_t kDueState = 4;
-        constexpr uint8_t kDueForget = 8;    // what is retained under the previous address
+        constexpr uint8_t kDueForget = 8;    // what is retained and no longer true: forgetOld()
         constexpr uint8_t kDueExtras = 16;   // HA: the small entities, extraConfig()
         constexpr uint8_t kDuePing = 32;     // the beacon, for the paired lamp
         constexpr uint8_t kDueAck = 64;      // and the answer to its beacon
@@ -109,7 +109,7 @@ namespace net::mqtt
         std::atomic<uint16_t> g_pingId{0};
         std::atomic<bool> g_pingTaken{false};
         uint8_t g_extra = 0; // the next of extraConfig()'s entities to publish
-        uint8_t g_forget = 0; // the next message of the old address to erase
+        uint8_t g_forget = 0; // the next message to erase
 
         bool publish(const String& topic, const String& payload, bool retain)
         {
@@ -277,56 +277,55 @@ namespace net::mqtt
             switch (i)
             {
             case 0:
-                e = {F("select"), F("carousel"),
-                     F("\"name\":\"Менять эффекты\",\"cmd_t\":\"~/cmd/carousel\",\"stat_t\":\"~/state\""
-                       ",\"ops\":[\"Выкл\",\"5 минут\",\"15 минут\",\"30 минут\",\"60 минут\"]"
-                       ",\"val_tpl\":\"{{ value_json.carousel ~ ' минут' if value_json.carousel else 'Выкл' }}\"")};
-                return true;
-            case 1:
-                e = {F("switch"), F("shuffle"),
-                     F("\"name\":\"Вперемешку\",\"cmd_t\":\"~/cmd/shuffle\",\"pl_on\":\"1\",\"pl_off\":\"0\""
-                       ",\"stat_t\":\"~/state\",\"val_tpl\":\"{{ '1' if value_json.shuffle else '0' }}\"")};
-                return true;
-            case 2:
-                e = {F("switch"), F("favourite"),
-                     F("\"name\":\"В избранном\",\"cmd_t\":\"~/cmd/favourite\",\"pl_on\":\"1\",\"pl_off\":\"0\""
-                       ",\"stat_t\":\"~/state\",\"val_tpl\":\"{{ '1' if value_json.favourite else '0' }}\"")};
-                return true;
-            case 3:
                 e = {F("button"), F("next"), F("\"name\":\"Следующий эффект\",\"cmd_t\":\"~/cmd/next\"")};
                 return true;
-            case 4:
+            case 1:
                 e = {F("button"), F("greet"), F("\"name\":\"Послать привет\",\"cmd_t\":\"~/cmd/beacon\"")};
                 return true;
-            case 5:
+            case 2:
                 e = {F("binary_sensor"), F("beacon"),
                      F("\"name\":\"Привет от второй лампы\",\"pl_on\":\"1\",\"pl_off\":\"0\",\"stat_t\":\"~/state\""
                        ",\"val_tpl\":\"{{ '1' if value_json.beacon else '0' }}\"")};
                 return true;
             // What the lamp does by itself (core/Routine.h).
-            case 6:
+            case 3:
                 e = {F("number"), F("sleep"),
                      F("\"name\":\"Погаснуть через\",\"cmd_t\":\"~/cmd/sleep\",\"stat_t\":\"~/state\""
                        ",\"val_tpl\":\"{{ value_json.sleep }}\",\"unit_of_meas\":\"min\",\"min\":0,\"max\":240")};
                 static_assert(core::Routine::kMaxSleepMinutes == 240);
                 return true;
-            case 7:
+            case 4:
                 e = {F("number"), F("quiet"),
                      F("\"name\":\"Тихие часы: не ярче\",\"cmd_t\":\"~/cmd/quiet/limit\",\"stat_t\":\"~/state\""
                        ",\"val_tpl\":\"{{ value_json.quiet.limit }}\",\"unit_of_meas\":\"%\",\"min\":0,\"max\":100")};
                 return true;
-            case 8: // the words of alarmDays()
+            case 5: // the words of alarmDays()
                 e = {F("select"), F("alarm"),
                      F("\"name\":\"Будильник\",\"cmd_t\":\"~/cmd/alarm/days\",\"stat_t\":\"~/state\""
                        ",\"val_tpl\":\"{{ value_json.alarm.days }}\""
                        ",\"ops\":[\"Выкл\",\"По будням\",\"Каждый день\",\"По выходным\"]")};
                 return true;
-            case 9:
+            case 6:
                 e = {F("text"), F("alarm-at"),
                      F("\"name\":\"Разбудить в\",\"cmd_t\":\"~/cmd/alarm/at\",\"stat_t\":\"~/state\""
                        ",\"val_tpl\":\"{{ value_json.alarm.at }}\",\"ptrn\":\"^([01]?[0-9]|2[0-3]):[0-5][0-9]$\"")};
                 return true;
             default: return false;
+            }
+        }
+
+        // Entities of earlier firmware that this one does not have. The broker
+        // keeps their descriptions, and Home Assistant would go on showing
+        // switches that do nothing. Add at the end: the count is what is saved.
+        constexpr uint8_t kGone = 3;
+
+        Extra goneConfig(uint8_t i)
+        {
+            switch (i)
+            {
+            case 0: return {F("select"), F("carousel"), nullptr};
+            case 1: return {F("switch"), F("shuffle"), nullptr};
+            default: return {F("switch"), F("favourite"), nullptr};
             }
         }
 
@@ -381,9 +380,6 @@ namespace net::mqtt
                 doc["effect"] = fs(fx->name());
                 doc["category"] = fs(core::categoryName(fx->category()));
             }
-            doc[F("favourite")] = fx != nullptr && lamp.favourites().has(fx->id());
-            doc[F("carousel")] = lamp.carousel();
-            doc[F("shuffle")] = lamp.shuffle();
             doc[F("beacon")] = lamp.beacon().calling();
             doc[F("sleep")] = lamp.sleepLeft();
             const core::QuietHours q = lamp.quietHours();
@@ -416,14 +412,22 @@ namespace net::mqtt
         // lamp that never answers. An empty retained message erases one. Asked
         // on connecting and not on renaming, when the broker may be away.
         // One by one: together the topics do not fit the TCP send buffer.
-        bool forgetOldAddress()
+        // The entities that are gone come first, and are all there is to erase
+        // when the address is the same.
+        bool forgetOld()
         {
             const String old = hal::dbString(kMqttAddress);
             for (;; ++g_forget)
             {
                 String t;
                 Extra e{};
-                switch (g_forget)
+                if (g_forget == kGone)
+                {
+                    hal::database().set(kMqttGone, int(kGone));
+                    if (old == lampAddress()) return true;
+                }
+                if (g_forget < kGone) t = extraTopic(goneConfig(g_forget), old);
+                else switch (g_forget - kGone)
                 {
                 case 0: t = String(F("homeassistant/light/")) + old + F("/config");
                     break;
@@ -434,7 +438,7 @@ namespace net::mqtt
                 case 3: t = topicOf(old, "avail");
                     break;
                 default:
-                    if (!extraConfig(uint8_t(g_forget - 4), e))
+                    if (!extraConfig(uint8_t(g_forget - kGone - 4), e))
                     {
                         hal::database().set(kMqttAddress, lampAddress());
                         return true;
@@ -449,9 +453,9 @@ namespace net::mqtt
         void checkAddress()
         {
             const String old = hal::dbString(kMqttAddress);
-            if (old == lampAddress()) return;
             if (old.isEmpty()) hal::database().set(kMqttAddress, lampAddress());
-            else g_due |= kDueForget;
+            else if (old != lampAddress()) g_due |= kDueForget;
+            if (hal::database().get(kMqttGone).toInt() < kGone) g_due |= kDueForget;
         }
 
         // Never retained: a greeting is for now, not for the next time the
@@ -520,7 +524,7 @@ namespace net::mqtt
             }
             if (sent && (g_due & kDueForget))
             {
-                sent = forgetOldAddress();
+                sent = forgetOld();
                 if (sent) g_due &= uint8_t(~kDueForget);
             }
             if (sent && (g_due & kDueLight))
@@ -660,13 +664,6 @@ namespace net::mqtt
             else if (is(PSTR("event/ack"))) lamp.beacon().seen(millis());
             else if (is(PSTR("beacon"))) lamp.pressBeacon();
             else if (is(PSTR("next"))) lamp.nextEffect();
-            else if (is(PSTR("favourite")))
-            {
-                if (!lamp.setFavourite(value.toInt() != 0)) logWarn(F("MQTT: в избранном нет места"));
-            }
-            // "15", or Home Assistant's "15 минут" and "Выкл".
-            else if (is(PSTR("carousel"))) lamp.setCarousel(value.toInt());
-            else if (is(PSTR("shuffle"))) lamp.setShuffle(value.toInt() != 0);
             else if (strncmp(cmd, "param/", 6) == 0)
             {
                 // A number, "#ff8000", "20..80", "30,-50"; any payload presses a
