@@ -266,7 +266,7 @@ int main(int argc, char** argv)
         http.close();
         reexec(argc, argv, dir, why);
     });
-    app::lamp().begin();
+    app::lamp().begin(store.skipped());
 
     int result = 0;
     if (http.begin(uint16_t(options.port)))

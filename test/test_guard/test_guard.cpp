@@ -114,6 +114,19 @@ void test_a_long_quiet_run_clears_the_count()
     TEST_ASSERT_TRUE(lamp.boot(true).kind == GuardAction::SwitchOff);
 }
 
+// What the chip reports, and what custom_crash_callback() leaves behind.
+void test_what_counts_as_a_crash()
+{
+    const uint32_t noise = 0x5A5A1234;
+    TEST_ASSERT_FALSE(endedInCrash(0, noise)); // power on
+    TEST_ASSERT_TRUE(endedInCrash(1, noise));  // hardware watchdog: no callback
+    TEST_ASSERT_TRUE(endedInCrash(2, kCrashMark)); // exception
+    TEST_ASSERT_TRUE(endedInCrash(3, kCrashMark)); // software watchdog
+    TEST_ASSERT_TRUE(endedInCrash(4, kCrashMark)); // abort(), a failed new, the stack check
+    TEST_ASSERT_FALSE(endedInCrash(4, 0));         // ESP.restart()
+    TEST_ASSERT_FALSE(endedInCrash(6, 0));         // the reset button
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -125,5 +138,6 @@ int main()
     RUN_TEST(test_a_crash_before_any_effect_blames_nobody);
     RUN_TEST(test_a_restart_in_between_clears_the_count);
     RUN_TEST(test_a_long_quiet_run_clears_the_count);
+    RUN_TEST(test_what_counts_as_a_crash);
     return UNITY_END();
 }

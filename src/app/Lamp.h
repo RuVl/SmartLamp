@@ -49,7 +49,9 @@ namespace app
     class Lamp
     {
     public:
-        void begin();
+        // `plain`: a start after repeated crashes. The lamp draws the plainest
+        // effect with its own defaults, and what was chosen stays saved.
+        void begin(bool plain = false);
 
         // Drives everything that is not rendering: button, storage, state.
         void tick(uint32_t nowMs);
@@ -184,7 +186,7 @@ namespace app
 
         core::Frame frameOf();
 
-        void activate(const core::EffectInfo* info);
+        void activate(const core::EffectInfo* info, bool plain = false);
 
         // Render side: picks up a changed wantOn_/wantEffect_ and starts the fade.
         void syncRequests();
