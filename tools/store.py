@@ -280,12 +280,8 @@ def as_release(ini):
 def build_record(ini, image):
     """What the image was built with, as PlatformIO resolved it: nothing in the
     image itself tells a release from a build of one's own."""
-    r = subprocess.run(["pio", "project", "metadata", "-d", str(ROOT), "-c", str(ini), "-e", FIRMWARE_ENV, "--json-output"],
-                       cwd=ROOT, env=pio_environment(WORK / "release"), capture_output=True, text=True)
-    try:
-        defines = json.loads(r.stdout[r.stdout.index("{"):])[FIRMWARE_ENV]["defines"]
-    except (ValueError, KeyError):
-        raise StoreError(f"PlatformIO не сказал, с чем собрана прошивка:\n{(r.stdout + r.stderr).strip()[-2000:]}") from None
+    data = pio(ini, FIRMWARE_ENV, WORK / "release", "-t", "idedata") / "idedata.json"
+    defines = json.loads(data.read_text(encoding="utf-8"))["defines"]
     # The version and the marks only: the defines hold passwords too.
     return {"version": read_release()["version"], "sha256": sha(image.read_bytes()),
             "release": RELEASE_DEFINE in defines, "built_version": next(
