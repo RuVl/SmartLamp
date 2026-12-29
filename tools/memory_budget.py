@@ -54,9 +54,10 @@ PAGE_KIND_EXTRA = {"Range": 16, "Joystick": 24, "Text": 8}
 # Heap that is not in the 2026-09-19 measurement (estimate): the text slot as a
 # GyverDB string entry (core::kTextMax + entry header) and SNTP's UDP pcb.
 IDLE_ADDED = 64 + 16 + 48
-# The lamp name is the owner's; discovery is checked with a name this long
-# (the default is "lamp-" + 4 hex digits = 9).
-LAMP_NAME_CHECK = 16
+# The lamp's name is the owner's; discovery is checked with the longest it can
+# be: net::kNameMax bytes shown, core::kAddressMax in topics and ids.
+LAMP_NAME_MAX = 48
+LAMP_ADDRESS_MAX = 32
 
 FAIL_FREE = 4 * 1024     # below this lwIP has no pbufs and WiFi falls over
 WARN_FREE = 8 * 1024     # margin for fragmentation: pushLog needs one contiguous block
@@ -200,13 +201,13 @@ def effects(root):
     return found
 
 
-def light_config(name, fx_names):
+def light_config(name, address, fx_names):
     """Mirror of lightConfig() in src/net/Mqtt.cpp: (payload bytes, ArduinoJson slots, copied strings).
     The slots and strings are what a JsonDocument would cost; publishLight() no longer uses one."""
     import json
     doc = {
-        "name": name, "uniq_id": name, "~": "lamp/" + name, "avty_t": "~/avail",
-        "dev": {"ids": [name], "name": "SmartLamp " + name, "mdl": "SmartLamp v2", "mf": "RuVl"},
+        "name": name, "uniq_id": address, "~": "lamp/" + address, "avty_t": "~/avail",
+        "dev": {"ids": [address], "name": "SmartLamp " + name, "mdl": "SmartLamp v2", "mf": "RuVl"},
         "cmd_t": "~/cmd/on", "pl_on": "1", "pl_off": "0", "stat_t": "~/state",
         "stat_val_tpl": "{{ '1' if value_json.on else '0' }}",
         "bri_cmd_t": "~/cmd/brightness", "bri_scl": 100, "bri_stat_t": "~/state",
@@ -218,21 +219,21 @@ def light_config(name, fx_names):
     # Every member is a key slot and a value slot; every array element one slot.
     slots = 2 * (len(doc) + 4) + 2 + len(fx_names) + 1
     # Values that are not literals are copied into the pool: String and F().
-    copied = [v for v in doc.values() if isinstance(v, str)] + list(doc["dev"].values())[1:] + [name] + fx_names
+    copied = [v for v in doc.values() if isinstance(v, str)] + list(doc["dev"].values())[1:] + [address] + fx_names
     strings = sum(-(-(B(s) + 1 + 6) // 4) * 4 for s in copied)  # StringNode: next, length, data
     return payload, slots, strings
 
 
 def mqtt_model(fx, cats):
     """Largest light config over the categories: (category, MQTT packet bytes, heap peak)."""
-    name = "x" * LAMP_NAME_CHECK
-    topic = "homeassistant/light/%s/config" % name
+    name, address = "x" * LAMP_NAME_MAX, "x" * LAMP_ADDRESS_MAX
+    topic = "homeassistant/light/%s/config" % address
     worst = None
     for cat, display in cats:
         names = [n for n, c, _ in fx if c == cat]
         if not names:
             continue
-        payload, slots, strings = light_config(name, names)
+        payload, slots, strings = light_config(name, address, names)
         packet = 1 + 2 + 2 + B(topic) + 2 + payload  # header, remaining length, topic length, topic, packet id
         # publishLight() writes the JSON by hand into one exact String; the
         # topic is built as a String too, with one temporary on the way.
@@ -265,7 +266,7 @@ def page_model(root):
     env_h = open(os.path.join(root, "src", "core", "Env.h"), encoding="utf-8").read()
     text_max = int(re.search(r"kTextMax\s*=\s*(\d+)", env_h).group(1))
     extra = {**PAGE_KIND_EXTRA, "Text": PAGE_KIND_EXTRA["Text"] + text_max}
-    # The time zone Select in "Система"; the time and the effect's render cost
+    # The time zone Select and the summer time Switch in "Система"; the time and the effect's render cost
     # in its status line.
     # Its options are built from the quarter-hour table as "+5:30;-3;0;...".
     zone_label = re.search(r'b\.Select\(kIdZone,\s*F\("([^"]+)"\)', webui).group(1)
@@ -278,7 +279,9 @@ def page_model(root):
         return sign + str(h) + (":%d" % m if m else "")
 
     zone_options = ";".join(zone_text(q * 15) for q in quarters)
-    system = PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
+    summer_label = re.search(r'b\.Switch\(app::keys::kSummerTime,\s*"([^"]+)"', webui).group(1)
+    service_label = re.search(r'b\.Switch\(kIdService,\s*"([^"]+)"', webui).group(1)
+    system = PAGE_SELECT + B(service_label) + PAGE_SELECT + B(summer_label) + PAGE_SELECT + B(zone_label) + B(zone_options) + B(" · время не синхронизировано") + B(
         " · кадр эффекта 12,3 мс (макс 45,6)")
     per_effect = {}
     for name, cat, params in fx:
@@ -346,8 +349,8 @@ def check(source, target, env):
         build_peak, page, worst_name, log_widgets, log_bytes, chunks, PACKET_SIZE))
     print("  pushLog peak           -%6d  model   packet %d B + WS copy + pbuf" % (push_peak, push_packet))
     print("  HTTP burst              %6d  model   (does not overlap a build; the larger of the two counts)" % HTTP_BURST)
-    print("  MQTT JSON              -%6d  model   HA light config %d B (%s, name of %d)" % (
-        mqtt_json, mqtt_packet, mqtt_cat, LAMP_NAME_CHECK))
+    print("  MQTT JSON              -%6d  model   HA light config %d B (%s, address of %d)" % (
+        mqtt_json, mqtt_packet, mqtt_cat, LAMP_ADDRESS_MAX))
     print("  = worst-case free       %6d  %s   (fail < %d, warn < %d)" % (free_worst, kind, FAIL_FREE, WARN_FREE))
 
     failed = False

@@ -26,6 +26,8 @@ namespace net
     constexpr size_t kMqttPass = "mqtt_pass"_h;
     constexpr size_t kLampName = "lamp_name"_h;
     constexpr size_t kPairName = "pair_name"_h;
+    // The address the broker last knew the lamp under. Not in the panel.
+    constexpr size_t kMqttAddress = "mqtt_addr"_h;
     constexpr size_t kPanelPass = "panel_pass"_h;
 
     // The self-update (SelfUpdate.cpp).
@@ -35,6 +37,19 @@ namespace net
     constexpr size_t kUpdateFailed = "update_failed"_h; // the one that did not come up
     constexpr size_t kUpdateDone = "update_done"_h;     // the one that did
     constexpr size_t kUpdateNote = "update_note"_h;     // what the store says about it
+
+    // The port to dial for what the database holds. An emptied number field is
+    // saved as 0, and the panel's 1..65535 is checked by the browser alone.
+    // An int on purpose: GyverDB's init() overwrites a value saved with the
+    // other signedness, and the owner's port would be reset by an update.
+    constexpr int kMqttDefaultPort = 1883;
+
+    constexpr uint16_t mqttPort(int32_t stored)
+    {
+        return stored >= 1 && stored <= 65535 ? uint16_t(stored) : uint16_t(kMqttDefaultPort);
+    }
+
+    static_assert(mqttPort(0) == 1883 && mqttPort(-1) == 1883 && mqttPort(65536) == 1883 && mqttPort(8883) == 8883);
 
     // Ids of panel widgets that are not bound to the database.
     constexpr size_t kIdPower = "ui_power"_h;
@@ -62,15 +77,24 @@ namespace net
     constexpr size_t kIdStoreNote = "ui_store_note"_h;
     constexpr size_t kIdDeveloper = "ui_developer"_h;
 
-    // "lamp-a4f2" from the MAC until the owner names it in the panel.
+    constexpr size_t kIdService = "ui_service"_h;
+
+    // What people read: as typed in the panel, "lamp-a4f2" from the MAC until
+    // then. Cut to 24 Russian letters: it goes into the Home Assistant config,
+    // which has to fit the TCP send buffer (tools/memory_budget.py).
+    constexpr size_t kNameMax = 48;
     const String& lampName();
+
+    // What machines read: the same name in Latin letters (core/Slug.h), for
+    // topics, the lamp's own network and its host name.
+    const String& lampAddress();
 
     const String& pairName();
 
     void refreshNames();
 
-    // "lamp/<name>/<suffix>"
-    String topicOf(const String& name, const char* suffix);
+    // "lamp/<address>/<suffix>"
+    String topicOf(const String& address, const char* suffix);
 
-    inline String topic(const char* suffix) { return topicOf(lampName(), suffix); }
+    inline String topic(const char* suffix) { return topicOf(lampAddress(), suffix); }
 }

@@ -35,6 +35,11 @@ namespace app
         // Not through setBrightness(): it skips a value equal to the current
         // one, and the scaled value must be computed regardless.
         brightnessPercent_ = uint8_t(hal::storage().getInt(app::keys::kBrightness, 50));
+        if (brightnessPercent_ == 0) // saved by a firmware that allowed it
+        {
+            brightnessPercent_ = 1;
+            hal::storage().setInt(app::keys::kBrightness, 1);
+        }
         brightnessScaled_.store(core::gammaCorrect(brightnessPercent_), std::memory_order_relaxed);
 
         // The key holds the effect's id. An effect removed from the firmware
@@ -57,6 +62,8 @@ namespace app
                                                           ? (legacyZone + 2) * 60
                                                           : hal::kUtcDefaultMinutes);
         hal::wallClock().begin(utcOffset());
+        hal::storage().initInt(app::keys::kSummerTime, 0);
+        hal::wallClock().setSummerTime(summerTime());
         hal::wallClock().now(core::envWritable().clock);
 
         const int32_t saved = hal::storage().getInt(app::keys::kEffect, 0);
@@ -80,7 +87,8 @@ namespace app
             textDirty_.store(false, std::memory_order_relaxed);
             loadText();
         }
-        hal::storage().tick();
+        // Not when it is just being switched on: the light must not wait.
+        hal::storage().tick(dark_ && isOn() == litOn_);
     }
 
     void Lamp::loadText()
@@ -112,6 +120,14 @@ namespace app
         if (!hal::validUtcOffset(minutes)) return;
         hal::storage().setInt(app::keys::kUtcOffset, minutes);
         hal::wallClock().setUtcOffset(minutes);
+    }
+
+    bool Lamp::summerTime() const { return hal::storage().getInt(app::keys::kSummerTime, 0) != 0; }
+
+    void Lamp::setSummerTime(bool eu)
+    {
+        hal::storage().setInt(app::keys::kSummerTime, eu ? 1 : 0);
+        hal::wallClock().setSummerTime(eu);
     }
 
     void Lamp::render(uint32_t nowMs)
@@ -155,7 +171,7 @@ namespace app
         }
 
         uint8_t brightness = litOn_ ? brightnessScaled_.load(std::memory_order_relaxed) : 0;
-        applyTransition(dtMs, brightness);
+        dark_ = applyTransition(dtMs, brightness) || (!litOn_ && transition_ == Transition::None);
 
         if (status() != Status::Ok)
         {
@@ -325,9 +341,9 @@ namespace app
         if (transition_ != Transition::FadingOut) startTransition(Transition::FadingOut);
     }
 
-    void Lamp::applyTransition(uint16_t dtMs, uint8_t& brightnessOut)
+    bool Lamp::applyTransition(uint16_t dtMs, uint8_t& brightnessOut)
     {
-        if (transition_ == Transition::None) return;
+        if (transition_ == Transition::None) return false;
 
         transitionMs_ = uint16_t(transitionMs_ + dtMs);
         const uint16_t clamped = transitionMs_ > kTransitionMs ? kTransitionMs : transitionMs_;
@@ -349,6 +365,7 @@ namespace app
                     pending_ = nullptr;
                 }
                 startTransition(litOn_ ? Transition::FadingIn : Transition::None);
+                return true;
             }
         }
         else
@@ -356,6 +373,7 @@ namespace app
             brightnessOut = scale8(brightnessOut, dim8_video(progress));
             if (transitionMs_ >= kTransitionMs) transition_ = Transition::None;
         }
+        return false;
     }
 
     void Lamp::activate(const core::EffectInfo* info)
@@ -421,6 +439,7 @@ namespace app
         // The id is a hash and may not fit a positive int32; the database
         // keeps the bits, and the cast back in begin() restores them.
         hal::storage().setInt(app::keys::kEffect, int32_t(info->id()));
+        hal::storage().saveSoon();
         lastInCategory_[uint8_t(info->category())].store(info, std::memory_order_relaxed);
         markChanged();
         wantEffect_.store(info, std::memory_order_relaxed);
@@ -457,12 +476,14 @@ namespace app
         if (isOn() == on) return;
         wantOn_.store(on, std::memory_order_relaxed);
         hal::storage().setInt(app::keys::kPower, on ? 1 : 0);
+        hal::storage().saveSoon();
         markChanged();
     }
 
     void Lamp::setBrightness(uint8_t percent)
     {
-        percent = percent > 100 ? 100 : percent;
+        // Never 0: a lamp that is on and dark looks broken. Off is the switch.
+        percent = percent > 100 ? 100 : percent < 1 ? 1 : percent;
         if (percent == brightnessPercent_) return;
         brightnessPercent_ = percent;
         brightnessScaled_.store(core::gammaCorrect(brightnessPercent_), std::memory_order_relaxed);
@@ -515,7 +536,7 @@ namespace app
                 setBrightness(uint8_t(next));
                 break;
             }
-        case hal::Gesture::HoldEnd: hal::storage().flush();
+        case hal::Gesture::HoldEnd: hal::storage().saveSoon();
             break;
         default: break;
         }

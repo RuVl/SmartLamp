@@ -5,6 +5,7 @@
 // value changes in memory immediately and reaches flash once nothing has
 // moved for a while (or a minute after the first unsaved change), so dragging
 // a slider costs one erase cycle and one ~200 ms pause of loop(), not fifty.
+// saveSoon() shortens the wait for a change that is complete in itself.
 
 #include <stdint.h>
 
@@ -33,8 +34,13 @@ namespace hal
 
         virtual void remove(uint32_t key) = 0;
 
-        // Called every loop; performs the deferred write when due.
-        virtual void tick() = 0;
+        // Called every loop; performs the deferred write when due. `dark`: the
+        // matrix shows nothing at the moment, so a pause would go unseen.
+        virtual void tick(bool dark) = 0;
+
+        // The change just made should survive the plug being pulled: written
+        // within two seconds. Only sets a flag, safe from the sys context.
+        virtual void saveSoon() = 0;
 
         // Forces the pending write out now. Used before a reconnect or a reboot.
         virtual void flush() = 0;

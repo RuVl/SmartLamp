@@ -19,6 +19,8 @@ namespace app::keys
     constexpr uint32_t kText = 0x74657874; // 'text'
     // Time zone: the offset from UTC in minutes (hal/Clock.h).
     constexpr uint32_t kUtcOffset = 0x747a6f66; // 'tzof'
+    // 1: an hour more during the European Union's summer time.
+    constexpr uint32_t kSummerTime = 0x73756d74; // 'sumt'
     // What firmware before the UTC offsets stored: an index, offset from Moscow
     // + 1 (МСК-1..МСК+9). Read once, to carry the owner's zone over.
     constexpr uint32_t kTimeZoneLegacy = 0x747a6f6e; // 'tzon'

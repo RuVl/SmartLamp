@@ -113,6 +113,23 @@ namespace {
         TEST_ASSERT_EQUAL(3, c.weekday);
     }
 
+    void test_eu_summer_time() {
+        // The published switches: 01:00 UTC on these Sundays.
+        const struct { int64_t begin, end; } years[] = {
+            {1711846800, 1729990800}, // 2024-03-31, 2024-10-27: the 31st is one
+            {1774746000, 1792890000}, // 2026-03-29, 2026-10-25
+            {1806195600, 1824944400}, // 2027-03-28, 2027-10-31
+        };
+        for (const auto& y : years) {
+            TEST_ASSERT_FALSE(euSummerTime(y.begin - 1));
+            TEST_ASSERT_TRUE(euSummerTime(y.begin));
+            TEST_ASSERT_TRUE(euSummerTime((y.begin + y.end) / 2));
+            TEST_ASSERT_TRUE(euSummerTime(y.end - 1));
+            TEST_ASSERT_FALSE(euSummerTime(y.end));
+            TEST_ASSERT_FALSE(euSummerTime(y.end + 60 * 86400));
+        }
+    }
+
     void test_utf8_copy_cuts_whole_characters() {
         char out[8];
         // "Привет" is 12 bytes; 7 fit, and the 4th letter would be cut in half.
@@ -134,6 +151,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_effect_reads_time_and_text);
     RUN_TEST(test_civil_time);
+    RUN_TEST(test_eu_summer_time);
     RUN_TEST(test_utf8_copy_cuts_whole_characters);
     return UNITY_END();
 }

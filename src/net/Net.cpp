@@ -18,7 +18,7 @@ namespace net
 {
     namespace
     {
-        constexpr size_t kLogBytes = 1024;
+        constexpr size_t kLogBytes = 768;
         constexpr size_t kTopicLogBytes = 288; // four lines
         sets::Logger g_log(kLogBytes);
         sets::Logger g_wifiLog(kTopicLogBytes);
@@ -124,7 +124,7 @@ namespace net
     void begin()
     {
         refreshNames();
-        logInfo(String(F("Лампа ")) + lampName());
+        logInfo(String(F("Лампа ")) + lampName() + F(", адрес ") + lampAddress());
 
         // Order matters: WiFi sets the radio mode the panel's server needs,
         // and OTA registers its callbacks before WiFi can call start() on it.

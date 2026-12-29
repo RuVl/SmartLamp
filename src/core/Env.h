@@ -51,9 +51,15 @@ namespace core
 
     // A Unix time as local wall-clock fields, valid, in a zone that is a fixed
     // offset from UTC. That is the whole rule for Russia (no daylight saving
-    // since 2014), and it spares the board newlib's TZ machinery: its tables
+    // since 2014), euSummerTime() adds the hour elsewhere, and it spares the board newlib's TZ machinery: its tables
     // sit in RAM. Arithmetic only, so it is tested on the host.
     Clock civilTime(int64_t unixSeconds, int32_t offsetSeconds, uint16_t ms = 0);
+
+    // Whether the European Union has its clocks an hour ahead at this Unix time:
+    // from 01:00 UTC on the last Sunday of March to 01:00 UTC on the last
+    // Sunday of October, everywhere at once. The one rule of its kind worth
+    // having here, for the same price as civilTime(): arithmetic, no table.
+    bool euSummerTime(int64_t unixSeconds);
 
     // Copies src into dst[cap], cutting at a character boundary: a UTF-8
     // sequence is either whole or absent, so a running text never ends on half

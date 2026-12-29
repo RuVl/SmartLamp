@@ -17,7 +17,7 @@ namespace net::ota
 
     void begin()
     {
-        ArduinoOTA.setHostname(lampName().c_str());
+        ArduinoOTA.setHostname(lampAddress().c_str());
         ArduinoOTA.onStart([]
         {
             g_active = true;

@@ -34,7 +34,7 @@ namespace net::mqtt
         String g_clientId;
         String g_willTopic;
         String g_cmdPrefix;
-        uint16_t g_port = 1883;
+        uint16_t g_port = kMqttDefaultPort;
 
         uint32_t g_lastAttempt = 0;
         // "Reconnect" on a live connection: disconnect first, connect again as
@@ -102,6 +102,7 @@ namespace net::mqtt
         constexpr uint8_t kDueLight = 1;     // HA light config: one category's effects
         constexpr uint8_t kDueCategory = 2;  // HA select config: the categories
         constexpr uint8_t kDueState = 4;
+        constexpr uint8_t kDueForget = 8;    // what is retained under the previous address
         constexpr uint32_t kDueRetryMs = 100;
         constexpr uint8_t kDueMaxTries = 30; // ~3 s; then the message is dropped, loudly
         constexpr uint8_t kNoCategory = 0xFF;
@@ -127,13 +128,13 @@ namespace net::mqtt
             return out;
         }
 
-        void addDevice(JsonDocument& doc, const String& name)
+        void addDevice(JsonDocument& doc)
         {
-            doc["~"] = String(F("lamp/")) + name;
+            doc["~"] = String(F("lamp/")) + lampAddress();
             doc["avty_t"] = F("~/avail");
             JsonObject dev = doc["dev"].to<JsonObject>();
-            dev["ids"].to<JsonArray>().add(name);
-            dev["name"] = String(F("SmartLamp ")) + name;
+            dev["ids"].to<JsonArray>().add(lampAddress());
+            dev["name"] = String(F("SmartLamp ")) + lampName();
             dev["mdl"] = F("SmartLamp v2");
             dev["mf"] = F("RuVl");
         }
@@ -204,17 +205,18 @@ namespace net::mqtt
         // The document publishLight() used to build with ArduinoJson, member
         // for member (docs/mqtt.md); tools/memory_budget.py mirrors it.
         template <typename Out>
-        void lightConfig(Out& o, const String& name, core::Category category)
+        void lightConfig(Out& o, core::Category category)
         {
-            const char* n = name.c_str();
+            const char* n = lampName().c_str();
+            const char* address = lampAddress().c_str();
             o.raw(F("{\"name\":"));
             quoted(o, n, false);
             o.raw(F(",\"uniq_id\":"));
-            quoted(o, n, false);
+            quoted(o, address, false);
             o.raw(F(",\"~\":\"lamp/"));
-            o.body(n, false);
+            o.body(address, false);
             o.raw(F("\",\"avty_t\":\"~/avail\",\"dev\":{\"ids\":["));
-            quoted(o, n, false);
+            quoted(o, address, false);
             o.raw(F("],\"name\":\"SmartLamp "));
             o.body(n, false);
             o.raw(F("\",\"mdl\":\"SmartLamp v2\",\"mf\":\"RuVl\"}"
@@ -237,23 +239,21 @@ namespace net::mqtt
 
         bool publishLight(core::Category category)
         {
-            const String& name = lampName();
             Counter count;
-            lightConfig(count, name, category);
+            lightConfig(count, category);
             String payload;
             if (!payload.reserve(count.n)) return false;
             Writer w{payload};
-            lightConfig(w, name, category);
-            return publish(String(F("homeassistant/light/")) + name + F("/config"), payload, true);
+            lightConfig(w, category);
+            return publish(String(F("homeassistant/light/")) + lampAddress() + F("/config"), payload, true);
         }
 
         bool publishCategorySelect()
         {
             JsonDocument doc;
-            const String& name = lampName();
             doc["name"] = F("Категория");
-            doc["uniq_id"] = name + F("-category");
-            addDevice(doc, name);
+            doc["uniq_id"] = lampAddress() + F("-category");
+            addDevice(doc);
             doc["cmd_t"] = F("~/cmd/category");
             doc["stat_t"] = F("~/state");
             doc["val_tpl"] = F("{{ value_json.category }}");
@@ -262,7 +262,7 @@ namespace net::mqtt
                 if (core::Registry::count(core::Category(i)) != 0)
                     list.add(fs(core::categoryName(core::Category(i))));
 
-            return publish(String(F("homeassistant/select/")) + name + F("/category/config"), serialize(doc), true);
+            return publish(String(F("homeassistant/select/")) + lampAddress() + F("/category/config"), serialize(doc), true);
         }
 
         bool publishStateNow()
@@ -291,6 +291,30 @@ namespace net::mqtt
             return publish(topic("state"), serialize(doc), true);
         }
 
+        // A renamed lamp starts anew under another address, while the broker
+        // keeps the old messages for ever: Home Assistant would show a second
+        // lamp that never answers. An empty retained message erases one. Asked
+        // on connecting and not on renaming, when the broker may be away.
+        bool forgetOldAddress()
+        {
+            const String old = hal::dbString(kMqttAddress);
+            const String none;
+            if (!publish(String(F("homeassistant/light/")) + old + F("/config"), none, true) ||
+                !publish(String(F("homeassistant/select/")) + old + F("/category/config"), none, true) ||
+                !publish(topicOf(old, "state"), none, true) ||
+                !publish(topicOf(old, "avail"), none, true)) return false;
+            hal::database().set(kMqttAddress, lampAddress());
+            return true;
+        }
+
+        void checkAddress()
+        {
+            const String old = hal::dbString(kMqttAddress);
+            if (old == lampAddress()) return;
+            if (old.isEmpty()) hal::database().set(kMqttAddress, lampAddress());
+            else g_due |= kDueForget;
+        }
+
         // Sends what is due, in order; stops at the first message that does not
         // fit yet. The light config goes before a state naming an effect from a
         // new category, so Home Assistant never sees an effect it cannot list.
@@ -302,7 +326,12 @@ namespace net::mqtt
             g_dueLastMs = nowMs;
 
             bool sent = true;
-            if (g_due & kDueLight)
+            if (g_due & kDueForget)
+            {
+                sent = forgetOldAddress();
+                if (sent) g_due &= uint8_t(~kDueForget);
+            }
+            if (sent && (g_due & kDueLight))
             {
                 sent = fx != nullptr && publishLight(fx->category());
                 if (sent)
@@ -333,7 +362,9 @@ namespace net::mqtt
             // but only it: the ones behind it were never tried, and the
             // category config is queued once per connection. The light config
             // is marked as sent so it is not retried until the category changes.
-            const uint8_t refused = g_due & kDueLight ? kDueLight : g_due & kDueCategory ? kDueCategory : kDueState;
+            const uint8_t refused = g_due & kDueForget ? kDueForget
+                : g_due & kDueLight ? kDueLight
+                : g_due & kDueCategory ? kDueCategory : kDueState;
             logWarn(String(F("MQTT: сообщение не помещается в буфер TCP, пропущено (")) + refused + ')');
             if (refused == kDueLight && fx != nullptr) g_lightCategory = uint8_t(fx->category());
             g_due &= uint8_t(~refused);
@@ -432,7 +463,8 @@ namespace net::mqtt
     {
         GyverDBFile& db = hal::database();
         db.init(kMqttHost, "");
-        db.init(kMqttPort, 1883);
+        db.init(kMqttPort, kMqttDefaultPort);
+        repairPort();
         db.init(kMqttUser, "");
         db.init(kMqttPass, "");
 
@@ -445,6 +477,13 @@ namespace net::mqtt
         client.onDisconnect(onDisconnect);
         client.onMessage(onMessage);
         client.setKeepAlive(kKeepAliveS);
+    }
+
+    void repairPort()
+    {
+        GyverDBFile& db = hal::database();
+        const int32_t stored = db.get(kMqttPort).toInt();
+        if (mqttPort(stored) != stored) db.set(kMqttPort, int(mqttPort(stored)));
     }
 
     // Straight from the database, so a host typed into the panel counts at
@@ -475,10 +514,10 @@ namespace net::mqtt
             return;
         }
 
-        g_port = uint16_t(db.get(kMqttPort).toInt());
+        g_port = mqttPort(db.get(kMqttPort).toInt());
         g_user = db.get(kMqttUser).toString();
         g_pass = db.get(kMqttPass).toString();
-        g_clientId = lampName();
+        g_clientId = lampAddress();
         g_willTopic = topic("avail");
 
         if (client.connected())
@@ -493,7 +532,10 @@ namespace net::mqtt
 
         client.setServer(g_host.c_str(), g_port);
         client.setClientId(g_clientId.c_str());
-        if (!g_user.isEmpty()) client.setCredentials(g_user.c_str(), g_pass.c_str());
+        // Null rather than skipped: the client keeps what it was given before,
+        // and an erased login would go on being used until a restart.
+        const bool anonymous = g_user.isEmpty();
+        client.setCredentials(anonymous ? nullptr : g_user.c_str(), anonymous ? nullptr : g_pass.c_str());
         client.setWill(g_willTopic.c_str(), 1, true, "offline");
 
         logInfo(String(F("MQTT: подключаюсь к ")) + g_host + ':' + g_port);
@@ -524,6 +566,7 @@ namespace net::mqtt
             publish(topic("avail"), F("online"), true);
             g_lightCategory = kNoCategory;
             g_due = kDueLight | kDueCategory | kDueState;
+            checkAddress();
             g_dueTries = 0;
         }
 
@@ -540,7 +583,7 @@ namespace net::mqtt
 
     String status()
     {
-        if (client.connected()) return String(F("подключено к ")) + g_host + ':' + g_port;
+        if (client.connected()) return String(F("подключено к ")) + g_host + ':' + g_port + F(", топики lamp/") + lampAddress() + '/';
         if (!configured()) return F("сервер не задан");
         String s = F("не подключено");
         if (!g_lastError.isEmpty()) s += String(F(" · ")) + g_lastError;

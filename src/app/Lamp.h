@@ -133,6 +133,11 @@ namespace app
 
         [[nodiscard]] int16_t utcOffset() const;
 
+        // The European Union's summer hour on top of it; as safe.
+        void setSummerTime(bool eu);
+
+        [[nodiscard]] bool summerTime() const;
+
         void setStatus(Status s) { status_.store(s, std::memory_order_relaxed); }
         [[nodiscard]] Status status() const { return status_.load(std::memory_order_relaxed); }
 
@@ -200,7 +205,9 @@ namespace app
 
         void handle(hal::Gesture g, uint32_t nowMs);
 
-        void applyTransition(uint16_t dtMs, uint8_t& brightnessOut);
+        // True on the last frame of a fade-out: black, and what is to be built
+        // for the next one has been.
+        bool applyTransition(uint16_t dtMs, uint8_t& brightnessOut);
 
         void drawStatus(core::Frame& f, uint32_t nowMs, uint8_t brightness);
 
@@ -258,6 +265,9 @@ namespace app
         bool litOn_ = true; // what the matrix shows; follows wantOn_ through a fade
         Transition transition_ = Transition::None;
         uint16_t transitionMs_ = 0;
+        // The last frame was black and nobody waits for the next: the moment
+        // for a flash write, which stops the picture (hal::Storage::tick).
+        bool dark_ = false;
         std::atomic<bool> activated_{false};
         std::atomic<uint16_t> fps_{0};
 
