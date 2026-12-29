@@ -131,6 +131,8 @@ namespace net::web
             number(F(",\"next\":"), modules::nextOffset());
             piece_ += F(",\"done\":");
             piece_ += modules::done() ? F("true") : F("false");
+            piece_ += F(",\"pending\":");
+            piece_ += modules::pending() ? F("true") : F("false");
             const char* error = modules::error();
             text(F(",\"error\":"), error != nullptr ? String(reinterpret_cast<const __FlashStringHelper*>(error)) : String());
             text(F(",\"note\":"), moduleNote());

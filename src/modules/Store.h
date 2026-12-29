@@ -64,6 +64,8 @@ namespace modules
     uint32_t nextOffset();
     // The lamp is about to restart.
     bool done();
+    // Something was installed, removed or switched on that only a restart brings in.
+    bool pending();
     // Why the last request failed; nullptr if it did not. In flash.
     const char* error();
 
