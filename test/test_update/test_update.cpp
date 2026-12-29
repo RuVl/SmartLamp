@@ -95,7 +95,7 @@ namespace
 
         // --- the lamp ---
         uint32_t installedAbi = 1, newAbiNeeds = 0;
-        Situation s{parseVersion("2.0.9"), 0xF3B614, kReleased + 8 * kDay, kHalfPastThree, 0, 0, false, true};
+        Situation s{parseVersion("2.0.9"), 0xF3B614, kReleased + 8 * kDay, kHalfPastThree, 0, 0, false, true, kDay};
         bool used = false;
         long failWrite = -1, writes = 0;
         int noMemory = 0;
@@ -304,7 +304,7 @@ void test_the_day_is_the_lamps_own_and_does_not_move()
 void test_decisions()
 {
     uint32_t at = 0;
-    Situation s{parseVersion("2.0.9"), 1234, kReleased + 8 * kDay, kHalfPastThree, 100, 0, false, true};
+    Situation s{parseVersion("2.0.9"), 1234, kReleased + 8 * kDay, kHalfPastThree, 100, 0, false, true, kDay};
     const auto d = [&](const Release& r) { return decide(r, s, at); };
 
     TEST_ASSERT_TRUE(d(offered("2.1.0")) == Decision::Now);
@@ -344,8 +344,11 @@ void test_decisions()
     s.asked = true;
     TEST_ASSERT_TRUE(d(r) == Decision::Now);
     s.asked = false;
-    s.now = 0;
+    s.now = 0; // may be broad daylight
+    TEST_ASSERT_TRUE(d(r) == Decision::Later);
+    s.asked = true;
     TEST_ASSERT_TRUE(d(r) == Decision::Now);
+    s.asked = false;
     s.now = kReleased;
     s.ofDay = kHalfPastThree;
     s.automatic = false; // the switch is off: the owner is told, nothing more
@@ -372,6 +375,43 @@ void test_installs_at_night()
                 TEST_ASSERT_TRUE(hour >= kNightFrom && hour < kNightTo);
                 TEST_ASSERT_EQUAL_UINT32(at, atNight(at, at, hour, id));
             }
+}
+
+void test_installs_only_after_hours_without_a_break()
+{
+    uint32_t at = 0;
+    Situation s{parseVersion("2.0.9"), 1234, kReleased + 8 * kDay, kHalfPastThree, 100, 0, false, true, 0};
+    Release taken = offered("2.1.0");
+    taken.ownWithdrawn = true;
+    for (const Release& r : {offered("2.1.0"), taken}) // a version taken back is no exception
+    {
+        s.upS = kSteadyS;
+        TEST_ASSERT_TRUE(decide(r, s, at) == Decision::Now);
+        s.upS = kSteadyS - 1; // a second short: the same night
+        TEST_ASSERT_TRUE(decide(r, s, at) == Decision::Later);
+        TEST_ASSERT_EQUAL_UINT32(s.now + 1, at);
+        s.upS = 60; // the three hours end after five: the next night
+        TEST_ASSERT_TRUE(decide(r, s, at) == Decision::Later);
+        TEST_ASSERT_TRUE(at > s.now + 20 * 3600 && at < s.now + 26 * 3600);
+        s.asked = true; // whoever presses the button is there
+        TEST_ASSERT_TRUE(decide(r, s, at) == Decision::Now);
+        s.asked = false;
+    }
+
+    // Switched on at any hour, and left on: never before three hours have
+    // passed, never by day, and at the promised moment indeed.
+    for (uint32_t ofDay = 0; ofDay < kDay; ofDay += 977)
+    {
+        s.ofDay = ofDay;
+        s.upS = 0;
+        s.now = kReleased + 8 * kDay;
+        TEST_ASSERT_TRUE(decide(taken, s, at) == Decision::Later);
+        const uint32_t wait = at - s.now, then = (ofDay + wait) % kDay;
+        TEST_ASSERT_TRUE(wait >= kSteadyS && wait < kSteadyS + kDay + 5400);
+        TEST_ASSERT_TRUE(then >= kNightFrom && then < kNightTo);
+        s.now += wait, s.upS = wait, s.ofDay = then;
+        TEST_ASSERT_TRUE(decide(taken, s, at) == Decision::Now);
+    }
 }
 
 void test_the_owner_puts_it_off_for_a_day_at_most()
@@ -760,6 +800,7 @@ int main()
     RUN_TEST(test_the_day_is_the_lamps_own_and_does_not_move);
     RUN_TEST(test_decisions);
     RUN_TEST(test_installs_at_night);
+    RUN_TEST(test_installs_only_after_hours_without_a_break);
     RUN_TEST(test_the_owner_puts_it_off_for_a_day_at_most);
     RUN_TEST(test_the_last_picture_is_left_standing);
     RUN_TEST(test_paths_stay_inside_the_store);
