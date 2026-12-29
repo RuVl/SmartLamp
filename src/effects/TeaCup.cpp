@@ -55,7 +55,7 @@ namespace
         {
             f.clear();
             rise_ = uint32_t(random16()) << 8;
-            air_.from = air_.to = random16(20000, 45000);
+            air_.from = air_.to = int16_t(random16(20000, 45000) - 32768);
         }
 
         void render(core::Frame& f, uint16_t dtMs) override
