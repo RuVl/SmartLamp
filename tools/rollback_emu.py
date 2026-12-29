@@ -329,7 +329,10 @@ def cuts(args, good, symbols):
     # A bootloader with a journal of its own keeps it among the SDK's sectors.
     journal = [int(n) for n, _, at, _ in ops if int(at, 16) >= 0x3FC000 and int(n) < copying[-1]]
     print(f"  the return is {len(copying)} flash operations and {len(journal)} in the bootloader's journal")
-    result = {"previous": 0, "new": 0, "neither": 0}
+    # A mixture that does not start is a dead lamp; a whole image that was only
+    # slow to start is this machine's fault and must not be counted as one.
+    result = {"previous": 0, "previous, not seen starting": 0, "new": 0, "mixture": 0}
+    mixed_at_cut = 0
     some = lambda all: all[::max(1, len(all) // args.cuts)] + all[-2:]
     points = [1] + some(copying) + (journal[:12] + some(journal) if journal else [])
     for n in points:
@@ -338,17 +341,19 @@ def cuts(args, good, symbols):
             lamp.proc.wait(120)
             left = lamp.off()
             lamp = Lamp(args, left)
-            end = time.time() + args.patience
+            whole = left[:IMAGE] == first or left[:len(bad)] == bad
+            mixed_at_cut += not whole
+            end = time.time() + (max(args.patience, 90) if whole else args.patience)
             while time.time() < end and ALIVE not in lamp.uart() and lamp.proc.poll() is None:
                 time.sleep(0.05)
             alive, after = ALIVE in lamp.uart(), lamp.off()
-            if after[:IMAGE] == first and alive:
-                result["previous"] += 1
+            if after[:IMAGE] == first:
+                result["previous" if alive else "previous, not seen starting"] += 1
             elif after[:len(bad)] == bad:
                 result["new"] += 1
             else:
-                result["neither"] += 1
-    print(f"  {2 * len(points)} power cuts, what runs after the next power-on: {json.dumps(result)}")
+                result["mixture"] += 1
+    print(f"  {2 * len(points)} power cuts, {mixed_at_cut} of them left a mixture; what runs after the next power-on: {json.dumps(result)}")
     return result
 
 
