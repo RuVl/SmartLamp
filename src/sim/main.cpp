@@ -17,6 +17,7 @@
 #include "app/Lamp.h"
 #include "hal/Storage.h"
 #include "modules/Keys.h"
+#include "net/FirstRun.h"
 #include "sim/hal/SimFrame.h"
 #include "sim/hal/SimStorage.h"
 
@@ -46,7 +47,8 @@ namespace
         "  --fw VERSION        its version, that of this source by default\n"
         "  --key FILE          PEM with public keys to accept besides the store's own\n"
         "  --store-url URL     the storefront the page /store shows\n"
-        "  --new               a lamp fresh from the box: no settings, a random password\n"
+        "  --new               a lamp fresh from the box: no settings, a random password,\n"
+        "                      shown on the matrix\n"
         "\n"
         "failures, for tests:\n"
         "  --fail no-space     every install finds the flash full\n"
@@ -169,12 +171,12 @@ namespace
         return o;
     }
 
-    // Eight digits are easy to type off the lamp.
+    // As the lamp makes it.
     std::string randomPassword()
     {
         std::random_device random;
-        std::string p;
-        for (int i = 0; i < 8; ++i) p += char('0' + random() % 10);
+        char p[net::firstrun::kPasswordLength + 1];
+        net::firstrun::makePassword(p, [&random] { return uint32_t(random()); });
         return p;
     }
 
@@ -267,6 +269,7 @@ int main(int argc, char** argv)
         reexec(argc, argv, dir, why);
     });
     app::lamp().begin();
+    if (options.fresh) app::lamp().guide(app::Scene::Setup, "lamp-a4f2", panel.c_str());
 
     int result = 0;
     if (http.begin(uint16_t(options.port)))

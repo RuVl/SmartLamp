@@ -29,7 +29,8 @@ namespace hal
             [[nodiscard]] bool dirty() const { return _update; }
         };
 
-        LampDb db(&LittleFS, "/lamp.db");
+        constexpr const char* kFile = "/lamp.db";
+        LampDb db(&LittleFS, kFile);
 
         // Fed from the database's change callback, which the panel triggers
         // from the SDK's sys context. That context never preempts loop() on
@@ -55,11 +56,19 @@ namespace hal
                 LittleFS.info(fi);
                 Serial.printf("storage: LittleFS %u/%u KB used\n",
                               unsigned(fi.usedBytes / 1024), unsigned(fi.totalBytes / 1024));
+                // By the file and not by what was read from it: settings that
+                // would not load once are no reason to take the lamp for new.
+                File file = LittleFS.open(kFile, "r");
+                const bool empty = !file || file.size() == 0;
+                file.close();
                 db.begin();
+                nothingSaved_ = empty && db.length() == 0;
                 // After begin(): reading the file reports every key as changed.
                 db.onChange(noteChange);
                 db.setTimeout(UINT32_MAX); // never by itself; see the top of the file
             }
+
+            bool nothingSaved() override { return nothingSaved_; }
 
             int32_t getInt(uint32_t key, int32_t fallback) override
             {
@@ -101,6 +110,7 @@ namespace hal
 
         private:
             bool mounted_ = false;
+            bool nothingSaved_ = false;
             String scratch_;
         };
     }

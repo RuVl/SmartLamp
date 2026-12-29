@@ -33,12 +33,13 @@ namespace core
     // constructor runs, whatever order the translation units start in.
     EffectInfo Registry::table_[kEffectCapacity];
     uint16_t Registry::count_ = 0;
+    uint16_t Registry::offered_ = 0;
     bool Registry::overflow_ = false;
 
     const EffectInfo* EffectInfo::next() const
     {
         const EffectInfo* n = this + 1;
-        return n < Registry::table_ + Registry::count_ ? n : nullptr;
+        return n < Registry::table_ + Registry::offered_ ? n : nullptr;
     }
 
     void Registry::add(const EffectDesc& desc) noexcept
@@ -61,6 +62,7 @@ namespace core
         }
         table_[i].desc_ = &desc;
         ++count_;
+        if (e.category() != Category::System) ++offered_;
     }
 
     const EffectDesc* Registry::remove(uint32_t id) noexcept
@@ -69,6 +71,7 @@ namespace core
         {
             if (table_[i].id() != id) continue;
             const EffectDesc* gone = table_[i].desc_;
+            if (i < offered_) --offered_;
             for (--count_; i < count_; ++i) table_[i].desc_ = table_[i + 1].desc_;
             return gone;
         }
@@ -77,9 +80,9 @@ namespace core
 
     bool Registry::overflowed() { return overflow_; }
 
-    const EffectInfo* Registry::head() { return count_ > 0 ? &table_[0] : nullptr; }
+    const EffectInfo* Registry::head() { return offered_ > 0 ? &table_[0] : nullptr; }
 
-    uint16_t Registry::count() { return count_; }
+    uint16_t Registry::count() { return offered_; }
 
     const EffectInfo* Registry::find(const char* name)
     {
@@ -96,13 +99,18 @@ namespace core
         return nullptr;
     }
 
-    const EffectInfo* Registry::at(uint16_t index) { return index < count_ ? &table_[index] : nullptr; }
+    const EffectInfo* Registry::at(uint16_t index) { return index < offered_ ? &table_[index] : nullptr; }
+
+    const EffectInfo* Registry::service(uint32_t id)
+    {
+        for (uint16_t i = offered_; i < count_; ++i)
+            if (table_[i].id() == id) return &table_[i];
+        return nullptr;
+    }
 
     const EffectInfo* Registry::fallback()
     {
-        for (const EffectInfo* e = head(); e != nullptr; e = e->next())
-            if (e->category() != Category::System) return e;
-        return head();
+        return count_ > 0 ? &table_[0] : nullptr;
     }
 
     const EffectInfo* Registry::next(const EffectInfo* info)

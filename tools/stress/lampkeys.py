@@ -83,12 +83,11 @@ def _catalogue():
             # Text have no value: none has a single range to drive.
         params[name] = ranges
     effects.sort()  # category, then UTF-8 bytes: the firmware's order
-    return [(name, cat) for _, _, name, cat in effects], params
+    # The matrix check is not in the catalogue (core::Registry::service).
+    return [(name, cat) for _, _, name, cat in effects if cat != "System"], params
 
 
 _CAT, PARAMS = _catalogue()  # PARAMS: effect -> {key: (min, max)}; Switch/Select as 0..n
-# The bright test patterns blind the bench camera; the first four are enough.
-PARAMS.get("Тест", {}).update({"pattern": (0, 3)})
 
 EFF = [name for name, _ in _CAT]          # catalogue order, as "next effect" walks it
 CATEGORIES = list(dict.fromkeys(cat for _, cat in _CAT))  # non-empty, as the panel offers them

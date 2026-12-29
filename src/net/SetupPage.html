@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Лампа</title>
+<style>
+:root{--bg:#21171a;--card:#2e2124;--line:#4b383a;--text:#f7ebdc;--dim:#c2ad9b;--warm:#ffb765;--bad:#ff9b7c}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:460px;margin:0 auto;padding:28px 16px calc(32px + env(safe-area-inset-bottom))}
+h1{margin:0 0 6px;font-size:24px;line-height:1.25}
+p{margin:0 0 16px;overflow-wrap:anywhere}
+.dim{color:var(--dim)}
+.note{margin-top:10px;padding:12px 14px;border:1px solid var(--bad);border-radius:12px;color:var(--bad)}
+ul{margin:0 0 16px;padding:0;list-style:none;border:1px solid var(--line);border-radius:14px;background:var(--card);overflow:hidden}
+li+li{border-top:1px solid var(--line)}
+li button{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 14px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+li span{flex:1;min-width:0;overflow-wrap:anywhere}
+li small{color:var(--dim);font-size:14px}
+i{display:flex;align-items:flex-end;gap:2px;height:16px}
+i b{width:4px;border-radius:1px;background:var(--line)}
+i b.on{background:var(--warm)}
+label{display:block;margin:0 0 14px;color:var(--dim);font-size:15px}
+input:not([type=checkbox]){display:block;width:100%;min-height:50px;margin-top:4px;padding:8px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text);font:inherit}
+label.check{display:flex;align-items:center;gap:10px;min-height:44px;margin:-6px 0 8px;color:var(--text)}
+input[type=checkbox]{width:22px;height:22px;margin:0;accent-color:var(--warm)}
+.go{display:block;width:100%;min-height:52px;margin:0 0 10px;padding:12px;border:1px solid var(--warm);border-radius:12px;background:var(--warm);color:#251500;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}
+.link{display:block;width:100%;min-height:48px;padding:10px;border:0;background:none;color:var(--warm);font:inherit;text-align:center;text-decoration:none;cursor:pointer}
+dl{margin:0 0 16px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+dt{color:var(--dim);font-size:15px}
+dd{margin:0 0 12px;font-size:20px;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
+dd:last-child{margin:0}
+.wait{width:44px;height:44px;margin:32px auto;border:4px solid var(--line);border-top-color:var(--warm);border-radius:50%;animation:turn 1.2s linear infinite}
+@keyframes turn{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.wait{animation-duration:6s}}
+:focus-visible{outline:2px solid var(--warm);outline-offset:-2px}
+</style>
+</head>
+<body>
+<main>
+<section id="list">
+<h1>Подключим лампу к WiFi</h1>
+<p class="dim">Выберите домашнюю сеть. Лампа работает только в диапазоне 2,4 ГГц.</p>
+<p class="note" id="lost" hidden></p>
+<ul id="nets"></ul>
+<button class="link" id="again">Искать ещё раз</button>
+<button class="link" id="other">Моей сети нет в списке</button>
+<button class="link" id="skip">Пользоваться без WiFi</button>
+<button class="link" id="reset" hidden>Забыт пароль панели</button>
+<a class="link" id="panel" href="/?panel" hidden>Открыть панель лампы</a>
+</section>
+<form id="ask" hidden>
+<h1 id="title"></h1>
+<p class="note" id="wrong" role="alert" hidden></p>
+<label id="named">Имя сети<input id="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+<label id="secret">Пароль WiFi<input id="pass" type="password" maxlength="63" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+<label class="check" id="see"><input type="checkbox" id="show">Показать пароль</label>
+<button class="go">Подключить</button>
+<button class="link" type="button" id="back">К списку сетей</button>
+</form>
+<section id="wait" hidden>
+<h1>Подключаю</h1>
+<div class="wait"></div>
+<p class="dim">Обычно это занимает меньше полминуты. Если телефон отключится от сети лампы, смотрите на саму лампу: она покажет, что получилось.</p>
+</section>
+<section id="done" hidden>
+<h1>Готово, лампа в сети</h1>
+<p class="dim">Верните телефон в домашний WiFi и откройте в браузере один из адресов. Запишите их или сделайте снимок экрана.</p>
+<dl><dt>Адрес</dt><dd id="name"></dd><dt>Если не открылся</dt><dd id="ip"></dd><dt class="key">Пароль панели</dt><dd class="key" id="key"></dd></dl>
+</section>
+<section id="alone" hidden>
+<h1>Лампа работает без WiFi</h1>
+<p class="dim">Чтобы управлять ею с телефона, подключайтесь к сети лампы. Часы без интернета не знают времени, а магазин эффектов недоступен.</p>
+<dl><dt>Адрес в сети лампы</dt><dd>192.168.4.1</dd><dt class="key">Пароль панели</dt><dd class="key" id="key2"></dd></dl>
+<a class="go" href="/?panel">Открыть панель</a>
+</section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const parts = ["list", "ask", "wait", "done", "alone"];
+const WRONG = {
+  password: "Роутер не принял пароль. Проверьте раскладку и заглавные буквы.",
+  notfound: "Лампа не видит такую сеть. Проверьте имя и включён ли на роутере диапазон 2,4 ГГц.",
+  noanswer: "Роутер не ответил. Поднесите лампу ближе к нему и попробуйте ещё раз."
+};
+let state = {nets: []}, shown = "list", locked = true, sentAt = 0;
+
+function go(part) {
+  shown = part;
+  for (const p of parts) $(p).hidden = p !== part;
+  scrollTo(0, 0);
+}
+
+const post = (path, fields) => fetch("/setup/" + path, {method: "POST", body: new URLSearchParams(fields)});
+
+// `net` null: the name is typed too, and whether it has a password is unknown.
+function choose(net, why) {
+  locked = !net || !!net[2];
+  $("title").textContent = net ? net[0] : "Другая сеть";
+  $("ssid").value = net ? net[0] : "";
+  $("named").hidden = !!net;
+  $("secret").hidden = $("see").hidden = !locked;
+  $("wrong").hidden = !why;
+  $("wrong").textContent = why || "";
+  go("ask");
+  if (!net) $("ssid").focus();
+  else if (locked) $("pass").focus();
+}
+
+function draw() {
+  const items = state.nets.map(net => {
+    const li = document.createElement("li"), button = document.createElement("button"), name = document.createElement("span"),
+      bars = document.createElement("i");
+    // The names are the neighbours' own words: text, never markup.
+    name.textContent = net[0];
+    for (let n = 1; n < 5; n++) {
+      const b = document.createElement("b");
+      b.style.height = n * 4 + "px";
+      if (n <= net[1]) b.className = "on";
+      bars.append(b);
+    }
+    bars.setAttribute("role", "img");
+    bars.setAttribute("aria-label", "сигнал " + net[1] + " из 4");
+    button.append(name);
+    if (!net[2]) {
+      const open = document.createElement("small");
+      open.textContent = "без пароля";
+      button.append(open);
+    }
+    button.append(bars);
+    button.onclick = () => { $("pass").value = ""; choose(net); };
+    li.append(button);
+    return li;
+  });
+  if (!items.length) {
+    const li = document.createElement("li"), button = document.createElement("button");
+    button.textContent = state.scan ? "Ищу сети…" : "Сетей не слышно";
+    button.disabled = true;
+    li.append(button);
+    items.push(li);
+  }
+  $("nets").replaceChildren(...items);
+  $("again").textContent = state.scan ? "Ищу сети…" : "Искать ещё раз";
+  $("again").disabled = !!state.scan;
+  $("reset").hidden = !state.help || state.panel !== null;
+  $("panel").hidden = !state.help;
+  $("skip").hidden = !!state.help;
+  for (const k of document.querySelectorAll(".key")) k.hidden = state.panel === null;
+  $("key").textContent = $("key2").textContent = state.panel || "";
+  $("name").textContent = "http://" + state.lamp + ".local";
+  $("ip").textContent = "http://" + state.ip;
+}
+
+async function poll() {
+  try {
+    const answer = await fetch("/setup/state", {signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined});
+    const fresh = await answer.json(), same = JSON.stringify(fresh) === JSON.stringify(state);
+    state = fresh;
+    if (!same) draw();
+    $("lost").hidden = true;
+    // Not the verdict on the network before this one.
+    if (shown === "wait" && Date.now() - sentAt > 1000) {
+      if (state.outcome === "joined") go("done");
+      else if (WRONG[state.outcome]) {
+        const name = $("ssid").value;
+        choose(state.nets.find(n => n[0] === name) || [name, 0, locked], WRONG[state.outcome]);
+      }
+    }
+  } catch (e) {
+    $("lost").textContent = "Нет связи с лампой. Проверьте, что телефон подключён к её сети.";
+    $("lost").hidden = false;
+  }
+  setTimeout(poll, 1500);
+}
+
+$("again").onclick = () => post("ask", {what: "scan"}).then(() => { state.scan = 1; draw(); });
+$("other").onclick = () => { $("pass").value = ""; choose(null); };
+$("back").onclick = () => go("list");
+$("skip").onclick = () => post("ask", {what: "skip"}).then(() => go("alone"));
+$("reset").onclick = async () => {
+  if (!confirm("Пароль панели станет таким же, как пароль сети лампы. Продолжить?")) return;
+  await post("ask", {what: "panel"});
+};
+$("show").onchange = () => { $("pass").type = $("show").checked ? "text" : "password"; };
+$("ask").onsubmit = async event => {
+  event.preventDefault();
+  const ssid = $("ssid").value, pass = locked ? $("pass").value : "";
+  let why = "";
+  if (!ssid) why = "Введите имя сети.";
+  else if (pass ? pass.length < 8 : locked && $("named").hidden) why = "В пароле WiFi не меньше 8 символов.";
+  if (!why) {
+    try {
+      const answer = await post("join", {ssid, pass});
+      if (!answer.ok) why = "Лампа не приняла эти имя и пароль: в пароле от 8 до 63 латинских букв, цифр и знаков.";
+    } catch (e) { why = "Нет связи с лампой. Проверьте, что телефон подключён к её сети."; }
+  }
+  if (why) {
+    $("wrong").textContent = why;
+    $("wrong").hidden = false;
+    return;
+  }
+  sentAt = Date.now();
+  go("wait");
+};
+poll();
+</script>
+</body>
+</html>

@@ -257,7 +257,9 @@ def page_model(root):
                  + len(re.findall(r"\bb\.Log\(\w+,\s*(?:wifi|mqtt)Log\(\)", webui)) * topic_bytes)
     push_log_total = (len(re.findall(r"\.update\(\w+,\s*log\(\)\)", webui)) * log_bytes
                       + len(re.findall(r"\.update\(\w+,\s*(?:wifi|mqtt)Log\(\)\)", webui)) * topic_bytes)
-    fx = effects(root)
+    # The matrix check is in the registry table but in no list (Registry::service).
+    registered = effects(root)
+    fx = [f for f in registered if f[1] != "System"]
     cats = categories(root)
     names = dict(cats)
     shown = [c for c, _ in cats if any(fc == c for _, fc, _ in fx)]  # empty categories are not offered
@@ -300,7 +302,7 @@ def page_model(root):
     # pushLog: journal + 2 status strings + 2 LEDs, then a copy in the WS queue
     push_packet = 24 + push_log_total + 3 * 16 + 2 * 80 + 2 * 12
     largest = max(shown, key=lambda c: sum(1 for _, fc, _ in fx if fc == c))
-    catalogue = (len(fx), len(shown), names[largest], sum(1 for _, fc, _ in fx if fc == largest))
+    catalogue = (len(registered), len(shown), names[largest], sum(1 for _, fc, _ in fx if fc == largest))
     return log_bytes, log_widgets, per_effect, worst, push_packet, catalogue, mqtt_model(fx, cats)
 
 

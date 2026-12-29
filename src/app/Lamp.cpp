@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <new>
 
 #include "Defaults.h"
 #include "Keys.h"
@@ -169,6 +170,26 @@ namespace app
         const uint16_t dtMs = uint16_t(elapsed > kMaxStepMs ? kMaxStepMs : elapsed);
         core::Frame frame = frameOf();
 
+        if (renderGuide(frame, dtMs))
+        {
+            const uint8_t percent = std::min(kGuideMax, std::max(kGuideMin, brightnessPercent_));
+            hal::ledDriver().show(core::limitBrightness(pixels_, kPixelCount, core::gammaCorrect(percent), currentLimitMa_),
+                                  hal::Output::Light);
+            dark_ = false;
+            countFrame(nowMs);
+            return;
+        }
+
+        if (checking_.load(std::memory_order_relaxed))
+        {
+            checkMs_ = uint16_t(checkMs_ + dtMs);
+            if (checkMs_ >= kMatrixTestMs) checking_.store(false, std::memory_order_relaxed);
+        }
+        else
+        {
+            checkMs_ = 0;
+        }
+
         syncRequests();
         hal::wallClock().now(core::envWritable().clock);
 
@@ -240,6 +261,38 @@ namespace app
         hal::ledDriver().show(allowed, hal::Output::Light, asked ? uint8_t(level) : uint8_t(0));
         if (effectsOwn != nullptr) memcpy(static_cast<void*>(pixels_), effectsOwn, sizeof(pixels_));
         countFrame(nowMs);
+    }
+
+    void Lamp::guide(Scene scene, const char* a, const char* b)
+    {
+        if (guide_ == nullptr) guide_.reset(new (std::nothrow) Guide());
+        if (guide_ == nullptr) return; // the page on the phone says the same
+        guideOver_ = false;
+        guide_->show(scene, a, b);
+    }
+
+    bool Lamp::renderGuide(core::Frame& f, uint16_t dtMs)
+    {
+        if (guide_ == nullptr) return false;
+        if (!guideOver_ && guide_->render(f, dtMs)) return true;
+
+        guide_.reset();
+        f.clear();
+        // Whatever was asked for meanwhile is taken up here, in the dark: a
+        // change left pending by the fade the guide cut short would otherwise
+        // wait for the end of a fade-out that never comes.
+        if (pending_ != nullptr) activate(pending_);
+        pending_ = nullptr;
+        litOn_ = isOn();
+        startTransition(litOn_ ? Transition::FadingIn : Transition::None);
+        return false;
+    }
+
+    bool Lamp::consumeHelp()
+    {
+        const bool was = help_;
+        help_ = false;
+        return was;
     }
 
     void Lamp::countFrame(uint32_t nowMs)
@@ -342,9 +395,12 @@ namespace app
 
     void Lamp::syncRequests()
     {
-        const bool dawn = routine_.dawn();
-        const bool wantOn = dawn || wantOn_.load(std::memory_order_relaxed);
-        const core::EffectInfo* wantEffect = wantEffect_.load(std::memory_order_relaxed);
+        const core::EffectInfo* check =
+            checking_.load(std::memory_order_relaxed) ? core::Registry::service(core::fnv1a("Тест")) : nullptr;
+        // Somebody has just asked for the check; the dawn waits its 24 s.
+        const bool dawn = check == nullptr && routine_.dawn();
+        const bool wantOn = check != nullptr || dawn || wantOn_.load(std::memory_order_relaxed);
+        const core::EffectInfo* wantEffect = check != nullptr ? check : wantEffect_.load(std::memory_order_relaxed);
         if (dawn)
             if (const core::EffectInfo* sunrise = core::Registry::byId(core::Routine::kDawnEffect); sunrise != nullptr)
                 wantEffect = sunrise;
@@ -490,7 +546,7 @@ namespace app
         effect_ = nullptr;
 
         info_ = info;
-        guest_ = routine_.dawn();
+        guest_ = routine_.dawn() && info->category() != core::Category::System; // not the matrix check
         resetRenderCost();
         if (activating_ != nullptr) activating_(info->id());
         core::Effect* fresh = info->construct(arena_);
@@ -559,6 +615,7 @@ namespace app
         lastInCategory_[uint8_t(info->category())].store(info, std::memory_order_relaxed);
         markChanged();
         wantEffect_.store(info, std::memory_order_relaxed);
+        checking_.store(false, std::memory_order_relaxed);
     }
 
     bool Lamp::selectEffect(const char* name)
@@ -592,10 +649,7 @@ namespace app
             selectEffect(marked.next(e)); // none: the only favourite is on already
             return;
         }
-        // Diagnostics are not something to stumble on by touch.
-        do e = core::Registry::next(e);
-        while (e != selectedEffect() && e->category() == core::Category::System);
-        selectEffect(e);
+        selectEffect(core::Registry::next(e));
     }
 
     core::Favourites Lamp::favourites() const
@@ -673,11 +727,11 @@ namespace app
         const bool busy = ownerBusy_.load(std::memory_order_relaxed);
         if (busy) ownerBusy_.store(false, std::memory_order_relaxed);
 
-        // A countdown lives in the effect and would be lost with it, and a
-        // matrix test stays until the owner has seen enough.
+        // A countdown lives in the effect and would be lost with it, and the
+        // matrix check and the guide are being looked at.
         const core::EffectInfo* e = selectedEffect();
         const bool run = !busy && isOn() && !overriding_ && e != nullptr &&
-            e->category() != core::Category::System && e->id() != core::fnv1a("Таймер") &&
+            guide_ == nullptr && !checking_.load(std::memory_order_relaxed) && e->id() != core::fnv1a("Таймер") &&
             // A change goes through black: not for somebody falling asleep or waking up.
             !routine_.fading() && !routine_.dawn();
         if (!carousel_.due(nowMs, carouselMinutes_, run)) return;
@@ -692,6 +746,7 @@ namespace app
     void Lamp::setPower(bool on)
     {
         routine_.touch(); // also when nothing changes: "on" to a lamp fading out
+        checking_.store(false, std::memory_order_relaxed);
         if (isOn() == on) return;
         wantOn_.store(on, std::memory_order_relaxed);
         hal::storage().setInt(app::keys::kPower, on ? 1 : 0);
@@ -730,6 +785,18 @@ namespace app
     void Lamp::handle(hal::Gesture g, uint32_t nowMs)
     {
         if (g != hal::Gesture::None) handledMs_ = nowMs | 1;
+        if (g == hal::Gesture::Help)
+        {
+            help_ = true;
+            return;
+        }
+        // The first touch only clears the pictures away: they are in front of
+        // the lamp, and nothing behind them should change unseen.
+        if (guide_ != nullptr)
+        {
+            if (g == hal::Gesture::Click) endGuide();
+            return;
+        }
         const bool holding = g == hal::Gesture::HoldTick || g == hal::Gesture::HoldEnd;
         if (holding && holdAnswered_) return;
         // Whatever the touch would have done, on a lamp that is being called
@@ -768,7 +835,10 @@ namespace app
             if (isOn() && routine_.looksOff()) routine_.touch();
             else togglePower();
             break;
-        case hal::Gesture::DoubleClick: nextEffect();
+        case hal::Gesture::DoubleClick:
+            // On a dark lamp the change would go unseen; it lights up instead.
+            if (isOn()) nextEffect();
+            else setPower(true);
             break;
         case hal::Gesture::TripleClick: pressBeacon();
             break;
@@ -777,6 +847,13 @@ namespace app
             // dimming never means going all the way up first.
             holdDirection_ = int8_t(-holdDirection_);
             lastHoldStepMs_ = nowMs;
+            if (!isOn())
+            {
+                // A night light, growing for as long as the finger stays.
+                holdDirection_ = 1;
+                setBrightness(kNightPercent);
+                setPower(true);
+            }
             break;
         case hal::Gesture::HoldTick:
             {

@@ -19,6 +19,7 @@
 
 #include "SettingsWs.h"
 #include "RoutineMenu.h"
+#include "SetupRoutes.h"
 #ifdef LAMP_MODULES
 #include "ModuleRoutes.h"
 #include "StorePage.h"
@@ -515,6 +516,7 @@ namespace net::web
                 mem += ESP.getMaxAllocHeap();
 #endif
                 b.Paragraph(kIdMem, "Память, байт", mem);
+                if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
 
 #ifdef LAMP_MODULES
                 // The warning is in the label: a paragraph of its own is 200 B more
@@ -581,6 +583,7 @@ namespace net::web
         // is the only one the clock and the sunrise can have.
         settings.rtc.onSync([](uint32_t unixSeconds) { hal::wallClock().suggest(unixSeconds); });
         settings.begin();
+        settings.http().addHandler(new SetupPortal());
 #ifdef LAMP_MODULES
         addModuleRoutes(settings);
         addStorePage(settings);

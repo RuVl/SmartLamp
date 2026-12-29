@@ -45,7 +45,7 @@ namespace core
         Blends,     // Переливы: colour flowing - noise, stained glass
         Simulation, // Симуляции: life, sand
         Text,       // Текст и время: running text, clocks, timers
-        System,     // Система: diagnostics, test patterns
+        System,     // Система: diagnostics. Never offered: see Registry::service()
     };
 
     constexpr uint8_t kCategoryCount = uint8_t(Category::System) + 1;
@@ -82,7 +82,8 @@ namespace core
         [[nodiscard]] const EffectDesc& desc() const { return *desc_; }
         Effect* construct(void* storage) const { return flashRead(desc_->construct)(storage); }
 
-        // The following entry in catalogue order; nullptr after the last.
+        // The following entry in catalogue order; nullptr after the last one
+        // the owner may pick.
         [[nodiscard]] const EffectInfo* next() const;
 
     private:
@@ -102,6 +103,10 @@ namespace core
 #endif
     constexpr uint16_t kEffectCapacity = EFFECT_CAPACITY;
 
+    // What the owner picks from: everything below is about that catalogue.
+    // Category::System is not part of it. Its effects are the firmware's own
+    // tools, so no list, no count, no name lookup and no "next effect" ever
+    // shows one; service() is the only way to them.
     class Registry
     {
     public:
@@ -132,8 +137,11 @@ namespace core
         // Position in the whole catalogue; nullptr past the end.
         static const EffectInfo* at(uint16_t index);
 
-        // What to show when nothing (valid) was chosen: the first effect that
-        // is not a diagnostic.
+        // An effect of Category::System, by id. nullptr if there is none.
+        static const EffectInfo* service(uint32_t id);
+
+        // What to show when nothing (valid) was chosen: the first effect. A
+        // diagnostic only in a firmware that has nothing else.
         static const EffectInfo* fallback();
 
         // Neighbours in catalogue order, wrapping at both ends.
@@ -157,6 +165,7 @@ namespace core
     private:
         static EffectInfo table_[kEffectCapacity];
         static uint16_t count_;
+        static uint16_t offered_; // without Category::System, which sorts last
         static bool overflow_;
 
         friend class EffectInfo;

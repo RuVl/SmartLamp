@@ -9,6 +9,7 @@
 #include "Ota.h"
 #include "RawFrame.h"
 #include "SelfUpdate.h"
+#include "Setup.h"
 #include "WebUi.h"
 #include "Wifi.h"
 #include "app/Lamp.h"
@@ -135,6 +136,7 @@ namespace net
         web::begin();
         mqtt::begin();
         rawframe::begin();
+        setup::begin();
 #ifdef LAMP_MODULES
         update::begin();
 #endif
@@ -144,6 +146,7 @@ namespace net
     {
         watchStall(nowMs);
         wifi::tick();
+        setup::tick(nowMs);
 #ifdef LAMP_MODULES
         update::tick(nowMs);
         if (!update::light())

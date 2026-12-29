@@ -3,7 +3,9 @@
 #include <ArduinoOTA.h>
 
 #include "Config.h"
+#include "FirstRun.h"
 #include "Log.h"
+#include "Setup.h"
 #include "app/Lamp.h"
 #include "hal/Storage.h"
 
@@ -42,9 +44,17 @@ namespace net::ota
     void start()
     {
         if (g_started) return;
+        const String own = setup::accessPointPassword();
+        const char* pass = firstrun::otaPassword(LAMP_OTA_PASS, own.c_str());
+        if (pass == nullptr)
+        {
+            // Anybody on the home network could flash the lamp.
+            logWarn(F("OTA: пароль общеизвестный, приём по espota выключен; прошивка через панель работает"));
+            return;
+        }
         g_started = true;
-        ArduinoOTA.setPassword(LAMP_OTA_PASS);
-        // No mDNS. It joins the multicast group on every interface, the access
+        ArduinoOTA.setPassword(pass);
+        // Not its own mDNS (net/Mdns.h is ours). That one joins the multicast group on every interface, the access
         // point's included, and when the AP goes away right after the station
         // comes up, lwIP's IGMP timer still reports for the deleted interface
         // through a dangling link-output pointer: Exception (0) in sys context

@@ -29,6 +29,11 @@ namespace net
     // The address the broker last knew the lamp under. Not in the panel.
     constexpr size_t kMqttAddress = "mqtt_addr"_h;
     constexpr size_t kPanelPass = "panel_pass"_h;
+    // The password of the lamp's own network (net/FirstRun.h). Not in the panel.
+    constexpr size_t kApPass = "ap_pass"_h;
+    // 1: a new lamp that has never been on a network; 2: has been, or its owner
+    // chose to do without. Absent on lamps older than the first-start guide.
+    constexpr size_t kSetup = "setup"_h;
 
     // The self-update (SelfUpdate.cpp).
     constexpr size_t kUpdateAuto = "update_auto"_h;     // the owner's switch
@@ -89,6 +94,7 @@ namespace net
     constexpr size_t kIdStoreMem = "ui_store_mem"_h;
     constexpr size_t kIdStoreNote = "ui_store_note"_h;
     constexpr size_t kIdDeveloper = "ui_developer"_h;
+    constexpr size_t kIdCheck = "ui_check"_h;
 
     constexpr size_t kIdService = "ui_service"_h;
 
