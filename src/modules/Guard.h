@@ -5,8 +5,9 @@
 //
 // Two crashes in a row under the same module switch that module off. When
 // nobody can be blamed - different effects, a built-in one, a crash before any
-// effect ran - the lamp starts once without modules, so that whichever it was
-// can be removed. Pure logic: Store.cpp keeps the record in RTC memory, which a
+// effect ran - the lamp starts once without modules and with a plain effect
+// instead of the chosen one (app/Start.h), so that whichever it was can be
+// removed. Pure logic: Store.cpp keeps the record in RTC memory, which a
 // reset leaves alone and power loss fills with noise.
 
 #include <stdint.h>
@@ -23,6 +24,16 @@ namespace modules
     constexpr uint32_t kGuardMagic = 0x4D4F4500;
     constexpr uint8_t kMaxCrashes = 2;
 
+    // How a run ended, from the next one's side. The chip tells exceptions and
+    // watchdogs (reasons 1 to 3), but a restart by abort(), a failed `new`, an
+    // assert or the core's stack check looks like one asked for (4). The core
+    // calls custom_crash_callback() on those, and that leaves kCrashMark behind.
+    constexpr uint32_t kCrashMark = 0x44454144;
+    inline bool endedInCrash(uint32_t resetReason, uint32_t mark)
+    {
+        return (resetReason >= 1 && resetReason <= 3) || mark == kCrashMark;
+    }
+
     struct GuardAction
     {
         enum Kind : uint8_t { LoadAll, SwitchOff, SkipAll };
@@ -32,8 +43,8 @@ namespace modules
         bool operator==(const GuardAction& o) const { return kind == o.kind && effect == o.effect; }
     };
 
-    // Called once per boot, before any module code runs. `crashed`: the
-    // previous run ended in an exception or a watchdog reset.
+    // Called once per boot, before any module code runs. `crashed`:
+    // see endedInCrash().
     inline GuardAction guardBoot(GuardRecord& r, bool crashed, bool (*isModule)(uint32_t effect))
     {
         const bool valid = (r.tag & 0xFFFFFF00) == kGuardMagic;

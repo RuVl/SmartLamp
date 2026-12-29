@@ -350,6 +350,13 @@ namespace sim
         memcpy(&header_, piece_.data(), kHeaderSize);
         if (const char* why = reason(judge(header_, kExports, kLampArena))) return why;
         if (builtin_.count(header_.id)) return "этот эффект уже есть в прошивке";
+        if (const uint32_t installed = find(header_.id, 0); installed != 0 && !developer())
+        {
+            const Header h = header(installed);
+            const std::string state = stateOf(installed, h);
+            if (header_.version < h.version && (state == "ok" || state == "off"))
+                return "на лампе уже более новая версия эффекта";
+        }
         target_ = options_.noSpace ? 0 : place(header_.size);
         if (target_ == 0) return "не хватает места";
         crc_ = kCrcStart;

@@ -268,7 +268,7 @@ int main(int argc, char** argv)
         http.close();
         reexec(argc, argv, dir, why);
     });
-    app::lamp().begin();
+    app::lamp().begin(store.skipped());
     if (options.fresh)
     {
         char shown[64 + net::firstrun::kPasswordLength / net::firstrun::kGroup];

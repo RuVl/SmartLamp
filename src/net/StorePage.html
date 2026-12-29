@@ -79,6 +79,8 @@ dialog .row button{flex:1}
 const STORE_URL = "__STORE_URL__";
 const PIECE = 1056, TRAILER = 384; // the module file, src/modules/Format.h
 const MAX_FILE = 64 * 1024;
+const STUCK_MS = 45000; // no window waits longer than this without a step forward
+const BACK_MS = 60000;  // a restart takes seconds, finding the WiFi again may take more
 // The effects that were built in before the store.
 const MOVED = ["Лавовая лампа", "Костёр", "Свеча", "Угли", "Дождь на стекле", "Небо за окном",
   "Северное сияние", "Кот на окне", "Летняя ночь", "Листопад", "Ночной поезд", "Плющ"];
@@ -102,6 +104,8 @@ let moved = false;     // the storefront's address leads to another site
 
 // Words for the person. Anything else thrown is a fault of ours or the browser's.
 class Say extends Error {}
+// The lamp was lost on the way: how it ended is only known once it answers again.
+class Lost extends Say {}
 
 function el(tag, props, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
@@ -161,7 +165,7 @@ async function mustLook() {
     if (s) return s;
     await sleep(500 * (i + 1));
   }
-  throw new Say(LOST);
+  throw new Lost(LOST);
 }
 
 async function refresh() {
@@ -336,13 +340,32 @@ async function run(job) {
   if (busy) return;
   busy = true;
   let error = "", cancelled = false;
+  aim = null;
   try {
     cancelled = await job() === false;
   } catch (e) {
     if (!(e instanceof Say)) console.error(e);
     error = e instanceof Say ? e.message : "Что-то пошло не так. Обновите страницу и попробуйте снова.";
     removeEventListener("beforeunload", hold);
-    await ask({title: "Не получилось", kids: [el("p", {textContent: error})], no: "Понятно"});
+    let lost = e instanceof Lost;
+    while (await ask({title: "Не получилось", kids: [el("p", {textContent: error})], yes: lost && "Проверить снова", no: "Понятно"})) {
+      const step = work("Спрашиваем лампу");
+      step("Это несколько секунд.");
+      let s = await look().catch(() => null);
+      if (s && aim && aim.restart && (aim.gone.length || outcome(s))) { // written, but it may not have heard that it should start anew
+        await order("/module/restart", {});
+        s = await comeBack(step).catch(() => null);
+      }
+      if (!s || s.done) error = "Лампа пока не отвечает. Подождите минуту. Если не помогло, выключите её из розетки и включите снова.";
+      else {
+        lost = false;
+        error = outcome(s);
+        if (error) continue;
+        tellState();
+        await finished("Готово", ["Лампа снова на связи, всё получилось."]);
+        break;
+      }
+    }
   }
   tell({type: "result", ok: !error && !cancelled, error, cancelled});
   busy = false; // the person may be tapping the next one already
@@ -351,6 +374,19 @@ async function run(job) {
 }
 
 const hold = e => e.preventDefault();
+
+let aim = null; // what the lamp should have in the end: {add: [items], gone: [modules], restart: still to do}
+
+// Empty if the lamp has all that was wanted, or what it has not.
+function outcome(s) {
+  const has = i => s.list.some(m => m.id === i.id && m.state === "ok" && (!i.version || m.version === i.version));
+  if (!aim) return "Лампа снова на связи. Повторите ещё раз.";
+  const missing = aim.add.filter(i => !has(i)), left = aim.gone.filter(i => s.list.some(m => m.id === i.id));
+  if (!missing.length && !left.length) return "";
+  return "Лампа снова на связи, прежние эффекты целы." +
+    (missing.length ? " Не установлено: " + missing.map(i => quote(i.name)).join(", ") + "." : "") +
+    (left.length ? " Не удалено: " + left.map(i => quote(i.name)).join(", ") + "." : "") + " Повторите ещё раз.";
+}
 
 // ----------------------------------------------------------- catalogue ----
 
@@ -531,6 +567,7 @@ async function enable(id) {
   if (!await ask({title: "Включить " + quote(m.name) + " снова?", yes: "Включить", no: "Отмена", kids: [
     el("p", {textContent: "Лампа отключила его после двух сбоев подряд. Если сбои повторятся, она отключит его опять."}),
     el("p", {className: "dim", textContent: "Лампа перезапустится, это несколько секунд."})]})) return false;
+  aim = {add: [{id, name: m.name}], gone: []};
   const step = work("Включаем " + quote(m.name));
   await order("/module/enable", {id});
   const after = await comeBack(step);
@@ -543,6 +580,7 @@ async function enable(id) {
 // connection changes nothing; removals; uploads; one restart. The place of what
 // was removed is free only after a restart, so a full lamp needs one between.
 async function change(gone, items, title) {
+  aim = {add: items, gone};
   const step = work(title);
   addEventListener("beforeunload", hold);
   for (const [n, i] of items.entries()) {
@@ -551,10 +589,12 @@ async function change(gone, items, title) {
   }
   const total = items.reduce((n, i) => n + i.data.length, 0), failed = [];
   let done = 0, changed = false, freed = false, lost = null;
-  const settle = async () => { // what has been written shows up only after this
+  const settle = async wait => { // what has been written shows up only after this
+    aim.restart = true;
     await order("/module/restart", {});
     changed = freed = false;
-    return comeBack(step);
+    await comeBack(step, wait);
+    aim.restart = false;
   };
   try {
     for (const m of gone) {
@@ -592,7 +632,7 @@ async function change(gone, items, title) {
     lost = e;
   }
   if (changed) try {
-    await settle();
+    await settle(lost ? 15000 : BACK_MS); // it is silent already: one more look, not another minute
   } catch (e) {
     lost = lost || e;
   }
@@ -633,7 +673,7 @@ async function order(path, query) {
 }
 
 async function erase(m) {
-  for (let i = 0; i < 40; i++) {
+  for (const wait = patience(STUCK_MS); !wait.over();) {
     const r = await lamp("POST", "/module/remove", {id: m.id, more: 1});
     if (r.status === 401) await askPassword();
     for (let k = 0; k < 10; k++) {
@@ -644,7 +684,22 @@ async function erase(m) {
       if (s.error) throw new Say("Не удалось удалить " + quote(m.name) + ": " + s.error + ".");
     }
   }
-  throw new Say("Не удалось удалить " + quote(m.name) + ". " + LOST);
+  throw new Lost("Не удалось удалить " + quote(m.name) + ". " + LOST);
+}
+
+// How long to go on waiting. A phone that slept in between has not waited: one look
+// counts for no more than it can take, both of its requests timed out.
+function patience(ms) {
+  let left = ms, seen = performance.now();
+  return {
+    renew() { left = ms; seen = performance.now(); },
+    over() {
+      const now = performance.now();
+      left -= Math.min(now - seen, 11000);
+      seen = now;
+      return left <= 0;
+    }
+  };
 }
 
 // A piece is taken when `next` in the lamp's state has moved past it. Answers
@@ -654,6 +709,18 @@ async function upload(item, progress) {
   const data = item.data, body = data.length - TRAILER;
   const last = body; // offset of the trailer
   let at = 0, before = 0, quiet = 0, clashes = 0, slow = 0, restarts = 0;
+  // Renewed by every piece the lamp takes, also of a file that goes again: that has
+  // its own limit. Well above what the lamp may need for a piece: up to 8 s of
+  // waiting for memory (Store.cpp) and then the signature.
+  const wait = patience(STUCK_MS);
+  // Small questions may get through where the pieces of a file do not, so an
+  // answer alone does not tell that there is something to wait for.
+  const stuck = (s, taken) => {
+    if (!wait.over()) return;
+    if (s && taken) throw new Lost("Лампа слишком долго записывает " + quote(item.name) + ".");
+    throw new Lost(s ? "Лампа отвечает, но файл до неё не доходит. Подойдите ближе к роутеру или к лампе. Прежние эффекты целы." :
+      "Лампа перестала отвечать на середине установки. Прежние эффекты целы.");
+  };
   progress(0);
   while (true) {
     const end = at === last ? data.length : Math.min(at + PIECE, body);
@@ -661,6 +728,7 @@ async function upload(item, progress) {
     if (r.status === 401) await askPassword();
     if (r.status === 202) {
       quiet = clashes = slow = 0;
+      wait.renew();
       progress(end);
       if (at !== last) {
         before = at;
@@ -673,22 +741,29 @@ async function upload(item, progress) {
     for (;;) {
       const s = await look();
       if (!s) {
-        if (++quiet > 12) throw new Say("Лампа перестала отвечать на середине установки. Прежние эффекты целы.");
+        stuck(s);
+        quiet++;
         await sleep(Math.min(300 * quiet, 2000));
         continue;
       }
-      if (s.error && at > 0) throw new Refused(hint(s.error)); // at 0 it may be an old one
-      if (at === last && s.next === 0 && s.list.some(m => m.id === item.id && m.version === item.version)) return;
-      if (s.next === at) {
+      // At 0 it may be an old one. After ten silent seconds the lamp forgets a file
+      // it has the beginning of: not a refusal, the file goes from the start.
+      const forgotten = at > 0 && /прервалась/.test(s.error);
+      if (s.error && at > 0 && !forgotten) throw new Refused(hint(s.error));
+      // Not after an error, and not a switched off copy: that is the one being replaced.
+      if (at === last && s.next === 0 && !s.error &&
+        s.list.some(m => m.id === item.id && m.version === item.version && m.state === "ok")) return;
+      stuck(s, r.status === 202);
+      if (s.next === at && !forgotten) {
         if (r.status === 202) { // taken, still being written or its signature checked
-          if (++clashes > 100) throw new Say("Лампа слишком долго записывает " + quote(item.name) + ".");
           await sleep(100);
           continue;
         }
-      } else if (at > 0 && s.next === before && ++slow < 30) { // still writing the piece before
+      } else if (at > 0 && s.next === before && !forgotten && ++slow < 30) { // still writing the piece before
         await sleep(100);
         continue;
       } else if (s.next === end && at !== last) { // taken, only the answer got lost
+        wait.renew();
         before = at;
         at = end;
         progress(at);
@@ -700,22 +775,25 @@ async function upload(item, progress) {
         at = before = slow = 0;
         progress(0);
       }
-      if (r.status !== 0 && ++clashes > 100) throw new Say("Лампа не принимает файл " + quote(item.name) + ".");
+      // 409: busy with the piece it has, which has the limit above.
+      if (r.status !== 0 && r.status !== 409 && ++clashes > 20) throw new Say("Лампа не принимает файл " + quote(item.name) + ".");
       await sleep(60);
       break;
     }
   }
 }
 
-async function comeBack(step) {
+async function comeBack(step, ms = BACK_MS) {
   step("Лампа перезапускается…");
   await sleep(2000); // until it goes down it still answers
-  for (const end = Date.now() + 90000; Date.now() < end;) {
+  const wait = patience(ms), hurry = patience(15000);
+  while (!wait.over()) {
     const s = await look();
     if (s && !s.done) return s;
+    if (hurry.over()) step("Лампа перезапускается дольше обычного, ждём ещё немного…");
     await sleep(700);
   }
-  throw new Say("Лампа не вернулась после перезапуска. Подождите минуту и обновите страницу. Если не помогло, выключите её из розетки и включите снова.");
+  throw new Lost("Лампа не вернулась после перезапуска. Подождите минуту и проверьте снова. Если не помогло, выключите её из розетки и включите снова.");
 }
 
 // --------------------------------------------------------------- start ----

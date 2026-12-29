@@ -14,7 +14,7 @@ namespace hal
         None,
         Click, // power on/off
         DoubleClick, // next effect
-        TripleClick, // ping the paired lamp (reserved, see docs/mqtt.md)
+        TripleClick, // greet the paired lamp (core/Beacon.h)
         HoldStart, // begin brightness adjustment
         HoldTick, // continue adjusting while held
         HoldEnd,

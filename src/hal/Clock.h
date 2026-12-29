@@ -1,13 +1,14 @@
 #pragma once
 // Wall-clock time for the effects (core::Clock).
 //
-// On the board: SNTP started by configTime() with a POSIX TZ string; until the
-// first answer from the server the time is not valid. In the simulator: the
-// host's local time, always valid.
+// On the board: SNTP; until the first answer from a server the time is not
+// valid, unless a browser with the panel open has told it. In the simulator:
+// the host's local time, always valid.
 //
-// The zone is a fixed offset from UTC, in minutes. No daylight saving: Russia
-// has had none since 2014, and a rule table would cost DRAM (see
-// ClockArduino.cpp); where the clocks change, the owner moves the offset.
+// The zone is a fixed offset from UTC, in minutes, plus the European Union's
+// summer hour where the owner asks for it. No other rules: Russia has had none
+// since 2014, and a rule table would cost DRAM (see ClockArduino.cpp); where
+// the clocks change on other days, the owner moves the offset.
 
 #include <stdint.h>
 
@@ -33,6 +34,14 @@ namespace hal
         virtual void begin(int16_t utcMinutes) = 0;
 
         virtual void setUtcOffset(int16_t utcMinutes) = 0;
+
+        // An hour more while the European Union has its summer time.
+        virtual void setSummerTime(bool eu) = 0;
+
+        // The time as a browser knows it, for a lamp without the internet. Not
+        // taken once a server has answered: that is the better clock. Safe
+        // from the panel's callback.
+        virtual void suggest(uint32_t unixSeconds) = 0;
 
         // Asks the time server again, now. For when the network has just come
         // up: SNTP started before WiFi fails its first lookups and backs off,

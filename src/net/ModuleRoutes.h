@@ -26,7 +26,8 @@ namespace net::web
     inline String moduleNote()
     {
         if (modules::skipped())
-            return F("Лампа дважды перезапустилась из-за сбоя. Эффекты из магазина не загружены до следующего запуска.");
+            return F("Лампа дважды перезапустилась из-за сбоя. До следующего запуска она светит белым, "
+                     "без будильника, смены эффектов и эффектов из магазина. Ваши настройки сохранены.");
         String s;
         for (uint32_t m = modules::nextInstalled(0); m != 0; m = modules::nextInstalled(m))
         {

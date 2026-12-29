@@ -68,7 +68,7 @@ class Panel:
         page = await self.load()
         txt = page.decode("utf-8", "replace")
         m = MEM_RE.search(txt)
-        complete = "Применить имя" in txt  # last widget of the last menu
+        complete = "Применить и перезагрузить" in txt  # last widget of the last menu
         row = [time.strftime("%H:%M:%S"), case, step] + (list(m.groups()) if m else ["", "", "", ""]) + [len(page), int(complete)]
         csvf.write(",".join(str(x if x is not None else "") for x in row) + "\n")
         log(f"[{case}/{step}] free={m.group(1) if m else '?'} blk={m.group(3) if m else '?'} cont={m.group(4) if m else '?'} page={len(page)} complete={complete}")

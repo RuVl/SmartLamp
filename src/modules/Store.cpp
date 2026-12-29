@@ -50,6 +50,8 @@ namespace modules
         // GuardRecord's place in RTC memory (Guard.h), past the first 128 bytes,
         // which belong to the OTA command.
         constexpr uint32_t kGuardSlot = 32;
+        constexpr uint32_t kCrashSlot = 35; // kCrashMark, if the last run ended so
+        static_assert(kGuardSlot + sizeof(GuardRecord) / 4 == kCrashSlot, "side by side");
         constexpr uint32_t kStableMs = 300000; // a crash may take minutes to come round
         GuardRecord g_guard;
         bool g_guardArmed = false;
@@ -160,8 +162,23 @@ namespace modules
 
         bool crashed()
         {
-            const uint32_t reason = ESP.getResetInfoPtr()->reason;
-            return reason == REASON_WDT_RST || reason == REASON_EXCEPTION_RST || reason == REASON_SOFT_WDT_RST;
+            uint32_t mark = 0, none = 0;
+            ESP.rtcUserMemoryRead(kCrashSlot, &mark, sizeof(mark));
+            ESP.rtcUserMemoryWrite(kCrashSlot, &none, sizeof(none));
+            return endedInCrash(ESP.getResetInfoPtr()->reason, mark);
+        }
+
+        bool whole(uint32_t address) { return (brokenByte(address) & brokenBit(address)) == 0; }
+
+        // Before anything asks for a module by its effect: that finds one copy.
+        void dropDoubles()
+        {
+            for (uint32_t m = nextInstalled(0); m != 0; m = nextInstalled(m))
+                while (const uint32_t other = find(word(m + offsetof(Header, id)), m))
+                {
+                    const bool keep = betterCopy(readHeader(m), whole(m), readHeader(other), whole(other));
+                    if (!overwrite(keep ? other : m, 0) || !keep) break;
+                }
         }
 
         void saveGuard() { ESP.rtcUserMemoryWrite(kGuardSlot, reinterpret_cast<uint32_t*>(&g_guard), sizeof(g_guard)); }
@@ -250,7 +267,7 @@ namespace modules
 
         core::Flash nameOf(uint32_t address, const Header& h)
         {
-            if ((brokenByte(address) & brokenBit(address)) == 0 && h.descOffset % 4 == 0 && h.descOffset <= h.size - 20)
+            if (whole(address) && h.descOffset % 4 == 0 && h.descOffset <= h.size - 20)
             {
                 const uint32_t name = word(address + h.descOffset); // EffectDesc::name
                 if (name >= address && name < address + h.size)
@@ -316,9 +333,18 @@ namespace modules
             }
             const core::EffectInfo* same = core::Registry::byId(s.header.id);
             if (same != nullptr && builtIn(*same)) return PSTR("этот эффект уже есть в прошивке");
+            // Signed once is signed forever: whoever stands between the lamp and
+            // the store could hand out an old version with a known fault. One
+            // that does not work here may be replaced by anything.
+            const uint32_t installed = find(s.header.id);
+            if (installed != 0 && !developer() && s.header.version < word(installed + offsetof(Header, version)))
+            {
+                const State state = describe(installed).state;
+                if (state == State::Ok || state == State::Off) return PSTR("на лампе уже более новая версия эффекта");
+            }
             // The registry's table is fixed. What does not fit into it would be
             // installed, take its flash and never be offered.
-            if (find(s.header.id) == 0 && catalogueSize() >= core::kEffectCapacity)
+            if (installed == 0 && catalogueSize() >= core::kEffectCapacity)
                 return PSTR("слишком много эффектов, удалите лишние");
             s.target = place(s.header.size);
             if (s.target == 0) return PSTR("не хватает места");
@@ -350,6 +376,10 @@ namespace modules
             const uint32_t to = s.target - kFlashBase + n * kChunkData;
             if (to % kSector == 0 && !ESP.flashEraseSector(to / kSector)) return PSTR("ошибка записи");
             if (!ESP.flashWrite(to, words, bytes)) return PSTR("ошибка записи");
+            // What was signed is what the CPU will run: a chip that wears out
+            // does not report a bit that failed to change.
+            for (uint32_t i = 0; i < bytes / 4; ++i)
+                if (word(kFlashBase + to + i * 4) != words[i]) return PSTR("ошибка записи");
             return nullptr;
         }
 
@@ -464,7 +494,7 @@ namespace modules
         State state = State::Ok;
         const core::EffectInfo* known = core::Registry::byId(h.id);
         const Verdict v = judge(h, exportCount(), EFFECT_ARENA_SIZE);
-        if (v == Verdict::Broken || (brokenByte(address) & brokenBit(address)) != 0) state = State::Broken;
+        if (v == Verdict::Broken || !whole(address)) state = State::Broken;
         else if (v != Verdict::Ok) state = State::Abi;
         else if (known != nullptr && builtIn(*known)) state = State::Builtin;
         else if (switchedOff(h.toggles)) state = State::Off;
@@ -476,6 +506,9 @@ namespace modules
         // Removed before the restart: nothing uses them now.
         for (uint32_t m = next(0, true); m != 0; m = next(m, true))
             if (word(m) == kLeaving) overwrite(m, 0);
+        for (uint32_t m = nextInstalled(0); m != 0; m = nextInstalled(m))
+            if (imageCrc(m, readHeader(m).size) != readHeader(m).imageCrc) brokenByte(m) |= brokenBit(m);
+        dropDoubles();
 
         const bool load = guard(); // counts the crash whatever happens next
         if (!syncTable())
@@ -486,7 +519,6 @@ namespace modules
         for (uint32_t m = nextInstalled(0); m != 0; m = nextInstalled(m))
         {
             const Header h = readHeader(m);
-            if (imageCrc(m, h.size) != h.imageCrc) brokenByte(m) |= brokenBit(m);
             const State state = describe(m).state;
             if (load && state == State::Ok)
                 core::Registry::add(*reinterpret_cast<const core::EffectDesc*>(m + h.descOffset));
@@ -585,6 +617,14 @@ namespace modules
     bool done() { return g_step == Step::Done; }
     const char* error() { return g_error; }
     bool skipped() { return g_skipped; }
+}
+
+// The core's hook, on its way to the restart after any crash it sees. A restart
+// that was asked for does not pass here. One store: whatever has just failed,
+// heap, flash or stack, must not be able to fail again.
+extern "C" void custom_crash_callback(rst_info*, uint32_t, uint32_t)
+{
+    RTC_USER_MEM[modules::kCrashSlot] = modules::kCrashMark;
 }
 
 #endif

@@ -45,6 +45,9 @@ namespace sim
     class ModuleStore
     {
     public:
+        // The last start was one too many: no modules now, and a plain effect.
+        bool skipped() const { return skipped_; }
+
         // Before app::lamp().begin(), which looks up the saved effect. `reboot`
         // restarts the simulated lamp and may not return.
         void begin(StoreOptions options, Boot boot, std::function<void(Boot)> reboot);

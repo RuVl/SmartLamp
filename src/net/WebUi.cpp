@@ -18,6 +18,7 @@
 #include "WebUi.h"
 
 #include "SettingsWs.h"
+#include "RoutineMenu.h"
 #include "SetupRoutes.h"
 #ifdef LAMP_MODULES
 #include "ModuleRoutes.h"
@@ -28,11 +29,13 @@
 #include "Log.h"
 #include "MemLog.h"
 #include "Mqtt.h"
+#include "SelfUpdate.h"
 #include "Wifi.h"
 #include "app/Keys.h"
 #include "app/Lamp.h"
 #include "core/Env.h"
 #include "core/Registry.h"
+#include "hal/Clock.h"
 #include "hal/Database.h"
 #include "hal/PowerOns.h"
 #include "hal/Storage.h"
@@ -55,6 +58,16 @@ namespace net::web
         uint8_t g_uiCategory = 0;
         uint8_t g_uiEffect = 0;
         uint8_t g_uiZone = 0;
+
+        // The journal, the memory and the cost of a frame: for whoever builds
+        // or mends lamps. To everyone else they look like something gone wrong,
+        // so they are a page of their own, on demand, until the restart. The bench firmware
+        // reads its figures off the page (tools/stress) and starts with them.
+#ifdef LAMP_MEMLOG
+        bool g_service = true;
+#else
+        bool g_service = false;
+#endif
 
         // The UTC offsets in use somewhere, in quarter hours, west to east.
         // The panel offers these; the lamp stores minutes, so the list can grow
@@ -88,10 +101,14 @@ namespace net::web
             WifiReconnect,
             MqttReconnect,
             Restart,
+            AskUpdate,
             AskErase,
             Erase
         };
         Pending g_pending = Pending::None;
+        // Apart from g_pending, so a button pressed right after typing the
+        // password does not take its place.
+        bool g_passwordEdited = false;
 
         // Heap low-water mark, sampled every loop. On 80 KB the peak is what
         // decides whether the panel, MQTT and the strip fit together.
@@ -99,6 +116,12 @@ namespace net::web
 
         uint32_t g_lastPushMs = 0;
         bool g_reloadPending = false;
+
+        // The page itself only says that an upload failed, and starts itself anew
+        // three seconds later: the reason waits until it listens again.
+        constexpr uint32_t kRefusedMs = 30000;
+        const __FlashStringHelper* g_refused = nullptr;
+        uint32_t g_refusedMs = 0;
 
         // Claims the right to send one unsolicited WebSocket message now.
         bool pushSlot()
@@ -257,25 +280,74 @@ namespace net::web
                 lamp.selectEffect(core::Registry::at(category, g_uiEffect));
         }
 
+        // A change here decides which of these widgets are shown, hence the
+        // page rebuilds. Values go by pointer: nothing is in the database
+        // until the owner touches it.
+        void buildFavourites(sets::Builder& b)
+        {
+            app::Lamp& lamp = app::lamp();
+            const core::EffectInfo* current = lamp.selectedEffect();
+            if (current == nullptr) return;
+            const core::Favourites marked = lamp.favourites();
+
+            bool on = marked.has(current->id());
+            if (!on && !marked.hasRoom())
+                b.Label(F("В избранном уже 16 эффектов"));
+            else if (b.Switch(kIdFavourite, F("В избранном"), &on) && lamp.setFavourite(on))
+                g_reloadPending = true;
+
+            uint8_t step = 0;
+            while (core::Carousel::kSteps[step] != lamp.carousel()) ++step;
+            if (b.Select(kIdCarousel, F("Менять эффекты"), F("Выкл;5 минут;15 минут;30 минут;60 минут"), &step) &&
+                step < sizeof(core::Carousel::kSteps))
+            {
+                lamp.setCarousel(core::Carousel::kSteps[step]);
+                g_reloadPending = true;
+            }
+            if (lamp.carousel() == 0) return;
+            if (marked.present() < 2)
+            {
+                b.Label(F("Добавьте в избранное хотя бы два"));
+                return;
+            }
+            bool shuffle = lamp.shuffle();
+            if (b.Switch(kIdShuffle, F("Вперемешку"), &shuffle)) lamp.setShuffle(shuffle);
+        }
+
+        // Nothing for a lamp without a pair: it has nobody to greet.
+        void buildBeacon(sets::Builder& b)
+        {
+            const bool called = app::lamp().beacon().calling();
+            if (!called && pairAddress().isEmpty()) return;
+            if (!called && !mqtt::connected())
+                b.Label(F("Привет не послать: нет связи"));
+            else if (b.Button(kIdBeacon, called ? F("Ответить на привет") : F("Послать привет")))
+                app::lamp().pressBeacon();
+        }
+
         void buildLampMenu(sets::Builder& b)
         {
             app::Lamp& lamp = app::lamp();
             GyverDBFile& db = hal::database();
-            sets::Menu menu(b, "Лампа");
+            sets::Menu menu(b, F("Лампа"));
 
-            if (b.Switch(app::keys::kPower, "Питание"))
+            if (b.Switch(app::keys::kPower, F("Питание")))
                 lamp.setPower(db.get(app::keys::kPower).toBool());
 
-            if (b.Slider(app::keys::kBrightness, "Яркость", 0, 100, 1, "%"))
+            // At night the slider still moves and is saved; say why the light does not follow.
+            if (b.Slider(app::keys::kBrightness, lamp.quiet() ? F("Яркость (сейчас тихие часы)") : F("Яркость"), 1, 100, 1, "%"))
                 lamp.setBrightness(uint8_t(db.get(app::keys::kBrightness).toInt()));
 
             buildEffectSelects(b);
+            buildFavourites(b);
+            sleepSelect(b);
+            buildBeacon(b);
 
             // Everything below comes from the effect's Param declarations. The keys
             // are the same ones Lamp reads the parameters back from at boot.
             if (lamp.hasParams())
             {
-                sets::Group group(b, "Параметры");
+                sets::Group group(b, F("Параметры"));
                 const uint32_t effect = lamp.effect()->id();
                 lamp.forEachParam([&](core::Param& p) { paramWidget(b, hal::paramKey(effect, p.key()), p); });
                 memlog::sampleStack();
@@ -287,7 +359,7 @@ namespace net::web
         // room there is for it, and an effect that has been switched off.
         void buildStoreGroup(sets::Builder& b)
         {
-            sets::Group group(b, "Эффекты");
+            sets::Group group(b, F("Эффекты"));
             const bool building = b.build.isBuild();
             b.Link(F("Магазин эффектов"), F("/store"));
 
@@ -301,11 +373,10 @@ namespace net::web
                     text += (bytes + 512) / 1024;
                     text += F(" КБ");
                 };
-                part(F("система "), u.firmware);
-                part(F(" · эффекты "), u.modules);
+                part(F("занято "), u.modules);
                 part(F(" · свободно "), u.free);
             }
-            b.Paragraph(kIdStoreMem, F("Память"), text);
+            b.Paragraph(kIdStoreMem, F("Место для эффектов"), text);
 
             // Crashed twice with nobody to blame: nothing to switch on again, the
             // next start loads the modules by itself.
@@ -319,9 +390,9 @@ namespace net::web
                 text = String();
                 if (building)
                 {
-                    text += F("«");
+                    text += F("Включить «");
                     text += fs(i.name);
-                    text += F("» отключён после двух сбоев. Включить снова");
+                    text += F("» после сбоя");
                 }
                 if (b.Button(i.id, text)) modules::requestEnable(i.id); // ends in a restart
             }
@@ -330,32 +401,37 @@ namespace net::web
 
         void buildWifiMenu(sets::Builder& b)
         {
-            sets::Menu menu(b, "WiFi");
-            if (b.Input(kWifiSsid, "Сеть (только 2,4 ГГц)")) trimVal(kWifiSsid);
-            if (b.Pass(kWifiPass, "Пароль")) trimVal(kWifiPass);
-            b.LED(kIdWifiLed, "Подключено", wifi::connected());
+            sets::Menu menu(b, F("WiFi"));
+            if (b.Input(kWifiSsid, F("Сеть (только 2,4 ГГц)"))) trimVal(kWifiSsid);
+            if (b.Pass(kWifiPass, F("Пароль"))) trimVal(kWifiPass);
             // Paragraph, not Label: a Label is one line on the right and the
-            // status with an IP, RSSI and a reason does not fit it.
-            b.Paragraph(kIdWifiState, "Состояние", wifi::status());
-            b.Log(kIdWifiLog, wifiLog());
-            if (b.Button(kIdWifiReconnect, "Переподключить")) g_pending = Pending::WifiReconnect;
+            // status with an address and a reason does not fit it.
+            b.Paragraph(kIdWifiState, F("Состояние"), wifi::status());
+            if (b.Button(kIdWifiReconnect, F("Подключить"))) g_pending = Pending::WifiReconnect;
         }
 
         void buildMqttMenu(sets::Builder& b)
         {
-            sets::Menu menu(b, "MQTT");
-            if (b.Input(kMqttHost, "Сервер")) trimVal(kMqttHost);
-            b.Number(kMqttPort, "Порт", nullptr, 1, 65535);
-            if (b.Input(kMqttUser, "Пользователь")) trimVal(kMqttUser);
-            if (b.Pass(kMqttPass, "Пароль")) trimVal(kMqttPass);
-            b.LED(kIdMqttLed, "Подключено", mqtt::connected());
-            b.Paragraph(kIdMqttState, "Состояние", mqtt::status());
-            b.Log(kIdMqttLog, mqttLog());
-            if (b.Button(kIdMqttReconnect, "Переподключить")) g_pending = Pending::MqttReconnect;
+            sets::Menu menu(b, F("MQTT"));
+            if (b.Input(kMqttHost, F("Сервер"))) trimVal(kMqttHost);
+            if (b.Number(kMqttPort, F("Порт"), nullptr, 1, 65535)) mqtt::repairPort();
+            if (b.Input(kMqttUser, F("Пользователь"))) trimVal(kMqttUser);
+            if (b.Pass(kMqttPass, F("Пароль"))) trimVal(kMqttPass);
+            b.Paragraph(kIdMqttState, F("Состояние"), mqtt::status());
+            if (b.Button(kIdMqttReconnect, F("Подключить"))) g_pending = Pending::MqttReconnect;
         }
 
-        // The "Состояние" line of "Система", as of the page build: reopening the
-        // menu refreshes it. Not pushed - riding on pushLog() would cost ~330 B
+        String timeText()
+        {
+            const core::Clock& clock = core::env().clock;
+            if (!clock.valid) return F("неизвестно");
+            char hhmm[8];
+            snprintf_P(hhmm, sizeof(hhmm), PSTR("%02u:%02u"), clock.hour, clock.minute);
+            return hhmm;
+        }
+
+        // The "Состояние" line of the master's page, as of the page build: reopening
+        // the menu refreshes it. Not pushed - riding on pushLog() would cost ~330 B
         // of the worst-case heap (tools/memory_budget.py) for a live number.
         String statusLine()
         {
@@ -366,18 +442,8 @@ namespace net::web
             info += WiFi.RSSI();
             info += F(" · ");
             info += app::lamp().fps();
-            info += F(" к/с · ");
-            const core::Clock& clock = core::env().clock;
-            if (clock.valid)
-            {
-                char hhmm[8];
-                snprintf_P(hhmm, sizeof(hhmm), PSTR("%02u:%02u"), clock.hour, clock.minute);
-                info += hhmm;
-            }
-            else
-            {
-                info += F("время не синхронизировано");
-            }
+            info += F(" к/с · время ");
+            info += timeText();
             // What the effect's render() takes of the 16.7 ms frame, average
             // and worst of the last seconds (app::Lamp::RenderCost).
             const app::RenderCost cost = app::lamp().renderCost();
@@ -392,16 +458,30 @@ namespace net::web
             return info;
         }
 
+        // Settings' file list opens and deletes the settings file at a touch: not
+        // for the owner's eyes.
+        void turnPage(sets::Builder& b)
+        {
+            settings.config.useFS = g_service;
+            b.reload();
+        }
+
         void buildSystemMenu(sets::Builder& b)
         {
-            sets::Menu menu(b, "Система");
-            if (b.Input(kLampName, "Имя лампы")) trimVal(kLampName);
-            if (b.Input(kPairName, "Парная лампа")) trimVal(kPairName);
-            if (b.Pass(kPanelPass, "Пароль панели")) trimVal(kPanelPass);
+            sets::Menu menu(b, F("Система"));
+            if (b.Input(kLampName, F("Имя лампы"))) trimVal(kLampName);
+            if (b.Input(kPairName, F("Парная лампа (по MQTT)"))) trimVal(kPairName);
+            // Right under the two fields that count from the restart.
+            if (b.Button(kIdRestart, F("Применить и перезагрузить"))) g_pending = Pending::Restart;
+            if (b.Pass(kPanelPass, F("Пароль панели")))
+            {
+                trimVal(kPanelPass);
+                g_passwordEdited = true;
+            }
 
-            b.Paragraph(kIdInfo, "Состояние", statusLine());
+            b.Label(kIdInfo, F("Время"), timeText());
 
-            // A fixed offset from UTC, no daylight saving (hal/Clock.h). The
+            // An offset from UTC and one daylight-saving rule (hal/Clock.h). The
             // Select holds a position in kZoneQuarters; an offset stored that
             // is not in the list shows as the first entry until changed.
             {
@@ -417,10 +497,50 @@ namespace net::web
                 }
                 // Applied right here: storing an int and two words of the clock
                 // is all it takes, nothing a sys-context callback must avoid.
-                if (b.Select(kIdZone, F("Часовой пояс, UTC"), zones, &g_uiZone) && g_uiZone < kZoneCount)
+                if (b.Select(kIdZone, F("Часовой пояс (Москва +3)"), zones, &g_uiZone) && g_uiZone < kZoneCount)
                     app::lamp().setUtcOffset(zoneMinutes(g_uiZone));
+                if (b.Switch(app::keys::kSummerTime, F("Летнее время (Европа)")))
+                    app::lamp().setSummerTime(app::lamp().summerTime());
             }
 
+            // The questions come with the update that opens them, not in every page.
+            bool sure = false;
+#ifdef LAMP_MODULES
+            b.Paragraph(kIdUpdateState, F("Прошивка"), update::status());
+            if (!update::ownBuild()) b.Switch(kUpdateAuto, F("Обновляться самой, ночью"));
+            if (b.Button(kIdUpdate, F("Обновить сейчас"))) g_pending = Pending::AskUpdate;
+            if (b.Confirm(kIdUpdateSure, "", &sure) && sure) update::request();
+#endif
+
+            if (b.Button(kIdErase, F("Стереть всё и начать заново"), sets::Colors::Red)) g_pending = Pending::AskErase;
+            if (b.Confirm(kIdEraseSure, "", &sure) && sure) g_pending = Pending::Erase;
+            if (b.Switch(kIdService, F("Для мастера"), &g_service)) turnPage(b);
+            memlog::sampleStack();
+        }
+
+        // What only the master's page has and a press or a change may name.
+        void buildServiceControls(sets::Builder& b)
+        {
+            if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
+#ifdef LAMP_MODULES
+            bool developer = modules::developer();
+            if (b.Switch(kIdDeveloper, F("Режим разработчика"), &developer)) modules::setDeveloper(developer);
+            // Not in the label: a phone cuts a long one, and the switch with it.
+            b.Label(F("Ставит и непроверенные эффекты"));
+#endif
+        }
+
+        // Shown instead of the owner's page and not at the end of it: the
+        // journal and everybody's settings together are the most heap a page can
+        // ask for, and nobody needs both at once (docs/memory.md).
+        void buildServicePage(sets::Builder& b)
+        {
+            sets::Group group(b, F("Для мастера"));
+            if (b.Switch(kIdService, F("Для мастера"), &g_service)) turnPage(b);
+            // For the cost of a frame in the status line, effect by effect.
+            buildEffectSelects(b);
+
+            b.Paragraph(kIdInfo, F("Состояние"), statusLine());
             String mem;
             mem += F("свободно ");
             mem += ESP.getFreeHeap();
@@ -434,43 +554,66 @@ namespace net::web
 #else
             mem += ESP.getMaxAllocHeap();
 #endif
-            b.Paragraph(kIdMem, "Память, байт", mem);
-
-            if (b.Button(kIdCheck, F("Проверить матрицу"))) app::lamp().checkMatrix();
-#ifdef LAMP_MODULES
-            // The warning is in the label: a paragraph of its own is 200 B more
-            // of a page that has to fit the heap at once.
-            bool developer = modules::developer();
-            if (b.Switch(kIdDeveloper, F("Режим разработчика: эффекты без проверки, на свой риск"), &developer))
-                modules::setDeveloper(developer);
-#endif
-
-            if (b.Button(kIdRestart, "Применить имя и перезагрузить")) g_pending = Pending::Restart;
-            if (b.Button(kIdErase, F("Стереть всё и начать заново"))) g_pending = Pending::AskErase;
-            // Its question comes with the update that opens it, not in every page.
-            bool sure = false;
-            if (b.Confirm(kIdEraseSure, "", &sure) && sure) g_pending = Pending::Erase;
-            // The full journal lives here only; the WiFi and MQTT pages get
-            // their own short ones - every Log widget is its buffer's size in
-            // the page and in each pushLog() packet, see docs/memory.md.
+            b.Paragraph(kIdMem, F("Память, байт"), mem);
+            b.Paragraph(kIdWifiState, F("WiFi"), wifi::status());
+            b.Paragraph(kIdMqttState, F("MQTT"), mqtt::status());
+            buildServiceControls(b);
+            // The one journal of the lamp: a Log widget is its buffer's size in
+            // the page and in each pushLog() packet.
             b.Log(kIdLog, log());
+            if (b.Button(kIdRestart, F("Применить и перезагрузить"))) g_pending = Pending::Restart;
             memlog::sampleStack();
         }
 
         void build(sets::Builder& b)
         {
+            // Without this the page of somebody who has not logged in is one empty
+            // menu, and Settings does not say where its password field is.
+            if (!b.build.granted)
+            {
+                sets::GuestAccess guest(b);
+                b.Paragraph(F("Нужен пароль панели"), F("Нажмите ☰ вверху, затем красный ключ."));
+                return;
+            }
+            if (g_service && b.build.isBuild())
+            {
+                buildServicePage(b);
+                return;
+            }
+            // A change is looked for among the widgets of both pages: a phone may
+            // still have the other one open.
+            if (!b.build.isBuild()) buildServiceControls(b);
             buildLampMenu(b);
+            routineMenu(b);
 #ifdef LAMP_MODULES
             buildStoreGroup(b);
 #endif
             buildWifiMenu(b);
-            buildMqttMenu(b);
             buildSystemMenu(b);
+            buildMqttMenu(b);
+        }
+
+        // At once, not at the next restart: whoever has changed the password
+        // believes the old one is dead. From loop(): the change goes to flash
+        // first, a lamp unplugged now must not come back with the old one.
+        void changePassword()
+        {
+            hal::storage().flush();
+            applyPassword();
+            logInfo(F("Панель: пароль изменён"));
+            if (hal::database().get(kPanelPass).length() == 0) return; // any signature will do
+            // Every open page still signs with the old one. Settings would
+            // just show it empty after the reload, so say what to do.
+            settings.updater().notice(F("Пароль изменён. Обновите страницу и войдите с новым"));
+            settings.reload();
         }
     }
 
-    // An empty one hashes to 0, which is Settings' "no password".
-    void applyPassword() { settings.setPass(hal::database().get(kPanelPass).toString()); }
+    void applyPassword()
+    {
+        // An empty one hashes to 0, which is Settings' "no password".
+        settings.setPass(hal::dbString(kPanelPass));
+    }
 
     void begin()
     {
@@ -481,7 +624,12 @@ namespace net::web
 
         settings.setProjectInfo("SmartLamp", "https://github.com/RuVl/SmartLamp");
         settings.config.sliderTout = kSliderThrottleMs;
+        settings.config.useFS = g_service;
         settings.onBuild(build);
+        // Every page load brings the browser's time. With no server in reach -
+        // no internet at home, or the lamp still on its own access point - it
+        // is the only one the clock and the sunrise can have.
+        settings.rtc.onSync([](uint32_t unixSeconds) { hal::wallClock().suggest(unixSeconds); });
         settings.begin();
         settings.http().addHandler(new SetupPortal());
 #ifdef LAMP_MODULES
@@ -504,9 +652,38 @@ namespace net::web
             settings.reload(); // sends only to a focused panel, else defers to its next request
         }
 
+        if (g_passwordEdited)
+        {
+            g_passwordEdited = false;
+            changePassword();
+        }
+
+        if (const __FlashStringHelper* why = settings.takeRefused())
+        {
+            logError(String(F("Прошивка не поставлена: ")) + why);
+            g_refused = why;
+            g_refusedMs = millis();
+        }
+        if (g_refused != nullptr)
+        {
+            if (millis() - g_refusedMs > kRefusedMs) g_refused = nullptr;
+            else if (settings.listening() && pushSlot())
+            {
+                settings.updater().alert(g_refused);
+                g_refused = nullptr;
+            }
+        }
+
         const Pending pending = g_pending;
         g_pending = Pending::None;
         if (pending == Pending::None) return;
+        if (pending == Pending::AskUpdate)
+        {
+            settings.updater().update(kIdUpdateSure,
+                F("Поставить новую версию, если она есть? Панель закроется на пару минут, потом картинка "
+                  "замрёт секунд на десять. Не выключайте лампу из розетки."));
+            return;
+        }
         if (pending == Pending::AskErase)
         {
             settings.updater().update(kIdEraseSure,
@@ -538,17 +715,20 @@ namespace net::web
         if (now - last < kLogPushMs || !pushSlot()) return false;
         last = now;
         // The Logger overload streams the journal straight into the packet: no
-        // 1 KB String copy on the heap for every push.
-        settings.updater()
-            .update(kIdLog, log())
-            .update(kIdWifiLog, wifiLog())
-            .update(kIdMqttLog, mqttLog())
-            .update(kIdWifiState, wifi::status())
-            .update(kIdMqttState, mqtt::status())
-            .update(kIdWifiLed, wifi::connected())
-            .update(kIdMqttLed, mqtt::connected());
+        // 768 B String copy on the heap for every push.
+        auto packet = settings.updater(); // sent when it goes out of scope
+        packet.update(kIdWifiState, wifi::status())
+            .update(kIdMqttState, mqtt::status());
+        if (g_service) packet.update(kIdLog, log());
         return true;
     }
 
     bool focused() { return settings.focused(); }
+
+    uint32_t usedMs() { return settings.usedMs(); }
+
+    void refresh() { g_reloadPending = true; }
+
+    void suspend() { settings.suspend(); }
+    void resume() { settings.http().begin(); }
 }

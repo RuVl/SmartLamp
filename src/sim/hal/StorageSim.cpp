@@ -26,7 +26,8 @@ namespace hal
 
             bool nothingSaved() override { return nothingSaved_; }
 
-            void tick() override
+            void saveSoon() override {}
+            void tick(bool) override
             {
                 if (dirty_ && Clock::now() - changedAt_ >= kWriteDelay) flush();
             }

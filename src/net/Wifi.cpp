@@ -71,10 +71,10 @@ namespace net::wifi
                 return F("роутер отверг пароль");
             case 15: // 4WAY_HANDSHAKE_TIMEOUT
             case 204: // HANDSHAKE_TIMEOUT
-                return F("таймаут handshake - скорее всего неверный пароль");
+                return F("скорее всего, неверный пароль");
             case 201: return F("сеть не найдена (нет 2,4 ГГц или другое имя)");
             case 200: return F("пропал сигнал роутера");
-            case 203: return F("роутер не принял ассоциацию");
+            case 203: return F("роутер не принял лампу");
             case 8: return F("отключились сами");
             case 3:
             case 4: return F("роутер закрыл соединение");
@@ -113,7 +113,7 @@ namespace net::wifi
 
         void onFailed(JoinFailure why)
         {
-            if (g_lastError.isEmpty()) g_lastError = F("таймаут подключения");
+            if (g_lastError.isEmpty()) g_lastError = F("роутер не ответил");
             // It goes on trying for as long as it takes; one line says so.
             if (!g_failureLogged || g_trial != nullptr)
             {
@@ -301,18 +301,19 @@ namespace net::wifi
 
     bool configured() { return !hal::database().get(kWifiSsid).toString().isEmpty(); }
 
-    const String& networkName() { return lampName(); }
+    const String& networkName() { return lampAddress(); }
 
     String status()
     {
         if (connected())
         {
-            return String(F("подключено, IP ")) + WiFi.localIP().toString() + F(", RSSI ") +
-                   WiFi.RSSI() + F(" дБм");
+            const int32_t rssi = WiFi.RSSI();
+            return String(F("подключено, адрес ")) + WiFi.localIP().toString() + F(", сигнал ") +
+                   (rssi >= -65 ? F("хороший") : rssi >= -75 ? F("средний") : F("слабый"));
         }
         String s = connecting() ? String(F("подключаюсь…")) : String(F("не подключено"));
         if (!g_lastError.isEmpty()) s += String(F(" · ")) + g_lastError;
-        if (accessPointUp()) s += String(F(" · точка доступа ")) + networkName();
+        if (accessPointUp()) s += String(F(" · своя сеть лампы ")) + networkName();
         return s;
     }
 
