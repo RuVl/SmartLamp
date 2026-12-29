@@ -9,6 +9,7 @@
 #include "Setup.h"
 #include "app/Lamp.h"
 #include "hal/Storage.h"
+#include "rollback/Rollback.h"
 
 namespace net::ota
 {
@@ -43,6 +44,9 @@ namespace net::ota
         ArduinoOTA.onEnd([]
         {
             g_active = false;
+            // Between a staged image and the restart that installs it. Whoever
+            // flashes by hand is at hand: without a copy it goes on all the same.
+            if (!rollback::beforeRestart()) logWarn(F("OTA: прежняя прошивка не сохранена"));
             logInfo(F("OTA: готово, перезагрузка"));
         });
         ArduinoOTA.onError([](ota_error_t e)

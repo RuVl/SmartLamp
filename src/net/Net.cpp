@@ -15,6 +15,7 @@
 #include "Wifi.h"
 #include "app/Lamp.h"
 #include "modules/Store.h"
+#include "rollback/Rollback.h"
 
 namespace net
 {
@@ -116,6 +117,8 @@ namespace net
     {
         refreshNames();
         logInfo(String(F("Лампа ")) + lampName() + F(", адрес ") + lampAddress());
+        if (rollback::state() == rollback::State::Returned)
+            logWarn(F("Новая прошивка не заработала, вернулась прежняя"));
 
         // Order matters: WiFi sets the radio mode the panel's server needs,
         // and OTA registers its callbacks before WiFi can call start() on it.
@@ -153,6 +156,7 @@ namespace net
 #ifdef LAMP_MODULES
         modules::tick(nowMs);
 #endif
+        rollback::tick(nowMs, wifi::connected() || !wifi::configured());
 
         // The panel is not pushed to: its widgets are bound to the database and
         // Settings syncs them itself. MQTT is the only subscriber to changes.

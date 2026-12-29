@@ -32,6 +32,7 @@
 
 #include <eboot_command.h>
 #include <osapi.h>
+#include <atomic>
 #include <memory>
 #include <new>
 #include <vector>
@@ -41,6 +42,8 @@
 #include "Setup.h"
 #include "UpdateGuard.h"
 #include "WebGuard.h"
+
+#include "rollback/Rollback.h"
 
 namespace net
 {
@@ -82,6 +85,15 @@ namespace net
 
         void tick()
         {
+            // The restart below installs the uploaded image: the moment to set
+            // the running firmware aside. It takes seconds, so not in the
+            // upload's own callback. Without a copy the upload still counts:
+            // whoever sends a file by hand has it to send again.
+            if (otaRestart_)
+            {
+                otaRestart_ = false;
+                rollback::beforeRestart();
+            }
             SettingsAsync::tick();
             ws_.cleanupClients();
             door_.sweep();
@@ -305,6 +317,7 @@ namespace net
         bool otaDone_ = false;
         bool otaAccepted_ = false; // the answer is out and the restart is due
         const __FlashStringHelper* refused_ = nullptr;
+        std::atomic<bool> otaRestart_{false}; // set in the sys context, taken in tick()
 
         // Settings' own handler has two faults:
         //  - it asks Update for all the free flash instead of the image's size,
@@ -326,6 +339,7 @@ namespace net
                     {
                         r->send(200);
                         otaAccepted_ = true;
+                        otaRestart_ = true; // before restart(), which tick() acts on too
                         restart();
                         return;
                     }
