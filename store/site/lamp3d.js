@@ -6,8 +6,8 @@
 //     lamp.dispose();
 //
 // The picture is the simulator's (src/sim/index.html): the same measured light
-// (docs/sim-calibration.md), camera, table and exposure. What differs is how it
-// is drawn, because a page shows dozens of lamps and a browser gives it about
+// (docs/sim-calibration.md), camera, table and exposure. What differs is how it is
+// drawn, because a page shows dozens of lamps and a browser gives it about
 // sixteen WebGL contexts. All lamps share one hidden context: the lamps drawn in
 // one turn are laid side by side on its canvas and copied to their own, which
 // are plain 2D canvases. And the light is worked out in small textures: it is
@@ -97,6 +97,48 @@ const NORM = (() => {
         for (let x = 0; x < 16; x++) s += haloWeight(a, z, x, y) + coreWeight(p, d, 0, x, y);
     return 1 / s;
 })();
+
+// ----------------------------------------------------------------- the lid --
+// The shade is closed on top with the same frosted plastic. The calibration camera
+// stood level with the lid and never saw it, so LID_LEVEL is an estimate, not a
+// measurement (docs/sim-calibration.md). The simulator's page has the same
+// numbers; tools/wasm_check.py model compares them. What the photographs do show
+// is the rounded edge: the wall's light runs on into the lid without a dark band.
+// The rest is geometry: the lid is lit by what the wall scatters back into the
+// tube, and with the matrix in the way it sees the upper rows best and the lowest
+// hardly at all.
+const LID_LEVEL = 2;    // the lid's mean light over that of the wall's upper end, all LEDs alike
+const LID_REACH = 42.5; // mm down the matrix for a row's share to fall e times
+const LID_SPREAD = 1.5; // how much an LED prefers its own side of the lid; 0 is not at all
+const LID_RIM = 10;     // mm from the edge over which the wall's light takes over
+
+// What a row adds at the middle of the lid, in the halo's unit.
+const LID_ROWS = (() => {
+    const rows = Array.from({length: 16}, (_, y) => Math.exp((rowHeight(y) - LAMP.shadeHeight) / LID_REACH));
+    let wall = 0, lid = 0;
+    for (let y = 0; y < 16; y++)
+        for (let x = 0; x < 16; x++) {
+            wall += haloWeight(0, LAMP.shadeHeight, x, y);
+            // The circle that halves the lid's area stands for its mean.
+            lid += rows[y] * Math.exp(LID_SPREAD * Math.SQRT1_2 * Math.cos(columnAngle(x)));
+        }
+    return rows.map((w) => w * LID_LEVEL * wall / lid);
+})();
+
+/** Light of the matrix on the lid by column, RGB each: what the shader needs of it. */
+function lidColumns(leds, out) {
+    out.fill(0);
+    for (let i = 0; i < 256; i++)
+        for (let k = 0; k < 3; k++) out[(i & 15) * 3 + k] += leds[i * 4 + k] * LID_ROWS[i >> 4];
+    return out;
+}
+
+// The light of one LED on the lid, r mm from its middle; for the fallback.
+function lidWeight(phi, r, x, y) {
+    const t = Math.min(Math.max((r - LAMP.shadeRadius) / LID_RIM + 1, 0), 1), edge = t * t * (3 - 2 * t);
+    const inner = LID_ROWS[y] * Math.exp(LID_SPREAD * r / LAMP.shadeRadius * Math.cos(phi - columnAngle(x)));
+    return inner * (1 - edge) + haloWeight(phi, LAMP.shadeHeight, x, y) * edge;
+}
 
 // Linear light -> a display byte: the exposure stands in for an eye used to a
 // dark room, with a soft knee at the bright end.
@@ -242,6 +284,7 @@ uniform vec2 uPixel;       // one screen pixel in vUv
 uniform float uExposure;
 uniform vec3 uGlow;        // the lamp as a point light, candela
 uniform bool uTable;
+uniform vec3 uLid[16];     // lidColumns()
 in vec2 vUv;
 out vec4 outColor;
 
@@ -258,6 +301,13 @@ vec3 display(vec3 v) {
 vec3 halo(float phi, float z) {
     return texture(uHaloMap, vec2((phi - uSpin) / TAU + 0.5, z / SHADE_H)).rgb
         * table(2, clamp(z, 0.0, SHADE_H - 2.0) / 2.0);
+}
+
+vec3 lid(float phi, float r) {
+    vec3 s = vec3(0.0);
+    for (int x = 0; x < 16; x++)
+        s += uLid[x] * exp(${num(LID_SPREAD)} * r / SHADE_R * cos(phi - uSpin - columnAngle(float(x))));
+    return mix(s, halo(phi, SHADE_H), smoothstep(SHADE_R - ${num(LID_RIM)}, SHADE_R, r));
 }
 
 const int NOTHING = 0, TUBE = 1, LID = 2, TABLE = 3;
@@ -299,7 +349,7 @@ vec4 shade(int what, vec3 p, vec3 d) {
         vec3 core = texture(uCoreMap, vec2(u, p.y / SHADE_H)).rgb;
         return vec4(display((halo(phi, p.y) + core) * ${num(NORM * 1000)} * 0.001), 1.0);
     }
-    if (what == LID) return vec4(display(halo(phi, SHADE_H - 1.0) * ${num(NORM * 1000)} * 0.0005), 1.0);
+    if (what == LID) return vec4(display(lid(phi, length(p.xz)) * ${num(NORM * 1000)} * 0.001), 1.0);
     if (what == TABLE) return vec4(encode(tableLight(p, d)), 1.0);
     return uTable ? vec4(${BACKGROUND.map(num).join(', ')}, 1.0) : vec4(0.0);
 }
@@ -347,6 +397,7 @@ class Gpu {
             alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false,
         });
         if (!gl) throw new Error('no WebGL2');
+        this.lid = new Float32Array(16 * 3);
         this.build();
     }
 
@@ -478,8 +529,10 @@ class Gpu {
             gl.uniform2fv(at.uHalf, camera.half);
             gl.uniform2f(at.uPixel, 1 / w, 1 / h);
             gl.uniform1f(at.uExposure, lamp.exposure);
-            gl.uniform3fv(at.uGlow, spill(lamp.leds).map((v) => v * LAMP_CANDELA));
+            const light = spill(lamp.leds);
+            gl.uniform3fv(at.uGlow, light.map((v) => v * LAMP_CANDELA));
             gl.uniform1i(at.uTable, lamp.table ? 1 : 0);
+            gl.uniform3fv(at['uLid[0]'], lidColumns(lamp.leds, this.lid));
         });
     }
 }
@@ -490,6 +543,7 @@ class Gpu {
 // all cards of a page share one.
 const FINE = [28, 48];   // 3.6 x 4.2 mm: single LEDs still show
 const COARSE = [16, 28]; // for a card, where a cell is a few pixels anyway
+const LID_STOPS = 9;     // across the lid, which from here is hardly more than a line
 const NEGLIGIBLE = 0.02; // against ~100 for the whole matrix: a lit LED's far tail
 
 const softViews = new Map();
@@ -542,10 +596,9 @@ function softView(camera, spin, grid) {
                 }
         }
     const leds = cells.map(({at, weight}) => ({at: Uint16Array.from(at), weight: Float32Array.from(weight)}));
-    const top = Array.from({length: 256}, (_, i) => {
-        let s = 0;
-        for (let k = 0; k < 16; k++) s += haloWeight(k * COL, H - 1, i & 15, i >> 4) / 16;
-        return s * NORM * 0.5;
+    const top = Float32Array.from({length: 256 * LID_STOPS}, (_, k) => {
+        const i = Math.floor(k / LID_STOPS), at = (k % LID_STOPS) / (LID_STOPS - 1) * 2 - 1;
+        return lidWeight(Math.sign(at) * TAU / 4 - spin, Math.abs(at) * R, i & 15, i >> 4) * NORM;
     });
     const view = {front, lid, box, leds, top, foot: project(0, 0, 0)};
     // A lamp being turned makes a view per step; keep the last few.
@@ -590,7 +643,7 @@ function drawSoft(lamp) {
     const view = softView(camera, lamp.spin, grid);
     const soft = softCanvas(grid), softLight = soft.light;
     softLight.fill(0);
-    const lid = [0, 0, 0];
+    const lid = new Float32Array(LID_STOPS * 3);
     for (let i = 0; i < 256; i++) {
         const r = leds[i * 4], g = leds[i * 4 + 1], b = leds[i * 4 + 2];
         if (r === 0 && g === 0 && b === 0) continue;
@@ -601,9 +654,12 @@ function drawSoft(lamp) {
             softLight[o + 1] += g * f;
             softLight[o + 2] += b * f;
         }
-        lid[0] += r * view.top[i];
-        lid[1] += g * view.top[i];
-        lid[2] += b * view.top[i];
+        for (let k = 0; k < LID_STOPS; k++) {
+            const f = view.top[i * LID_STOPS + k];
+            lid[k * 3] += r * f;
+            lid[k * 3 + 1] += g * f;
+            lid[k * 3 + 2] += b * f;
+        }
     }
     const shades = shadesFor(exposure), out = soft.image.data;
     for (let i = 0, o = 0; o < out.length; i += 3, o += 4)
@@ -644,7 +700,11 @@ function drawSoft(lamp) {
     c.drawImage(soft.canvas, x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h);
     c.restore();
     path(view.lid);
-    c.fillStyle = `rgb(${lid.map((v) => display(v, exposure))})`;
+    const across = view.lid.map(([x]) => x * w);
+    const sheen = c.createLinearGradient(Math.min(...across), 0, Math.max(...across), 0);
+    for (let k = 0; k < LID_STOPS; k++)
+        sheen.addColorStop(k / (LID_STOPS - 1), `rgb(${[0, 1, 2].map((i) => display(lid[k * 3 + i], exposure))})`);
+    c.fillStyle = sheen;
     c.fill();
 }
 
