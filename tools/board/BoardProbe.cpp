@@ -45,7 +45,7 @@ namespace
 
     Mail g_mail{};
     bool g_taken = false;
-    uint32_t g_lastMs = 0, g_minFree = UINT32_MAX, g_minBlock = UINT32_MAX;
+    uint32_t g_lastMs = 0, g_free = 0, g_block = 0, g_minFree = UINT32_MAX, g_minBlock = UINT32_MAX;
 
     void restart()
     {
@@ -100,6 +100,13 @@ namespace
         Serial.printf("board: done %u\n", g_mail.order);
     }
 
+    void report()
+    {
+        // The last is the WiFi clock the SDK's watchdog alarm goes by.
+        Serial.printf("board: up=%u free=%u blk=%u minfree=%u minblk=%u mode=%d clock=%u\n", uint32_t(millis()), g_free,
+                      g_block, g_minFree, g_minBlock, wifi_get_opmode(), READ_PERI_REG(0x3FF20C00));
+    }
+
     bool watch()
     {
         const uint32_t now = millis();
@@ -126,9 +133,11 @@ namespace
         if (now - g_lastMs >= 500)
         {
             g_lastMs = now;
-            // The last is the WiFi clock the SDK's watchdog alarm goes by.
-            Serial.printf("board: up=%u free=%u blk=%u minfree=%u minblk=%u mode=%d clock=%u\n", now, free, block,
-                          g_minFree, g_minBlock, wifi_get_opmode(), READ_PERI_REG(0x3FF20C00));
+            g_free = free;
+            g_block = block;
+            // From loop(): this function runs in every yield(), also in the
+            // middle of a line the lamp is printing.
+            schedule_function(report);
         }
         return true;
     }

@@ -191,7 +191,7 @@ def http(args, path, body=None, headers=None, timeout=300):
 
 ALIVE = "state: power="  # printed at the end of setup()
 RETURNED = "вернулась прежняя"
-HELP = "показываю сеть и пароль лампы"  # after five short power-ons (src/net/Setup.cpp)
+HELP = "показываю пароль лампы"  # after five short power-ons (src/net/Setup.cpp)
 ORDER = "\nrollback\r"  # the guard
 COPIED = "0\r\nld"      # the bootloader, after "cp:" and possibly "B"
 

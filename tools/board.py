@@ -399,20 +399,24 @@ def switching(b, builds):
     """Five short power-ons on trial are no failures; five resets with the power on are."""
     settled(b, builds)
     install(b, builds.good)
-    for n in range(5):
+    # The first start stays on past 8 s: that closes the row of power-ons the preparation left.
+    helped = []
+    for n in range(6):
         if n:
             b.loader()
             b.power_lost()
             b.run()
         b.need(f"on trial, start {n + 1}", ALIVE, seconds=30, after=b.at if not n else 0)
-        b.listen(3)
-    expect(images.HELP in b.text, "the fifth asks for the password")
+        b.listen(3 if n else 9)
+        if images.HELP in b.text:
+            helped.append(n)
+    expect(helped == [5], f"the fifth short one asks for the password, no other: {helped}")
     b.loader()
     b.power_lost()
     b.run()
-    b.need("on trial, start 6", ALIVE, seconds=30)
+    b.need("on trial, start 7", ALIVE, seconds=30)
     b.listen(2)
-    expect("\nrollback\r" not in b.text, "the sixth start is still the new firmware")
+    expect("\nrollback\r" not in b.text, "the start after them is still the new firmware")
     r = b.record()
     expect(r.excused == 5 and r.ordered == 0, str(r))
     for n in range(5):
@@ -421,7 +425,8 @@ def switching(b, builds):
             break
         b.until(ALIVE, seconds=20)
     b.need("0\r\nld", ALIVE, images.RETURNED, seconds=60)
-    expect(True, f"resets with the power on count as crashes: back at the {n + 1}th")
+    r = b.record()
+    expect(r.ordered == 1 and r.started - r.excused == 5, f"resets with the power on count as crashes: {r}")
 
 
 def cuts(b, builds):
@@ -559,7 +564,7 @@ def by_hand_trial(b, builds):
     expect(b.md5(0, len(builds.good)) == hashlib.md5(builds.good).hexdigest(), f"the new firmware stays: {r}")
     expect(r.ordered == 0 and all(excused == (reached and not late) for reached, late, excused in starts),
            f"the plug is told from a crash: {starts}")
-    expect(" ".join(log).count("on on on on on stayed") == 1, f"the fifth short one asks for the password: {log}")
+    expect(" ".join(log).count("on on on on on stayed") == 1, f"five short ones in a row are in the log: {log}")
 
 
 def by_hand_cuts(b, builds):
