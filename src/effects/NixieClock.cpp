@@ -27,7 +27,7 @@ namespace
     // right, bottom left, bottom right from the high bit. They glow at a
     // little over half.
     const uint8_t kRound[core::kDigits3x7.glyphs] CORE_PROGMEM = {
-        0b1111, 0, 0b0100, 0b0101, 0, 0b0001, 0b1011, 0, 0b1111, 0b1101, 0, 0, 0b0100, 0b0001};
+        0b1111, 0, 0b0100, 0b0101, 0, 0b0001, 0b1011, 0, 0b1111, 0b1101, 0};
     constexpr uint8_t kCorner = 140;
 
     // The columns in front are seen square on, those at the sides edge on:
@@ -109,9 +109,9 @@ namespace
             }
             uint8_t h = c.hour;
             if (h12.on()) h = uint8_t(h % 12 == 0 ? 12 : h % 12);
-            out[0] = h12.on() && h < 10 ? kBlank : core::frontGlyph(0, uint8_t(h / 10));
+            out[0] = h12.on() && h < 10 ? kBlank : uint8_t(h / 10);
             out[1] = uint8_t(h % 10);
-            out[2] = core::frontGlyph(2, uint8_t(c.minute / 10));
+            out[2] = uint8_t(c.minute / 10);
             out[3] = uint8_t(c.minute % 10);
         }
 
