@@ -47,9 +47,6 @@ namespace
         {ROW(5, 5, 5), ROW(3, 0, 4), ROW(3, 0, 4), ROW(3, 2, 2), ROW(3, 0, 2), ROW(1, 0, 2), ROW(1, 1, 1)},  // 8
         {ROW(4, 4, 4), ROW(3, 0, 2), ROW(3, 0, 2), ROW(3, 3, 2), ROW(0, 0, 2), ROW(0, 0, 1), ROW(1, 1, 1)},  // 9
         {ROW(0, 0, 0), ROW(0, 0, 0), ROW(0, 0, 0), ROW(1, 1, 1), ROW(0, 0, 0), ROW(0, 0, 0), ROW(0, 0, 0)},  // -
-        {ROW(0, 0, 2), ROW(0, 2, 2), ROW(0, 0, 2), ROW(0, 0, 1), ROW(0, 0, 1), ROW(0, 0, 1), ROW(0, 0, 1)},  // 1, tens
-        {ROW(3, 3, 3), ROW(0, 0, 3), ROW(0, 0, 2), ROW(0, 2, 2), ROW(0, 1, 0), ROW(0, 1, 0), ROW(1, 1, 1)},  // 2, tens
-        {ROW(3, 3, 3), ROW(0, 3, 0), ROW(0, 2, 0), ROW(0, 2, 2), ROW(0, 0, 2), ROW(0, 0, 1), ROW(1, 1, 1)},  // 5, tens
     };
 #undef ROW
 
@@ -218,9 +215,9 @@ namespace
             }
             uint8_t h = c.hour;
             if (h12.on()) h = uint8_t(h % 12 == 0 ? 12 : h % 12);
-            out[0] = h12.on() && h < 10 ? kBlank : core::frontGlyph(0, uint8_t(h / 10));
+            out[0] = h12.on() && h < 10 ? kBlank : uint8_t(h / 10);
             out[1] = uint8_t(h % 10);
-            out[2] = core::frontGlyph(2, uint8_t(c.minute / 10));
+            out[2] = uint8_t(c.minute / 10);
             out[3] = uint8_t(c.minute % 10);
         }
 

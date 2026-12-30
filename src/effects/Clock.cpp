@@ -201,13 +201,8 @@ namespace
         void drawSlot(const core::Frame& f, const core::DigitFont& font, uint8_t i, int16_t x0, int16_t top)
         {
             const uint16_t p = ease(uint16_t((uint32_t(age_[i]) * 256) / kTransitionMs));
-            uint8_t from = from_[i];
-            uint8_t to = cur_[i];
-            if (font.rows == core::kDigits3x7.rows)
-            {
-                from = core::frontGlyph(i, from);
-                to = core::frontGlyph(i, to);
-            }
+            const uint8_t from = from_[i];
+            const uint8_t to = cur_[i];
             if (p >= 256 || from == to)
             {
                 glyph(f, font, to, x0, top, 0, level_, top);

@@ -124,28 +124,20 @@ namespace core
     inline constexpr DigitFont kDigits3x5{kDigits3x5Rows, 3, 5};   // the classic 3x5
     inline constexpr DigitFont kDigits4x5{kDigits4x5Rows, 4, 5};   // rounded, inside a seconds ring
     inline constexpr DigitFont kDigits5x7{kDigits5x7Rows, 5, 7};   // large
-    inline constexpr DigitFont kDigits3x7{kDigits3x7Rows, 3, 7, 14};   // the front clock, below
+    inline constexpr DigitFont kDigits3x7{kDigits3x7Rows, 3, 7};   // the front clock, below
 
     // The front clock: hours over minutes as large as the lamp shows them.
     // From the front one sees columns 4..11 and hardly the outermost of them,
     // while rows are never foreshortened - so the digits are tall and narrow,
     // and one dark column, kFrontMid, parts tens from units: a second one
-    // would push a stroke past the visible edge. Slots 0..3 are hours tens,
+    // would push a stroke past the visible edge. Seen dead on, the left column
+    // of the tens is nearly edge on and a 2 there loses its lower stroke; the
+    // digits stay plain all the same - a lamp is turned any way, and a 2 bent
+    // to survive that looked like no digit at all. Slots 0..3 are hours tens,
     // hours units, minutes tens, minutes units; rows 7 and 8 stay free.
     constexpr uint8_t kFrontMid = 7;
     constexpr uint8_t frontSlotX(uint8_t slot) { return (slot & 1) != 0 ? kFrontMid + 1 : kFrontMid - 3; }
     constexpr uint8_t frontSlotTop(uint8_t slot) { return slot < 2 ? 15 : 6; }
-
-    // Glyph of kDigits3x7 for a digit in a slot of the front clock. The left
-    // column of the tens all but disappears from the front, and without it a 2
-    // is a 3 and a 5 is a colon: 1, 2 and 5 have a second form there, told
-    // from the rest by the two columns that remain. Anything but a digit (the
-    // dash, a blank marker) is passed through.
-    constexpr uint8_t frontGlyph(uint8_t slot, uint8_t digit)
-    {
-        if ((slot & 1) != 0) return digit;
-        return digit == 1 ? 11 : digit == 2 ? 12 : digit == 5 ? 13 : digit;
-    }
 
     // Pixel (x, y) of a glyph, y counted from its top row. False outside.
     bool digitPixel(const DigitFont& font, uint8_t glyph, uint8_t x, uint8_t y);
